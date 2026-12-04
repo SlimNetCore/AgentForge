@@ -24,6 +24,7 @@ import { ImportDialog } from './ImportDialog'
 import { TemplatesDialog } from './TemplatesDialog'
 import { DeletePipeline } from './DeletePipeline'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
+import { AdvisorDialog } from './AdvisorDialog'
 import { EvalDialog } from './EvalDialog'
 import { ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
 import { VersionHistory } from '@/components/VersionHistory'
@@ -265,6 +266,7 @@ export function PipelineStudio() {
               <Button size="sm" variant="outline" title="Ranger les agents en colonnes, dans l’ordre d’exécution" disabled={inPipeline.length === 0} onClick={() => void autoLayout()}>
                 <LayoutGrid className="size-3.5" /> Disposer
               </Button>
+              {detail && <AdvisorDialog detail={detail} onChanged={async () => void (await Promise.all([reload(), refreshAgents()]))} />}
               <EvalDialog pipeline={pipeline} />
               <ParamsDialog pipeline={pipeline} onSaved={() => undefined} />
               <TriggerDialog pipeline={pipeline} onSaved={() => void Promise.all([refreshPipelines(), reload()])} />

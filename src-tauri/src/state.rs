@@ -272,10 +272,54 @@ pub struct AppState {
     pub human: Arc<forge_orchestrator::HumanGate>,
 }
 
+/// Nombre de sauvegardes automatiques conservées.
+const BACKUPS_KEPT: usize = 10;
+
+/// Sauvegarde la base à chaque démarrage dans `sauvegardes/`, et ne garde que les plus récentes.
+///
+/// Une base vide n'est pas sauvegardée : elle n'a rien à protéger, et ses copies finiraient par chasser
+/// les sauvegardes qui contiennent des données. Un échec est journalisé sans empêcher le démarrage.
+async fn backup_database(db: &Db, data_dir: &Path, has_content: bool) {
+    if !has_content {
+        tracing::warn!("database has no agent and no pipeline: startup backup skipped, earlier backups are kept");
+        return;
+    }
+    let dir = data_dir.join("sauvegardes");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(error = %e, "backup folder could not be created");
+        return;
+    }
+    let dest = dir.join(format!("agentforge-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    match db.snapshot_into(&dest).await {
+        Ok(()) => tracing::info!(file = %dest.display(), "database backed up"),
+        Err(e) => {
+            tracing::warn!(error = %e, "database backup failed");
+            return;
+        }
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("agentforge-") && n.ends_with(".db")))
+        .collect();
+    // Le nom porte la date : l'ordre alphabétique est l'ordre chronologique.
+    files.sort();
+    let excess = files.len().saturating_sub(BACKUPS_KEPT);
+    for old in files.into_iter().take(excess) {
+        if let Err(e) = std::fs::remove_file(&old) {
+            tracing::warn!(error = %e, file = %old.display(), "old backup could not be removed");
+        }
+    }
+}
+
 impl AppState {
     pub async fn init(data_dir: &Path) -> anyhow::Result<Self> {
         let db = Db::open(&data_dir.join("agentforge.db")).await?;
-        tracing::info!(dir = %data_dir.display(), "database ready");
+        let (agents, pipelines) = db.content_counts().await?;
+        tracing::info!(dir = %data_dir.display(), agents, pipelines, "database ready");
+        backup_database(&db, data_dir, agents + pipelines > 0).await;
         let orphans = db.fail_orphan_tasks().await?;
         if orphans > 0 {
             tracing::warn!(orphans, "tasks interrupted by the previous shutdown were marked as failed");

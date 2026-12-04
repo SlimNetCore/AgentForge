@@ -1,0 +1,6 @@
+# Les migrations déjà appliquées sont vérifiées par empreinte : leurs fins de ligne ne doivent jamais
+# changer, sinon l'application refuse de démarrer (« migration was previously applied but has been modified »).
+# 0001 à 0011 ont été appliquées avec des fins de ligne Windows ; les suivantes restent telles qu'écrites.
+crates/forge-db/migrations/*.sql -text
+crates/forge-db/migrations/000[1-9]_*.sql text eol=crlf
+crates/forge-db/migrations/001[01]_*.sql text eol=crlf

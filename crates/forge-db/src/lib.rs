@@ -61,6 +61,19 @@ impl Db {
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
+
+    /// Nombre d'agents et de pipelines : sert à vérifier au démarrage que la base contient bien des données.
+    pub async fn content_counts(&self) -> DbResult<(i64, i64)> {
+        let agents: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM agents").fetch_one(&self.pool).await?;
+        let pipelines: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM pipelines").fetch_one(&self.pool).await?;
+        Ok((agents.0, pipelines.0))
+    }
+
+    /// Écrit une copie cohérente et autonome de la base dans `dest` (qui ne doit pas exister).
+    pub async fn snapshot_into(&self, dest: &Path) -> DbResult<()> {
+        sqlx::query("VACUUM INTO ?").bind(dest.to_string_lossy().as_ref()).execute(&self.pool).await?;
+        Ok(())
+    }
 }
 
 /// Enregistre l'extension `sqlite-vec` (tables virtuelles `vec0`) pour toutes les connexions

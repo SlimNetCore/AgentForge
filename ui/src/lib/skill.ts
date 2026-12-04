@@ -50,7 +50,14 @@ export function parseSkill(content: string): SkillDoc | null {
     }
     const [, key, value] = kv
     if (key === 'name') doc.name = unquote(value)
-    else if (key === 'description') doc.description = unquote(value)
+    else if (key === 'description') {
+      if (/^[|>][+-]?$/.test(value.trim())) {
+        // Bloc YAML : le texte est sur les lignes indentées qui suivent.
+        const parts: string[] = []
+        while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || !lines[i + 1].trim())) parts.push(lines[++i].trim())
+        doc.description = parts.filter(Boolean).join(' ')
+      } else doc.description = unquote(value)
+    }
     else if (key === 'allowed-tools') {
       if (value.trim()) doc.tools = splitTools(value)
       // Liste YAML sur les lignes suivantes : « - outil ».
@@ -69,7 +76,10 @@ export function serializeSkill(doc: SkillDoc): string {
   const fm = [`name: ${doc.name.trim()}`, `description: ${JSON.stringify(doc.description.trim())}`]
   if (doc.tools.length > 0) fm.push('allowed-tools:', ...doc.tools.map((t) => `  - ${t}`))
   fm.push(...doc.extra)
-  return ['---', ...fm, '---', '', doc.body.trim(), ''].join(NL)
+  // Seule la fin de ligne finale est normalisée : rogner davantage effacerait l'espace ou la ligne
+  // que l'utilisateur vient de taper à la fin des instructions.
+  const body = doc.body.replace(/^\s+/, '')
+  return ['---', ...fm, '---', '', body.endsWith(NL) ? body.slice(0, -1) : body, ''].join(NL)
 }
 
 /** `Revue de Code !` -> `revue-de-code` */
@@ -80,39 +90,6 @@ export const slugify = (s: string): string =>
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-
-export interface Check {
-  level: 'error' | 'warning' | 'ok'
-  text: string
-}
-
-/** Contrôles de qualité d'un skill : erreurs bloquantes et conseils. */
-export function checkSkill(content: string, known: { tools: string[]; otherNames: string[] }): Check[] {
-  const doc = parseSkill(content)
-  if (!doc) return [{ level: 'error', text: 'Frontmatter absent : le fichier doit commencer par un bloc --- … ---.' }]
-  const out: Check[] = []
-  if (!doc.name.trim()) out.push({ level: 'error', text: 'Le nom est obligatoire.' })
-  else if (doc.name !== slugify(doc.name)) out.push({ level: 'warning', text: `Nom conseillé : « ${slugify(doc.name)} » (minuscules, chiffres et tirets), pour l’export vers d’autres outils.` })
-  if (known.otherNames.some((n) => n.toLowerCase() === doc.name.trim().toLowerCase())) out.push({ level: 'warning', text: 'Un autre skill porte déjà ce nom.' })
-
-  const d = doc.description.trim()
-  if (!d) out.push({ level: 'error', text: 'La description est obligatoire : c’est elle qui dit à l’agent quand utiliser ce skill.' })
-  else if (d.length < 25) out.push({ level: 'warning', text: 'Description très courte : précisez ce que fait le skill et dans quel cas l’appliquer.' })
-  else if (d.length > 400) out.push({ level: 'warning', text: 'Description longue (plus de 400 caractères) : gardez l’essentiel, le détail va dans les instructions.' })
-
-  const body = doc.body.trim()
-  if (!body) out.push({ level: 'error', text: 'Les instructions sont vides.' })
-  else {
-    if (!/^#{1,3}\s/m.test(body)) out.push({ level: 'warning', text: 'Aucun titre : structurez les instructions (étapes, contraintes, exemples).' })
-    if (!/^\s*(\d+\.|[-*])\s/m.test(body)) out.push({ level: 'warning', text: 'Aucune liste : des étapes numérotées sont plus fiables qu’un paragraphe.' })
-    const tokens = Math.round(content.length / 4)
-    if (tokens > 4000) out.push({ level: 'warning', text: `Skill volumineux (environ ${tokens} jetons ajoutés à chaque exécution des agents qui l’utilisent).` })
-  }
-  const unknown = known.tools.length > 0 ? doc.tools.filter((t) => !known.tools.includes(t)) : []
-  if (unknown.length > 0) out.push({ level: 'warning', text: `Outils inconnus ici : ${unknown.join(', ')} (non disponibles ou connecteur non configuré).` })
-  if (out.length === 0) out.push({ level: 'ok', text: 'Aucun problème détecté.' })
-  return out
-}
 
 const starter = (name: string, description: string, tools: string[], body: string[]): string => serializeSkill({ name, description, tools, extra: [], body: body.join(NL) })
 

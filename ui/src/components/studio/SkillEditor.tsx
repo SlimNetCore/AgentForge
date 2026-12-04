@@ -1,7 +1,8 @@
 import { markdown } from '@codemirror/lang-markdown'
+import { forceLinting } from '@codemirror/lint'
 import CodeMirror, { EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
-import { AlertTriangle, Bold, CheckCircle2, Code, Copy, Download, Heading2, List, ListOrdered, Save, Trash2, Upload, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Bold, CheckCircle2, Code, Copy, Download, Heading2, Info, List, ListOrdered, Save, Trash2, Upload, Wand2, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Markdown } from '@/components/chat/Markdown'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
@@ -13,14 +14,15 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
-import { SKILL_STARTERS, checkSkill, parseSkill, serializeSkill, slugify, type SkillDoc } from '@/lib/skill'
+import { SKILL_STARTERS, parseSkill, serializeSkill, slugify, type SkillDoc } from '@/lib/skill'
+import { skillAssist, type AssistSource } from '@/lib/skillAssist'
+import { applyFixes, compileSkill, type Fix, type Problem } from '@/lib/skillLint'
 import type { Agent, Skill } from '@/lib/types'
 import { timeAgo } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { usePrefs } from '@/stores/prefs'
 
 const NL = String.fromCharCode(10)
-const EXTENSIONS = [markdown(), EditorView.lineWrapping]
 const SETUP = { foldGutter: false, highlightActiveLine: true, autocompletion: false }
 
 const SECTIONS: { label: string; text: string }[] = [
@@ -41,7 +43,7 @@ interface Props {
   onDeleted: () => void
 }
 
-/** Éditeur de skill : formulaire structuré ou source, éditeur Markdown, aperçu en direct, contrôles de qualité, agents utilisateurs. */
+/** Éditeur de skill : formulaire ou source, compilation en direct (erreurs et bonnes pratiques soulignées, corrections), aide à la saisie, aperçu, agents utilisateurs. */
 export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props) {
   const [content, setContent] = useState(skill?.content ?? SKILL_STARTERS[0].content)
   const [mode, setMode] = useState<'form' | 'source'>('form')
@@ -50,6 +52,9 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const editor = useRef<ReactCodeMirrorRef>(null)
+  const sourceEditor = useRef<ReactCodeMirrorRef>(null)
+  /** Problème à montrer une fois l'éditeur de la source affiché. */
+  const [pending, setPending] = useState<Problem | null>(null)
   const theme = usePrefs((s) => s.theme)
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -69,11 +74,55 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
   }, [skill, agents])
 
   const doc = useMemo(() => parseSkill(content), [content])
-  const checks = useMemo(
-    () => checkSkill(content, { tools: catalog.map((t) => t.name), otherNames: skills.filter((s) => s.id !== skill?.id).map((s) => s.name) }),
+  const problems = useMemo(
+    () => compileSkill(content, { tools: catalog.map((t) => t.name), otherNames: skills.filter((s) => s.id !== skill?.id).map((s) => s.name) }),
     [content, catalog, skills, skill],
   )
-  const blocking = checks.some((c) => c.level === 'error')
+  const errors = problems.filter((p) => p.severity === 'error').length
+  const warnings = problems.filter((p) => p.severity === 'warning').length
+  const fixes = problems.map((p) => p.fix).filter((f): f is Fix => f !== undefined)
+  const blocking = errors > 0
+  // Les instructions sont la fin du fichier : leur position sert à situer les problèmes dans l'éditeur du formulaire.
+  const bodyStart = doc ? content.length - doc.body.length : 0
+
+  const applyFix = useCallback((p: Problem) => {
+    const fix = p.fix
+    if (fix) setContent((c) => applyFixes(c, [fix]))
+  }, [])
+  // Les éditeurs relisent cet état à chaque passe d'analyse, sans être recréés à chaque frappe.
+  const assist = useRef<{ source: AssistSource; body: AssistSource }>({ source: { problems: [], offset: 0, tools: [], fix: applyFix }, body: { problems: [], offset: 0, tools: [], fix: applyFix } })
+  useEffect(() => {
+    assist.current = { source: { problems, offset: 0, tools: catalog, fix: applyFix }, body: { problems, offset: bodyStart, tools: catalog, fix: applyFix } }
+    for (const ref of [editor, sourceEditor]) if (ref.current?.view) forceLinting(ref.current.view)
+  }, [problems, bodyStart, catalog, applyFix, mode])
+  const sourceExtensions = useMemo(() => [markdown(), EditorView.lineWrapping, ...skillAssist(() => assist.current.source)], [])
+  const bodyExtensions = useMemo(() => [markdown(), EditorView.lineWrapping, ...skillAssist(() => assist.current.body)], [])
+
+  const select = (view: EditorView | undefined, from: number, to: number) => {
+    if (!view) return
+    const max = view.state.doc.length
+    const anchor = Math.min(Math.max(from, 0), max)
+    view.dispatch({ selection: { anchor, head: Math.min(Math.max(to, anchor), max) }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
+    view.focus()
+  }
+  /** Montre un problème dans l'éditeur ; ceux du frontmatter ouvrent la source. */
+  const reveal = (p: Problem) => {
+    if (mode === 'form' && doc && p.from >= bodyStart) select(editor.current?.view, p.from - bodyStart, p.to - bodyStart)
+    else if (mode === 'source' || !doc) select(sourceEditor.current?.view, p.from, p.to)
+    else {
+      setMode('source')
+      setPending(p)
+    }
+  }
+  useEffect(() => {
+    if (!pending || mode !== 'source') return
+    // L'éditeur de la source vient d'être monté : sa vue n'existe qu'au rendu suivant.
+    const timer = setTimeout(() => {
+      select(sourceEditor.current?.view, pending.from, pending.to)
+      setPending(null)
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [pending, mode])
   const dirty = skill ? content !== skill.content : true
   const tokens = Math.round(content.length / 4)
 
@@ -171,6 +220,14 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
     </div>
   )
 
+  const key = 'rounded border px-1 font-mono'
+  const assistHint = (
+    <p className="text-[11px] leading-5 text-muted-foreground" data-testid="assist-hint">
+      Aide à la saisie : <kbd className={key}>#</kbd> propose les sections, <kbd className={key}>/</kbd> en début de ligne insère un modèle, <kbd className={key}>{'`'}</kbd> propose les outils, <kbd className={key}>Ctrl</kbd>+
+      <kbd className={key}>Espace</kbd> ouvre les suggestions, <kbd className={key}>Tab</kbd> passe au champ suivant. Survolez un passage souligné pour voir le problème et sa correction.
+    </p>
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Barre d'actions */}
@@ -250,8 +307,9 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
             <>
               {!doc && <p className="text-sm text-amber-300">Le frontmatter est illisible : corrigez la source pour retrouver le formulaire.</p>}
               <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
-                <CodeMirror value={content} theme={theme} height="62vh" extensions={EXTENSIONS} basicSetup={SETUP} onChange={setContent} />
+                <CodeMirror ref={sourceEditor} value={content} theme={theme} height="62vh" extensions={sourceExtensions} basicSetup={SETUP} onChange={setContent} />
               </div>
+              {assistHint}
             </>
           ) : (
             <>
@@ -307,8 +365,9 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
                 <Label>Instructions</Label>
                 <div className="overflow-hidden rounded-md border">
                   {toolbar}
-                  <CodeMirror ref={editor} value={doc.body} theme={theme} height="44vh" extensions={EXTENSIONS} basicSetup={SETUP} onChange={(body) => patch({ body })} />
+                  <CodeMirror ref={editor} value={doc.body} theme={theme} height="44vh" extensions={bodyExtensions} basicSetup={SETUP} onChange={(body) => patch({ body })} />
                 </div>
+                {assistHint}
               </div>
             </>
           )}
@@ -316,19 +375,45 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
 
         {/* Aperçu, contrôles, agents */}
         <div className="flex flex-col gap-3 border-t p-3 lg:min-h-0 lg:overflow-y-auto lg:border-t-0 lg:border-l">
-          <section>
-            <div className="mb-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">Contrôles</div>
-            <ul className="grid gap-1">
-              {checks.map((c, i) => {
-                const Icon = c.level === 'error' ? XCircle : c.level === 'warning' ? AlertTriangle : CheckCircle2
-                return (
-                  <li key={i} className="flex items-start gap-1.5 text-xs">
-                    <Icon className={cn('mt-0.5 size-3.5 shrink-0', c.level === 'error' ? 'text-red-400' : c.level === 'warning' ? 'text-amber-300' : 'text-emerald-400')} />
-                    <span>{c.text}</span>
-                  </li>
-                )
-              })}
-            </ul>
+          <section data-testid="skill-problems">
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Compilation</span>
+              <span className={cn('text-xs', errors > 0 ? 'text-red-400' : warnings > 0 ? 'text-amber-300' : 'text-emerald-400')}>
+                {errors > 0 ? `${errors} erreur${errors > 1 ? 's' : ''}` : 'aucune erreur'}
+                {warnings > 0 && ` · ${warnings} avertissement${warnings > 1 ? 's' : ''}`}
+              </span>
+              {fixes.length > 1 && (
+                <Button size="xs" variant="outline" className="ml-auto" onClick={() => setContent((c) => applyFixes(c, fixes))}>
+                  <Wand2 className="size-3" /> Tout corriger ({fixes.length})
+                </Button>
+              )}
+            </div>
+            {errors > 0 && <p className="mb-1.5 text-xs text-red-400">Le skill ne peut pas être enregistré tant qu’il reste une erreur.</p>}
+            {problems.length === 0 ? (
+              <p className="flex items-center gap-1.5 text-xs">
+                <CheckCircle2 className="size-3.5 text-emerald-400" /> Le skill est valide et suit les bonnes pratiques.
+              </p>
+            ) : (
+              <ul className="grid gap-0.5">
+                {problems.map((p, i) => {
+                  const Icon = p.severity === 'error' ? XCircle : p.severity === 'warning' ? AlertTriangle : Info
+                  return (
+                    <li key={`${p.rule}-${p.from}-${i}`} className="flex items-start gap-1.5 text-xs">
+                      <button type="button" onClick={() => reveal(p)} title="Aller à ce passage" className="flex min-w-0 flex-1 items-start gap-1.5 rounded px-1 py-0.5 text-left hover:bg-accent/60">
+                        <Icon className={cn('mt-0.5 size-3.5 shrink-0', p.severity === 'error' ? 'text-red-400' : p.severity === 'warning' ? 'text-amber-300' : 'text-sky-400')} />
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">L{p.line}</span>
+                        <span>{p.message}</span>
+                      </button>
+                      {p.fix && (
+                        <Button size="xs" variant="outline" className="shrink-0" title={p.fix.label} onClick={() => applyFix(p)}>
+                          <Wand2 className="size-3" /> Corriger
+                        </Button>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </section>
 
           {skill && (

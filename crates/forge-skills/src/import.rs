@@ -335,16 +335,15 @@ fn flow_from_text(body: &str, agents: &[ImportedAgent]) -> Option<(Vec<String>, 
             (mentions[0].1, mentions[1].1)
         } else {
             let (a, b) = (mentions[0].1, mentions[1].1);
-            // Le nom désigne souvent le relecteur ; sinon, ordre d'exécution : le premier produit, le second relit.
+            // Sans formule explicite, seul le nom permet de dire qui relit qui. Deux relecteurs cités sur la
+            // même ligne (« review-domain puis review-tests ») se suivent, ils ne se relisent pas l'un
+            // l'autre ; et deux agents dont aucun n'est relecteur ne forment pas une revue. Une boucle de
+            // revue inventée ferait échouer le pipeline : dans le doute, on garde une simple délégation.
             let looks = |s: &str| ["review", "relect", "relir", "correct", "audit", "valid", "critique", "qa"].iter().any(|k| s.to_lowercase().contains(k));
-            let pos = |s: &str| order.iter().position(|o| o == s).unwrap_or(0);
-            if looks(a) != looks(b) {
-                if looks(a) { (a, b) } else { (b, a) }
-            } else if pos(a) <= pos(b) {
-                (b, a)
-            } else {
-                (a, b)
+            if looks(a) == looks(b) {
+                continue;
             }
+            if looks(a) { (a, b) } else { (b, a) }
         };
         let n = low.find("au plus ").and_then(|i| low[i + 8..].split(|c: char| !c.is_ascii_digit()).next()?.parse::<i64>().ok()).unwrap_or(3);
         if !edges.iter().any(|e| e.2 == EdgeKind::Review && e.0 == author && e.1 == reviewer) {
@@ -429,7 +428,7 @@ fn instruction_files(root: &Path, layouts: &[Layout]) -> Vec<PathBuf> {
 
 /// Analyse `root` (racine d'un projet ou dossier `.claude` / `.github` / `.opencode`).
 ///
-/// Le premier pipeline renvoyé est la carte complète : il contient TOUS les agents trouvés et réunit
+/// Un seul pipeline est renvoyé, la carte complète : il contient TOUS les agents trouvés et réunit
 /// leurs interactions, déduites dans l'ordre des commandes et prompts d'orchestration, des fichiers
 /// d'instructions du projet, puis des mentions d'un agent dans les instructions d'un autre.
 pub fn scan_dir(root: &Path) -> SkillResult<ImportBundle> {
@@ -519,9 +518,9 @@ pub fn scan_dir(root: &Path) -> SkillResult<ImportBundle> {
         );
     }
     let full = ImportedPipeline { name, description, agents: ordered, edges, source: "carte complète".into() };
-    // Plusieurs commandes = plusieurs scénarios distincts : ils restent disponibles à côté de la carte complète.
-    let scenarios = if bundle.pipelines.len() > 1 { std::mem::take(&mut bundle.pipelines) } else { Vec::new() };
-    bundle.pipelines = std::iter::once(full).chain(scenarios).collect();
+    // Un import = un seul pipeline. Les commandes ont servi à déduire les liens ; elles ne deviennent pas
+    // des pipelines à part, qui encombreraient la liste avec un schéma partiel par commande.
+    bundle.pipelines = vec![full];
     Ok(bundle)
 }
 
@@ -625,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn cyclic_links_are_dropped_and_scenarios_are_kept_beside_the_full_map() {
+    fn cyclic_links_are_dropped_and_commands_do_not_become_pipelines() {
         let dir = tempfile::tempdir().map(|d| d.keep()).unwrap_or_default();
         write(&dir, ".claude/agents/a.md", "---\nname: alpha\ndescription: A\n---\n\nPasse la main à beta.");
         write(&dir, ".claude/agents/b.md", "---\nname: beta\ndescription: B\n---\n\nRenvoie à alpha si besoin.");
@@ -633,13 +632,35 @@ mod tests {
         write(&dir, ".claude/commands/un.md", "Lance alpha puis beta.");
         write(&dir, ".claude/commands/deux.md", "Lance gamma puis alpha.");
         let b = scan_dir(&dir).unwrap_or_default();
-        assert_eq!(b.pipelines.len(), 3, "carte complète + deux scénarios");
+        assert_eq!(b.pipelines.len(), 1, "une seule carte complète, pas de pipeline par commande");
         let full = &b.pipelines[0];
         assert_eq!(full.agents.len(), 3);
         // alpha -> beta existe ; beta -> alpha fermerait la boucle : ignoré.
         assert!(full.edges.iter().any(|e| e.0 == "alpha" && e.1 == "beta"));
         assert!(!full.edges.iter().any(|e| e.0 == "beta" && e.1 == "alpha"));
         assert!(full.edges.iter().any(|e| e.0 == "gamma" && e.1 == "alpha"));
+    }
+
+    #[test]
+    fn two_reviewers_on_one_line_are_chained_not_looped() {
+        let dir = tempfile::tempdir().map(|d| d.keep()).unwrap_or_default();
+        write(&dir, ".claude/agents/a.md", "---
+name: review-domain
+description: A
+---
+
+Relit le domaine.");
+        write(&dir, ".claude/agents/b.md", "---
+name: review-hexagonal
+description: B
+---
+
+Relit l'architecture.");
+        write(&dir, ".claude/commands/review.md", "Lance la review : review-domain puis review-hexagonal.");
+        let b = scan_dir(&dir).unwrap_or_default();
+        let edges = &b.pipelines[0].edges;
+        assert!(edges.iter().all(|e| e.2 != EdgeKind::Review), "aucune boucle de revue entre deux relecteurs : {edges:?}");
+        assert!(edges.iter().any(|e| e.0 == "review-domain" && e.1 == "review-hexagonal" && e.2 == EdgeKind::Delegation), "{edges:?}");
     }
 
     #[test]
