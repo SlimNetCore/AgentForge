@@ -1,4 +1,4 @@
-import { Download, FolderInput, Play, Plus, Trash2 } from 'lucide-react'
+import { Download, FolderInput, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Play, Plus } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
@@ -15,12 +15,15 @@ import { api, errorMessage } from '@/lib/api'
 import type { Agent, EdgeKind, PipelineDetail } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
+import { usePrefs } from '@/stores/prefs'
 
 import { AgentEditor } from './AgentEditor'
 import { ActivityFeed } from './ActivityFeed'
 import { ExportDialog } from './ExportDialog'
 import { ImportDialog } from './ImportDialog'
 import { TemplatesDialog } from './TemplatesDialog'
+import { DeletePipeline } from './DeletePipeline'
+import { ConfirmDelete } from '@/components/ConfirmDelete'
 import { EvalDialog } from './EvalDialog'
 import { ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
 import { VersionHistory } from '@/components/VersionHistory'
@@ -46,7 +49,28 @@ function newAgent(n: number): Agent {
   }
 }
 
+/** Panneau réduit : une bande étroite avec son nom, qui le rouvre d'un clic. */
+function PanelRail({ side, label, onExpand }: { side: 'left' | 'right'; label: string; onExpand: () => void }) {
+  const Icon = side === 'left' ? PanelLeftOpen : PanelRightOpen
+  return (
+    <button
+      type="button"
+      onClick={onExpand}
+      title="Épingler ce panneau"
+      aria-label={`Afficher le panneau ${label}`}
+      aria-expanded={false}
+      className={`flex min-h-0 flex-col items-center gap-3 overflow-hidden py-3 text-xs text-muted-foreground hover:bg-accent hover:text-foreground ${side === 'left' ? 'border-r' : 'border-l'}`}
+    >
+      <Icon className="size-4 shrink-0" />
+      <span className="whitespace-nowrap [writing-mode:vertical-rl]">{label}</span>
+    </button>
+  )
+}
+
 export function PipelineStudio() {
+  const leftCollapsed = usePrefs((p) => p.collapsed.studioLeft)
+  const rightCollapsed = usePrefs((p) => p.collapsed.studioRight)
+  const togglePanel = usePrefs((p) => p.togglePanel)
   const { agents, pipelines, pipelineId, setPipelineId, refreshAgents, refreshPipelines } = useAppStore()
   const resetLive = useLiveStore((s) => s.reset)
   const liveMessages = useLiveStore((s) => s.messages)
@@ -64,6 +88,15 @@ export function PipelineStudio() {
   const [adding, setAdding] = useState('')
   const [exportOpen, setExportOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [layoutVersion, setLayoutVersion] = useState(0)
+  const focusAgentId = useAppStore((s) => s.focusAgentId)
+  const focusAgent = useAppStore((s) => s.focusAgent)
+  // Agent demandé depuis la palette de commandes : on ouvre son éditeur.
+  useEffect(() => {
+    if (!focusAgentId) return
+    setSelection({ type: 'agent', id: focusAgentId })
+    focusAgent(null)
+  }, [focusAgentId, focusAgent])
   const [params, setParams] = useState<PipelineParam[]>([])
   const [values, setValues] = useState<Record<string, string>>({})
   // Formulaire de lancement : paramètres du pipeline, pré-remplis avec leurs valeurs par défaut.
@@ -166,6 +199,30 @@ export function PipelineStudio() {
       setLive(true)
     })
 
+  /** Disposition automatique : une colonne par étape (plus long chemin depuis une entrée), les relecteurs sous leur auteur. */
+  const autoLayout = () =>
+    guard(async () => {
+      const flow = edges.filter((e) => e.kind !== 'review')
+      const level = new Map<string, number>(inPipeline.map((a) => [a.id, 0]))
+      // Relaxation bornée : suffit pour un graphe sans cycle, et ne boucle pas si un cycle s'est glissé.
+      for (let pass = 0; pass < inPipeline.length; pass++) {
+        for (const e of flow) level.set(e.to_agent_id, Math.max(level.get(e.to_agent_id) ?? 0, (level.get(e.from_agent_id) ?? 0) + 1))
+      }
+      for (const e of edges.filter((x) => x.kind === 'review')) {
+        if (!flow.some((f) => f.to_agent_id === e.to_agent_id || f.from_agent_id === e.to_agent_id)) level.set(e.to_agent_id, level.get(e.from_agent_id) ?? 0)
+      }
+      const rows = new Map<number, number>()
+      for (const a of inPipeline) {
+        const col = level.get(a.id) ?? 0
+        const row = rows.get(col) ?? 0
+        rows.set(col, row + 1)
+        const [x, y] = [80 + col * 300, 80 + row * 190]
+        if (a.pos_x !== x || a.pos_y !== y) await api.agentUpdate({ ...a, pos_x: x, pos_y: y })
+      }
+      await refreshAgents()
+      setLayoutVersion((v) => v + 1)
+    })
+
   const pipeline = detail?.pipeline
 
   return (
@@ -205,6 +262,9 @@ export function PipelineStudio() {
               Supervision live
             </label>
             <div className="ml-auto flex gap-2">
+              <Button size="sm" variant="outline" title="Ranger les agents en colonnes, dans l’ordre d’exécution" disabled={inPipeline.length === 0} onClick={() => void autoLayout()}>
+                <LayoutGrid className="size-3.5" /> Disposer
+              </Button>
               <EvalDialog pipeline={pipeline} />
               <ParamsDialog pipeline={pipeline} onSaved={() => undefined} />
               <TriggerDialog pipeline={pipeline} onSaved={() => void Promise.all([refreshPipelines(), reload()])} />
@@ -225,19 +285,12 @@ export function PipelineStudio() {
               <Button size="sm" onClick={() => setRunOpen(true)} disabled={inPipeline.length === 0}>
                 <Play className="size-3.5" /> Lancer
               </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                title="Supprimer le pipeline"
-                onClick={() =>
-                  void guard(async () => {
-                    await api.pipelineDelete(pipeline.id)
-                    await refreshPipelines()
-                  })
-                }
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
+              <DeletePipeline
+                pipeline={pipeline}
+                onDeleted={async () => {
+                  await Promise.all([refreshPipelines(), refreshAgents()])
+                }}
+              />
             </div>
           </>
         )}
@@ -249,19 +302,37 @@ export function PipelineStudio() {
           Créez un pipeline pour commencer à dessiner votre équipe d’agents.
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_1fr_380px]">
+        <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${leftCollapsed ? '2.5rem' : '220px'} minmax(0, 1fr) ${rightCollapsed ? '2.5rem' : '380px'}` }}>
+          {leftCollapsed ? (
+            <PanelRail side="left" label={`Agents (${inPipeline.length})`} onExpand={() => togglePanel('studioLeft')} />
+          ) : (
           <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r p-3">
-            <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Agents ({inPipeline.length})</div>
-            {inPipeline.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => setSelection({ type: 'agent', id: a.id })}
-                className={`rounded-lg border p-2 text-left text-sm hover:bg-accent ${selAgent?.id === a.id ? 'bg-accent' : ''}`}
-              >
-                <div className="truncate font-medium">{a.name}</div>
-                <div className="truncate text-xs text-muted-foreground">{a.role}</div>
+            <div className="flex items-center justify-between text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              Agents ({inPipeline.length})
+              <button type="button" title="Réduire ce panneau" aria-label="Réduire le panneau des agents" onClick={() => togglePanel('studioLeft')} className="rounded p-1 hover:bg-accent hover:text-foreground">
+                <PanelLeftClose className="size-4" />
               </button>
+            </div>
+            {inPipeline.map((a) => (
+              <div key={a.id} className={`group flex items-center rounded-lg border hover:bg-accent ${selAgent?.id === a.id ? 'bg-accent' : ''}`}>
+                <button type="button" onClick={() => setSelection({ type: 'agent', id: a.id })} className="min-w-0 flex-1 p-2 text-left text-sm">
+                  <div className="truncate font-medium">{a.name}</div>
+                  <div className="truncate text-xs text-muted-foreground">{a.role}</div>
+                </button>
+                <ConfirmDelete
+                  title={`Supprimer l’agent « ${a.name} » ?`}
+                  description="L’agent est supprimé de l’application et de tous les pipelines, avec ses liens, sa mémoire et ses réglages. Pour seulement l’enlever de ce pipeline, ouvrez-le et choisissez « Retirer du pipeline »."
+                  onConfirm={async () => {
+                    await api.agentDelete(a.id)
+                    setSelection(null)
+                    await refreshAgents()
+                    await reload()
+                  }}
+                  size="icon-xs"
+                  triggerTitle="Supprimer cet agent"
+                  className="mr-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                />
+              </div>
             ))}
             <Button size="sm" variant="outline" onClick={() => void createAgent()}>
               <Plus className="size-3.5" /> Nouvel agent
@@ -279,9 +350,11 @@ export function PipelineStudio() {
             )}
             <p className="mt-2 text-xs text-muted-foreground">Tirez d’un point de connexion à un autre pour créer un lien. Cliquez un lien pour changer son type.</p>
           </aside>
+          )}
 
           <div className="min-h-0 min-w-0">
             <PipelineCanvas
+              key={`${pipelineId}:${layoutVersion}`}
               agents={inPipeline}
               edges={edges}
               selection={selection}
@@ -292,9 +365,15 @@ export function PipelineStudio() {
             />
           </div>
 
-          <aside className="min-h-0 overflow-y-auto border-l">
+          {rightCollapsed ? (
+            <PanelRail side="right" label={selAgent ? `Inspecteur — ${selAgent.name}` : 'Inspecteur'} onExpand={() => togglePanel('studioRight')} />
+          ) : (
+          <aside className="relative min-h-0 overflow-y-auto border-l">
+            <button type="button" title="Réduire ce panneau" aria-label="Réduire l’inspecteur" onClick={() => togglePanel('studioRight')} className="absolute top-3.5 right-2 z-10 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground">
+              <PanelRightClose className="size-4" />
+            </button>
             <Tabs defaultValue="inspect" className="gap-0">
-              <TabsList className="m-3">
+              <TabsList className="m-3 mr-10">
                 <TabsTrigger value="inspect">Inspecteur</TabsTrigger>
                 <TabsTrigger value="activity">Activité ({liveSteps.length})</TabsTrigger>
                 <TabsTrigger value="feed">Échanges ({liveMessages.length})</TabsTrigger>
@@ -331,6 +410,7 @@ export function PipelineStudio() {
               </TabsContent>
             </Tabs>
           </aside>
+          )}
         </div>
       )}
 

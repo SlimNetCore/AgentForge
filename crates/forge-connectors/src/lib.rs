@@ -12,7 +12,9 @@ mod http;
 pub mod jira;
 pub mod mcp;
 pub mod media;
+pub mod sources;
 pub mod tools;
+pub mod web;
 pub mod tracker;
 pub mod workspace;
 

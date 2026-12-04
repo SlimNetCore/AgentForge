@@ -124,3 +124,88 @@ async fn team_knowledge_is_visible_to_pipeline_members() {
     assert_eq!(db.knowledge_bases_for_agent(&member.id).await.unwrap().len(), 1);
     assert!(db.knowledge_bases_for_agent(&outsider.id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn export_keeps_only_the_chosen_agents_and_their_knowledge() {
+    let docs = tempfile::tempdir().unwrap();
+    write(docs.path(), "contrat.md", "# Contrat\nLa résiliation demande un préavis de trois mois.\n");
+    write(docs.path(), "paie.md", "# Paie\nLes salaires sont versés le vingt-huit du mois.\n");
+    let other = tempfile::tempdir().unwrap();
+    write(other.path(), "secret.md", "# Secret\nDocument d'un agent qui n'est pas exporté.\n");
+
+    let work = tempfile::tempdir().unwrap();
+    let src_path = work.path().join("src.db");
+    let db = Db::open(&src_path).await.unwrap();
+    let engine = RagEngine::new(db.clone(), SecretStore::new());
+    let kept = agent(&db).await;
+    let left = agent(&db).await;
+    let folder = |p: &std::path::Path| KbSource::Folder { path: p.to_string_lossy().into_owned() };
+
+    // Base sans propriétaire, attribuée à l'agent exporté ; base privée d'un autre agent.
+    let kb = engine.create_knowledge_base("contrats", KnowledgeScope::Team, None, &folder(docs.path()), "hash:128").await.unwrap();
+    db.set_kb_agents(&kb.id, std::slice::from_ref(&kept.id)).await.unwrap();
+    let private = engine.create_knowledge_base("privée", KnowledgeScope::Agent, Some(left.id.clone()), &folder(other.path()), "hash:128").await.unwrap();
+    engine.index(&kb.id).await.unwrap();
+    engine.index(&private.id).await.unwrap();
+    db.set_setting("jira", &serde_json::json!({"email": "quelqu.un@exemple.fr"})).await.unwrap();
+
+    let dest_path = work.path().join("export").join("agentforge.db");
+    std::fs::create_dir_all(dest_path.parent().unwrap()).unwrap();
+    let stats = forge_rag::export::export_database(&db, &src_path, &dest_path, std::slice::from_ref(&kept.id)).await.unwrap();
+    assert_eq!((stats.agents, stats.knowledge_bases, stats.files), (1, 1, 2));
+    assert!(stats.chunks >= 2);
+    // Un seul fichier livré, et refus d'écraser un export existant.
+    assert!(!work.path().join("export").join("agentforge.db-wal").exists());
+    assert!(forge_rag::export::export_database(&db, &src_path, &dest_path, std::slice::from_ref(&kept.id)).await.is_err());
+
+    let out = Db::open(&dest_path).await.unwrap();
+    assert_eq!(out.list_agents().await.unwrap().iter().map(|a| a.id.clone()).collect::<Vec<_>>(), vec![kept.id.clone()]);
+    assert_eq!(out.list_knowledge_bases().await.unwrap().len(), 1);
+    assert!(out.get_setting("jira").await.unwrap().is_none(), "aucun réglage ne doit être exporté");
+    let exported = RagEngine::new(out.clone(), SecretStore::new());
+    let kb_ids: Vec<String> = out.knowledge_bases_for_agent(&kept.id).await.unwrap().into_iter().map(|k| k.id).collect();
+    assert_eq!(kb_ids, vec![kb.id.clone()]);
+    let hits = exported.search(&kb_ids, "préavis de résiliation du contrat", 1).await.unwrap();
+    assert_eq!(hits[0].path, "contrat.md");
+    // L'index plein texte a suivi la copie, et la base exportée se réindexe sans rien refaire.
+    let fts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH '\"salaires\"'").fetch_one(out.pool()).await.unwrap();
+    assert_eq!(fts, 1);
+    let again = exported.index(&kb.id).await.unwrap();
+    assert_eq!((again.files_indexed, again.files_unchanged), (0, 2));
+}
+
+#[tokio::test]
+async fn reindex_skips_untouched_files_and_follows_changes() {
+    let docs = tempfile::tempdir().unwrap();
+    for i in 0..30 {
+        write(docs.path(), &format!("d{}/note{i}.md", i % 3), &format!("# Note {i}\nContenu de la note numéro {i} sur le sujet {}.\n", i * 7));
+    }
+    let db = Db::open_in_memory().await.unwrap();
+    let engine = RagEngine::new(db.clone(), SecretStore::new());
+    let kb = engine.create_knowledge_base("notes", KnowledgeScope::Team, None, &KbSource::Folder { path: docs.path().to_string_lossy().into_owned() }, "hash:64").await.unwrap();
+
+    let (tx, mut rx) = unbounded_channel();
+    let first = engine.index_with(&kb.id, Some(&tx)).await.unwrap();
+    drop(tx);
+    assert_eq!((first.files_indexed, first.files_unchanged, first.cancelled), (30, 0, false));
+    let mut last = None;
+    while let Some(p) = rx.recv().await {
+        last = Some(p);
+    }
+    let last = last.unwrap();
+    assert_eq!((last.phase.as_str(), last.files_total, last.files_done), ("done", 30, 30));
+
+    let second = engine.index(&kb.id).await.unwrap();
+    assert_eq!((second.files_indexed, second.files_unchanged), (0, 30));
+
+    // Un fichier modifié, un supprimé, un ajouté.
+    write(docs.path(), "d0/note0.md", "# Note 0\nTexte entièrement réécrit à propos des girafes.\n");
+    std::fs::remove_file(docs.path().join("d1/note1.md")).unwrap();
+    write(docs.path(), "d2/nouvelle.md", "# Nouvelle\nUne note ajoutée après coup.\n");
+    let third = engine.index(&kb.id).await.unwrap();
+    assert_eq!((third.files_indexed, third.files_unchanged, third.files_removed), (2, 28, 1));
+    let hits = engine.search(std::slice::from_ref(&kb.id), "girafes", 1).await.unwrap();
+    assert_eq!(hits[0].path, "d0/note0.md");
+    let (files, _) = db.kb_stats(&kb.id).await.unwrap();
+    assert_eq!(files, 30);
+}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
 import { TaskDetail } from './TaskDetail'
+import { ActivityCharts } from './ActivityCharts'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -157,6 +158,10 @@ export function DashboardView() {
               )}
             </CardContent>
           </Card>
+
+          <div className="lg:col-span-3">
+            <ActivityCharts agents={agents} agentStats={agentStats} />
+          </div>
 
           <Card size="sm" className="lg:col-span-3">
             <CardHeader>

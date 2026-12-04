@@ -71,14 +71,13 @@ pub fn spawn(db: Db, secrets: SecretStore, orch: Arc<Orchestrator>) {
             // Les pipelines qui ne sont plus planifiés ne gardent pas d'état.
             interval_last.retain(|id, _| pipelines.iter().any(|p| &p.id == id && p.enabled));
 
-            if has_jira {
-                if let Some(tracker) = jira_tracker(&db, &secrets).await {
+            if has_jira
+                && let Some(tracker) = jira_tracker(&db, &secrets).await {
                     let scheduler = Scheduler::new(orch.clone(), Arc::new(tracker), TICK);
                     if let Err(e) = scheduler.poll_once(&mut jira_last).await {
                         tracing::warn!(error = %e, "jira poll failed");
                     }
                 }
-            }
         }
     });
     tauri::async_runtime::spawn(webhook_server(db2, secrets2, orch2));
@@ -174,11 +173,10 @@ async fn folder_tick(db: &Db, orch: &Arc<Orchestrator>, p: &Pipeline, path: &str
         for (name, sig) in files.iter().filter(|(_, sig)| !seen.contains(sig)) {
             let full = dir.join(name);
             let mut input = format!("Un fichier est arrivé dans le dossier surveillé.\n\nChemin : {}\nSignature : {sig}", full.display());
-            if std::fs::metadata(&full).is_ok_and(|m| m.len() <= MAX_FILE_BYTES) {
-                if let Ok(text) = tokio::fs::read_to_string(&full).await {
+            if std::fs::metadata(&full).is_ok_and(|m| m.len() <= MAX_FILE_BYTES)
+                && let Ok(text) = tokio::fs::read_to_string(&full).await {
                     input.push_str(&format!("\n\n# Contenu de {name}\n{text}"));
                 }
-            }
             let task = orch.create_task(&p.id, &format!("{} — {name}", p.name), Some(full.display().to_string()), &input).await?;
             start(orch, task);
         }

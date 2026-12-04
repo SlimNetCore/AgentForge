@@ -44,8 +44,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         <DialogHeader>
           <DialogTitle>Importer une pipeline agentique</DialogTitle>
           <DialogDescription>
-            Choisissez la racine d’un projet (ou directement son dossier <code>.claude</code>, <code>.github</code> ou <code>.opencode</code>). Les sous-agents deviennent des agents, les
-            SKILL.md des skills, et les commandes / prompts qui enchaînent plusieurs agents des pipelines.
+            Choisissez la racine d’un projet (ou directement son dossier <code>.claude</code>, <code>.github</code> ou <code>.opencode</code>). Tout est importé d’un bloc : un pipeline
+            réunit tous les agents avec leurs skills, et leurs interactions sont déduites des commandes et prompts d’orchestration, des fichiers d’instructions (CLAUDE.md, AGENTS.md) et des agents qui en citent d’autres.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-1.5">

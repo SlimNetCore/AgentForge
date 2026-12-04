@@ -17,6 +17,20 @@ pub fn connector_token(connector: &str) -> String {
     format!("connector:{connector}")
 }
 
+/// Nom de la variable d'environnement de secours d'un secret : `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`
+/// pour les fournisseurs LLM, sinon `AGENTFORGE_SECRET_<CLÉ>` (ex. `AGENTFORGE_SECRET_CONNECTOR_JIRA`).
+/// Sert aux applications exportées, qui tournent sans le trousseau du poste de création.
+pub fn env_name(key: &str) -> String {
+    match key.strip_prefix("llm:") {
+        Some(provider) if !provider.is_empty() => format!("{}_API_KEY", provider.to_ascii_uppercase()),
+        _ => format!("AGENTFORGE_SECRET_{}", key.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect::<String>()),
+    }
+}
+
+fn from_env(key: &str) -> Option<String> {
+    std::env::var(env_name(key)).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SecretStore;
 
@@ -43,8 +57,9 @@ impl SecretStore {
                 .map_err(|e| CoreError::Secret(e.to_string()))?;
             match entry.get_password() {
                 Ok(v) => Ok(v.trim().to_owned()),
-                Err(keyring::Error::NoEntry) => Err(CoreError::SecretNotFound(key)),
-                Err(e) => Err(CoreError::Secret(e.to_string())),
+                // Sans entrée dans le trousseau (ou sans trousseau, sur un serveur) : variable d'environnement.
+                Err(keyring::Error::NoEntry) => from_env(&key).ok_or(CoreError::SecretNotFound(key)),
+                Err(e) => from_env(&key).ok_or_else(|| CoreError::Secret(e.to_string())),
             }
         })
         .await
@@ -81,4 +96,16 @@ where
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| CoreError::Join(e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_name;
+
+    #[test]
+    fn env_names_follow_provider_conventions() {
+        assert_eq!(env_name("llm:anthropic"), "ANTHROPIC_API_KEY");
+        assert_eq!(env_name("llm:openai"), "OPENAI_API_KEY");
+        assert_eq!(env_name("connector:conn:ab-1"), "AGENTFORGE_SECRET_CONNECTOR_CONN_AB_1");
+    }
 }

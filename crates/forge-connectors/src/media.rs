@@ -207,11 +207,24 @@ impl MediaKit {
             }
         }
         let n_images = images.len();
-        let (bytes, warnings) = tokio::task::spawn_blocking(move || build_pdf(&markdown, title, author, &images))
-            .await
-            .map_err(err)??;
+        // Polices standard d'abord : texte réellement lisible (sélection, recherche, indexation) et fichier léger.
+        // Si le texte contient des caractères hors d'Europe de l'Ouest, la police système est intégrée à la place.
+        let all_text = format!("{markdown}{}{}", title.clone().unwrap_or_default(), author.clone().unwrap_or_default());
+        let standard = fits_standard_charset(&all_text);
+        let (bytes, warnings, selectable) = tokio::task::spawn_blocking(move || {
+            if standard
+                && let Ok((b, w)) = build_pdf(&markdown, title.clone(), author.clone(), &images, true) {
+                    return Ok::<_, String>((b, w, true));
+                }
+            build_pdf(&markdown, title, author, &images, false).map(|(b, w)| (b, w, false))
+        })
+        .await
+        .map_err(err)??;
         self.workspace.write_bytes(&path, &bytes).await.map_err(err)?;
         let mut out = format!("PDF créé : {path} ({} Ko, {n_images} image(s))", bytes.len() / 1024);
+        if !selectable {
+            out.push_str("\nNote : le texte contient des caractères spéciaux ; la police a été intégrée et le texte de ce PDF ne sera pas extractible par un autre outil.");
+        }
         missing.extend(warnings);
         if !missing.is_empty() {
             out.push_str(&format!(
@@ -267,14 +280,20 @@ fn font_candidates() -> Vec<[PathBuf; 4]> {
     ]
 }
 
-pub(crate) fn load_font_family() -> Result<genpdfi::fonts::FontFamily<genpdfi::fonts::FontData>, String> {
+/// `builtin` : polices standard du PDF (Helvetica), non intégrées. Le texte reste alors sélectionnable,
+/// cherchable et indexable, et le fichier est léger ; seuls les caractères d'Europe de l'Ouest sont pris en
+/// charge. Sinon la police système est intégrée (tous les caractères, mais fichier lourd et texte non extractible).
+pub(crate) fn load_font_family(builtin: bool) -> Result<genpdfi::fonts::FontFamily<genpdfi::fonts::FontData>, String> {
+    use printpdf::BuiltinFont as B;
+    let standard = [B::Helvetica, B::HelveticaBold, B::HelveticaOblique, B::HelveticaBoldOblique];
     use genpdfi::fonts::{FontData, FontFamily};
     for set in font_candidates() {
         if !set.iter().all(|f| f.is_file()) {
             continue;
         }
-        let load = |p: &PathBuf| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| FontData::new(b, None).map_err(|e| e.to_string()));
-        if let (Ok(regular), Ok(bold), Ok(italic), Ok(bold_italic)) = (load(&set[0]), load(&set[1]), load(&set[2]), load(&set[3])) {
+        // Le fichier de police sert toujours à mesurer le texte (mise en page), même s'il n'est pas intégré.
+        let load = |i: usize| std::fs::read(&set[i]).map_err(|e| e.to_string()).and_then(|b| FontData::new(b, builtin.then_some(standard[i])).map_err(|e| e.to_string()));
+        if let (Ok(regular), Ok(bold), Ok(italic), Ok(bold_italic)) = (load(0), load(1), load(2), load(3)) {
             return Ok(FontFamily { regular, bold, italic, bold_italic });
         }
     }
@@ -344,8 +363,57 @@ fn prepare_image(src: &PathBuf, n: usize) -> Result<(PathBuf, u32, u32), String>
     Ok((tmp, w, h))
 }
 
-fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, images: &HashMap<String, PathBuf>) -> Result<(Vec<u8>, Vec<String>), String> {
-    let family = load_font_family()?;
+/// Compresse les flux du PDF (les images y sont écrites brutes : plusieurs Mo pour une illustration).
+/// En cas d'échec, le PDF d'origine est rendu tel quel.
+fn compress_pdf(bytes: Vec<u8>) -> Vec<u8> {
+    let compressed = std::panic::catch_unwind(|| {
+        let mut doc = lopdf::Document::load_mem(&bytes).ok()?;
+        doc.compress();
+        let mut out = Vec::new();
+        doc.save_to(&mut out).ok()?;
+        Some(out)
+    });
+    match compressed {
+        Ok(Some(out)) if !out.is_empty() && out.len() < bytes.len() => out,
+        _ => bytes,
+    }
+}
+
+/// Remplace les caractères typographiques courants absents des polices standard par un équivalent simple.
+fn to_standard_charset(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{2032}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{2033}' => out.push('"'),
+            '\u{2013}' | '\u{2014}' | '\u{2212}' | '\u{2011}' => out.push('-'),
+            '\u{2026}' => out.push_str("..."),
+            '\u{0153}' => out.push_str("oe"),
+            '\u{0152}' => out.push_str("OE"),
+            '\u{2022}' | '\u{25CF}' | '\u{25E6}' => out.push('-'),
+            '\u{202F}' | '\u{2009}' | '\u{200A}' | '\u{2007}' => out.push('\u{00A0}'),
+            '\u{200B}' | '\u{FEFF}' => {}
+            '\u{20AC}' => out.push_str("EUR"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Vrai si tout le texte tient dans le jeu de caractères des polices standard (Latin-1) après remplacement.
+fn fits_standard_charset(text: &str) -> bool {
+    to_standard_charset(text).chars().all(|c| (c as u32) < 0x100)
+}
+
+fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, images: &HashMap<String, PathBuf>, builtin: bool) -> Result<(Vec<u8>, Vec<String>), String> {
+    let (owned_md, title, author) = if builtin {
+        (to_standard_charset(markdown), title.map(|t| to_standard_charset(&t)), author.map(|a| to_standard_charset(&a)))
+    } else {
+        (markdown.to_owned(), title, author)
+    };
+    let markdown = owned_md.as_str();
+    let bullet = if builtin { "-" } else { "•" };
+    let family = load_font_family(builtin)?;
     let mut doc = Document::new(family);
     doc.set_paper_size(genpdfi::PaperSize::A4);
     if let Some(t) = &title {
@@ -366,10 +434,10 @@ fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, imag
     if let Some(t) = &title {
         doc.push(Paragraph::new(t.clone()).aligned(Alignment::Center).styled(Style::new().bold().with_font_size(26)));
         if let Some(a) = &author {
-            doc.push(Break::new(0.5));
+            doc.push(Break::new(0.5_f32));
             doc.push(Paragraph::new(a.clone()).aligned(Alignment::Center).styled(Style::new().italic().with_font_size(13)));
         }
-        doc.push(Break::new(2.0));
+        doc.push(Break::new(2.0_f32));
     }
 
     let mut para: Vec<String> = Vec::new();
@@ -413,7 +481,7 @@ fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, imag
                             if !alt.trim().is_empty() {
                                 doc.push(Paragraph::new(alt).aligned(Alignment::Center).styled(Style::new().italic().with_font_size(9)));
                             }
-                            doc.push(Break::new(1.0));
+                            doc.push(Break::new(1.0_f32));
                         }
                         Err(e) => warnings.push(format!("{img} : {e}")),
                     }
@@ -427,7 +495,7 @@ fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, imag
             doc.push(styled_paragraph(q, Style::new().italic().with_font_size(11)).padded(Margins::trbl(0, 0, 3, 8)));
         } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             flush(&mut doc, &mut para);
-            doc.push(styled_paragraph(&format!("•  {item}"), Style::new().with_font_size(11)).padded(Margins::trbl(0, 0, 1, 6)));
+            doc.push(styled_paragraph(&format!("{bullet}  {item}"), Style::new().with_font_size(11)).padded(Margins::trbl(0, 0, 1, 6)));
         } else {
             para.push(t.to_owned());
         }
@@ -440,7 +508,7 @@ fn build_pdf(markdown: &str, title: Option<String>, author: Option<String>, imag
         let _ = std::fs::remove_file(tmp);
     }
     rendered?;
-    Ok((buf, warnings))
+    Ok((compress_pdf(buf), warnings))
 }
 
 #[cfg(test)]
@@ -474,7 +542,7 @@ mod tests {
 
     #[tokio::test]
     async fn pdf_is_compiled_with_an_embedded_image() {
-        if load_font_family().is_err() {
+        if load_font_family(true).is_err() {
             return; // pas de police système (CI minimale)
         }
         let dir = tmp("pdf");
@@ -487,6 +555,11 @@ mod tests {
         let bytes = std::fs::read(dir.join("livre.pdf")).unwrap_or_default();
         assert_eq!(&bytes[..5], b"%PDF-");
         assert!(bytes.len() > 5_000, "pdf trop petit : {}", bytes.len());
+        // Le texte doit être réellement présent dans le PDF (sélection, recherche, indexation), et le fichier léger.
+        let text = pdf_extract::extract_text(dir.join("livre.pdf")).unwrap_or_default();
+        assert!(text.contains("lapin") && text.contains("Chapitre 2") && text.contains("curieux"), "texte extrait : {text:?}");
+        assert!(text.contains("était"), "les accents doivent survivre : {text:?}");
+        assert!(bytes.len() < 400_000, "polices standard attendues (fichier léger) : {} octets", bytes.len());
         if let Ok(keep) = std::env::var("FORGE_PDF_OUT") {
             let _ = std::fs::copy(dir.join("livre.pdf"), keep);
         }

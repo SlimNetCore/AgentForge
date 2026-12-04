@@ -37,4 +37,14 @@ pub trait GitForge: Send + Sync {
     /// Commentaire sur une ligne du fichier (côté nouvelle version).
     async fn post_line_comment(&self, pr_id: &str, path: &str, line: u32, body: &str) -> ConnectorResult<()>;
     async fn list_comments(&self, pr_id: &str) -> ConnectorResult<Vec<ReviewComment>>;
+
+    /// Contenu d'un dossier du dépôt distant (noms ; `/` final pour les dossiers). `reference` : branche, tag ou commit.
+    async fn list_files(&self, _path: &str, _reference: Option<&str>) -> ConnectorResult<Vec<String>> {
+        Err(crate::error::ConnectorError::BadResponse("la lecture du dépôt n'est pas prise en charge par cette forge".into()))
+    }
+
+    /// Contenu texte d'un fichier du dépôt distant.
+    async fn read_file(&self, _path: &str, _reference: Option<&str>) -> ConnectorResult<String> {
+        Err(crate::error::ConnectorError::BadResponse("la lecture du dépôt n'est pas prise en charge par cette forge".into()))
+    }
 }

@@ -1,3 +1,5 @@
+import { api } from '@/lib/api'
+import type { AgentBadges } from '@/lib/types'
 import {
   Background,
   Controls,
@@ -40,6 +42,17 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
   const nodeStatus = useLiveStore((s) => s.nodeStatus)
   const pairs = useLiveStore((s) => s.pairs)
   const liveSteps = useLiveStore((s) => s.steps)
+  // Pastilles des nœuds : relues quand la liste d'agents change ou qu'on quitte un éditeur (sélection).
+  const [badges, setBadges] = useState<Record<string, AgentBadges>>({})
+  useEffect(() => {
+    let cancelled = false
+    void api.agentBadges().then((list) => {
+      if (!cancelled) setBadges(Object.fromEntries(list.map((b) => [b.agent_id, b])))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [agents, selection])
   // Dernière action de chaque agent, affichée sur son nœud en temps réel.
   const activity = useMemo(() => {
     const out: Record<string, string> = {}
@@ -48,6 +61,12 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       out[s.agent_id] =
         s.kind === 'input'
           ? 'Reçoit la tâche, appelle le modèle…'
+          : s.kind === 'question'
+            ? `Vous pose une question : ${first}`
+          : s.kind === 'delegation'
+            ? `Délègue à ${s.name ?? 'un agent'}…`
+          : s.kind === 'retry'
+            ? 'Nouvelle tentative…'
           : s.kind === 'decision'
             ? `Décision : ${first}`
             : s.kind === 'plan'
@@ -80,11 +99,11 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
           type: 'agent' as const,
           position: existing?.position ?? { x: a.pos_x, y: a.pos_y },
           selected: selection?.type === 'agent' && selection.id === a.id,
-          data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined },
+          data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined, badges: badges[a.id] },
         }
       }),
     )
-  }, [agents, nodeStatus, activity, live, selection, setNodes])
+  }, [agents, nodeStatus, activity, live, selection, setNodes, badges])
 
   const flowEdges = useMemo<LiveFlowEdge[]>(
     () =>
@@ -99,7 +118,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
           animated: recent,
           selected: selection?.type === 'edge' && selection.id === e.id,
           markerEnd: { type: MarkerType.ArrowClosed, color: edgeColor(e.kind) },
-          data: { kind: e.kind, activity, recent, onSelect: (id: string) => onSelect({ type: 'edge', id }) },
+          data: { kind: e.kind, condition: e.condition ?? undefined, activity, recent, onSelect: (id: string) => onSelect({ type: 'edge', id }) },
         }
       }),
     [edges, pairs, live, now, selection, onSelect],

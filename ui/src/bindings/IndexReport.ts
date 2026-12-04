@@ -2,6 +2,18 @@
 
 export type IndexReport = { files_indexed: number, files_unchanged: number, files_removed: number, chunks_added: number, 
 /**
- * Fichiers non indexés, avec la raison.
+ * Fichiers non indexés, avec la raison (les `MAX_REPORTED` premiers).
  */
-files_skipped: Array<string>, };
+files_skipped: Array<string>, 
+/**
+ * PDF sans texte exploitable, lus par reconnaissance optique (OCR).
+ */
+files_ocr: Array<string>, 
+/**
+ * Durée de l'indexation, en secondes.
+ */
+seconds: number, 
+/**
+ * Vrai si l'indexation a été arrêtée avant la fin (ce qui est fait reste acquis).
+ */
+cancelled: boolean, };

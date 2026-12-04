@@ -1,10 +1,22 @@
 //! Stockage vectoriel : une table virtuelle `sqlite-vec` (`vec0`) par base de connaissance,
-//! dont le rowid est l'id du chunk dans `chunks`.
+//! dont le rowid est l'id du chunk dans `chunks`. Les écritures se font par lots (une transaction
+//! pour des centaines de fichiers) : c'est ce qui permet d'indexer de très grands corpus.
 
-use sqlx::{Row, SqlitePool};
+use std::collections::HashMap;
+
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 use crate::chunk::Chunk;
 use crate::error::{RagError, RagResult};
+
+/// Lignes par instruction `INSERT` multi-lignes (6 paramètres par ligne au plus : loin de la limite SQLite).
+const ROWS_PER_INSERT: usize = 200;
+/// Au-delà de ce nombre d'extraits, la recherche présélectionne par mots-clés avant de comparer les vecteurs.
+pub const HYBRID_THRESHOLD: i64 = 50_000;
+/// Nombre de candidats gardés par la présélection par mots-clés.
+const HYBRID_CANDIDATES: i64 = 400;
+/// Nombre d'occurrences de mots que la présélection accepte de parcourir pour une question.
+const HYBRID_POSTINGS: i64 = 150_000;
 
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -15,6 +27,25 @@ pub struct Hit {
     pub content: String,
     /// Distance L2 entre vecteurs normalisés (plus petit = plus proche).
     pub distance: f64,
+}
+
+/// Ce que l'on sait d'un fichier déjà indexé.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub hash: String,
+    pub size: Option<i64>,
+    pub mtime: Option<i64>,
+}
+
+/// Fichier prêt à être écrit : ses extraits et son empreinte.
+pub struct FileWrite<'a> {
+    pub path: &'a str,
+    pub hash: &'a str,
+    pub size: Option<i64>,
+    pub mtime: Option<i64>,
+    pub chunks: &'a [Chunk],
+    /// Vrai si le fichier était déjà indexé : ses anciens extraits sont remplacés.
+    pub existed: bool,
 }
 
 /// Nom de table dérivé de l'id. Validé strictement (hexadécimal et tirets) car il est interpolé dans
@@ -47,27 +78,9 @@ pub async fn drop_vec_table(pool: &SqlitePool, kb_id: &str) -> RagResult<()> {
     Ok(())
 }
 
-/// Supprime les chunks (et vecteurs) d'un fichier ainsi que son empreinte.
-pub async fn remove_file(pool: &SqlitePool, kb_id: &str, path: &str) -> RagResult<()> {
-    let table = vec_table(kb_id)?;
-    let mut tx = pool.begin().await?;
-    delete_chunks(&mut tx, &table, kb_id, path).await?;
-    sqlx::query("DELETE FROM kb_files WHERE kb_id = ? AND path = ?").bind(kb_id).bind(path).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-async fn delete_chunks(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    table: &str,
-    kb_id: &str,
-    path: &str,
-) -> RagResult<()> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM chunks WHERE kb_id = ? AND path = ?")
-        .bind(kb_id)
-        .bind(path)
-        .fetch_all(&mut **tx)
-        .await?;
+async fn delete_chunks(tx: &mut sqlx::Transaction<'_, Sqlite>, table: &str, kb_id: &str, path: &str) -> RagResult<()> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM chunks WHERE kb_id = ? AND path = ?").bind(kb_id).bind(path).fetch_all(&mut **tx).await?;
+    // Suppression vecteur par vecteur : un accès direct par rowid, jamais un parcours de la table vectorielle.
     for id in ids {
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE rowid = ?"))).bind(id).execute(&mut **tx).await?;
     }
@@ -75,81 +88,249 @@ async fn delete_chunks(
     Ok(())
 }
 
-/// Remplace atomiquement tous les chunks d'un fichier et enregistre son empreinte.
-pub async fn replace_file(
-    pool: &SqlitePool,
-    kb_id: &str,
-    path: &str,
-    hash: &str,
-    chunks: &[Chunk],
-    vectors: &[Vec<f32>],
-) -> RagResult<()> {
-    let table = vec_table(kb_id)?;
-    let mut tx = pool.begin().await?;
-    delete_chunks(&mut tx, &table, kb_id, path).await?;
-    for (chunk, vector) in chunks.iter().zip(vectors) {
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO chunks (kb_id, path, start_line, end_line, content) VALUES (?, ?, ?, ?, ?) RETURNING id",
-        )
-        .bind(kb_id)
-        .bind(path)
-        .bind(i64::try_from(chunk.start_line).unwrap_or(i64::MAX))
-        .bind(i64::try_from(chunk.end_line).unwrap_or(i64::MAX))
-        .bind(&chunk.content)
-        .fetch_one(&mut *tx)
-        .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table}(rowid, embedding) VALUES (?, ?)")))
-            .bind(id)
-            .bind(encode(vector))
-            .execute(&mut *tx)
-            .await?;
+/// Supprime les extraits (et vecteurs) des fichiers disparus ainsi que leur empreinte, en une transaction.
+pub async fn remove_files(pool: &SqlitePool, kb_id: &str, paths: &[String]) -> RagResult<()> {
+    if paths.is_empty() {
+        return Ok(());
     }
-    sqlx::query(
-        "INSERT INTO kb_files (kb_id, path, hash) VALUES (?, ?, ?) \
-         ON CONFLICT(kb_id, path) DO UPDATE SET hash = excluded.hash",
-    )
-    .bind(kb_id)
-    .bind(path)
-    .bind(hash)
-    .execute(&mut *tx)
-    .await?;
+    let table = vec_table(kb_id)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for path in paths {
+        delete_chunks(&mut tx, &table, kb_id, path).await?;
+        sqlx::query("DELETE FROM kb_files WHERE kb_id = ? AND path = ?").bind(kb_id).bind(path).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn file_hashes(pool: &SqlitePool, kb_id: &str) -> RagResult<Vec<(String, String)>> {
-    let rows = sqlx::query("SELECT path, hash FROM kb_files WHERE kb_id = ?").bind(kb_id).fetch_all(pool).await?;
-    rows.iter().map(|r| Ok((r.try_get("path")?, r.try_get("hash")?))).collect()
-}
-
-/// Les `k` chunks les plus proches du vecteur de requête.
-pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], k: usize) -> RagResult<Vec<Hit>> {
+/// Écrit un lot de fichiers en une seule transaction : anciens extraits retirés, nouveaux extraits,
+/// vecteurs et empreintes insérés par instructions multi-lignes. `vectors` suit l'ordre des extraits
+/// de `files`. Tout le lot est validé, ou rien.
+pub async fn write_files(pool: &SqlitePool, kb_id: &str, files: &[FileWrite<'_>], vectors: &[Vec<f32>]) -> RagResult<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
     let table = vec_table(kb_id)?;
-    let matches = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT rowid, distance FROM {table} WHERE embedding MATCH ? AND k = ? ORDER BY distance"
-    )))
-    .bind(encode(query))
-    .bind(i64::try_from(k).unwrap_or(i64::MAX))
-    .fetch_all(pool)
+    let total: usize = files.iter().map(|f| f.chunks.len()).sum();
+    if total != vectors.len() {
+        return Err(RagError::Embedding(format!("{} vecteurs pour {total} extraits", vectors.len())));
+    }
+    // `IMMEDIATE` : le verrou d'écriture est pris d'emblée, donc les identifiants réservés ci-dessous
+    // ne peuvent pas être pris par une autre indexation.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for f in files.iter().filter(|f| f.existed) {
+        delete_chunks(&mut tx, &table, kb_id, f.path).await?;
+    }
+    let last: i64 = sqlx::query_scalar(
+        "SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'chunks'), 0), COALESCE((SELECT MAX(id) FROM chunks), 0))",
+    )
+    .fetch_one(&mut *tx)
     .await?;
 
-    let mut hits = Vec::with_capacity(matches.len());
-    for m in matches {
-        let (id, distance): (i64, f64) = (m.try_get("rowid")?, m.try_get("distance")?);
-        let row = sqlx::query("SELECT path, start_line, end_line, content FROM chunks WHERE id = ?")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    // (id, fichier, extrait) dans l'ordre des vecteurs.
+    let rows: Vec<(i64, &str, &Chunk)> =
+        files.iter().flat_map(|f| f.chunks.iter().map(move |c| (f.path, c))).zip(last + 1..).map(|((path, c), id)| (id, path, c)).collect();
+    for batch in rows.chunks(ROWS_PER_INSERT) {
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new("INSERT INTO chunks (id, kb_id, path, start_line, end_line, content) ");
+        q.push_values(batch, |mut b, (id, path, c)| {
+            b.push_bind(*id)
+                .push_bind(kb_id)
+                .push_bind(*path)
+                .push_bind(i64::try_from(c.start_line).unwrap_or(i64::MAX))
+                .push_bind(i64::try_from(c.end_line).unwrap_or(i64::MAX))
+                .push_bind(c.content.as_str());
+        });
+        q.build().execute(&mut *tx).await?;
+    }
+    let encoded: Vec<(i64, Vec<u8>)> = rows.iter().zip(vectors).map(|((id, _, _), v)| (*id, encode(v))).collect();
+    for batch in encoded.chunks(ROWS_PER_INSERT) {
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("INSERT INTO {table}(rowid, embedding) "));
+        q.push_values(batch, |mut b, (id, bytes)| {
+            b.push_bind(*id).push_bind(bytes.as_slice());
+        });
+        q.build().execute(&mut *tx).await?;
+    }
+    for batch in files.chunks(ROWS_PER_INSERT) {
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new("INSERT INTO kb_files (kb_id, path, hash, size, mtime) ");
+        q.push_values(batch, |mut b, f| {
+            b.push_bind(kb_id).push_bind(f.path).push_bind(f.hash).push_bind(f.size).push_bind(f.mtime);
+        });
+        q.push(" ON CONFLICT(kb_id, path) DO UPDATE SET hash = excluded.hash, size = excluded.size, mtime = excluded.mtime");
+        q.build().execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Met à jour la taille et la date de fichiers dont le contenu n'a pas changé (ils ne seront plus relus).
+pub async fn touch_files(pool: &SqlitePool, kb_id: &str, files: &[(String, Option<i64>, Option<i64>)]) -> RagResult<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (path, size, mtime) in files {
+        sqlx::query("UPDATE kb_files SET size = ?, mtime = ? WHERE kb_id = ? AND path = ?").bind(size).bind(mtime).bind(kb_id).bind(path).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Fichiers déjà indexés : chemin → empreinte, taille, date.
+pub async fn known_files(pool: &SqlitePool, kb_id: &str) -> RagResult<HashMap<String, Known>> {
+    let rows = sqlx::query("SELECT path, hash, size, mtime FROM kb_files WHERE kb_id = ?").bind(kb_id).fetch_all(pool).await?;
+    rows.iter().map(|r| Ok((r.try_get("path")?, Known { hash: r.try_get("hash")?, size: r.try_get("size")?, mtime: r.try_get("mtime")? }))).collect()
+}
+
+/// Forme d'un mot dans l'index plein texte (`unicode61 remove_diacritics 2`) : minuscules, sans accents.
+fn fold(word: &str) -> String {
+    word.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .collect()
+}
+
+/// Mots de la question utilisables pour la présélection plein texte (trois lettres au moins, sans doublon).
+fn query_words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(fold).collect();
+    words.sort();
+    words.dedup();
+    words.truncate(24);
+    words
+}
+
+/// Requête FTS : chaque mot entre guillemets (aucune syntaxe FTS ne peut s'y glisser), reliés par `OR`.
+fn fts_query(words: &[String]) -> Option<String> {
+    if words.is_empty() {
+        return None;
+    }
+    Some(words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR "))
+}
+
+/// Garde les mots les plus rares de la question, dans la limite de `HYBRID_POSTINGS` occurrences à
+/// parcourir : un mot présent dans presque tous les extraits coûte cher et ne départage rien.
+async fn rarest_words(pool: &SqlitePool, words: Vec<String>) -> RagResult<Vec<String>> {
+    let mut counted = Vec::with_capacity(words.len());
+    for w in words {
+        let docs: Option<i64> = sqlx::query_scalar("SELECT doc FROM chunks_fts_vocab WHERE term = ?").bind(&w).fetch_optional(pool).await?;
+        // Mot absent de l'index : il ne ramènera rien, inutile de le chercher.
+        if let Some(d) = docs.filter(|d| *d > 0) {
+            counted.push((d, w));
+        }
+    }
+    counted.sort();
+    let mut budget = HYBRID_POSTINGS;
+    let mut kept = Vec::new();
+    for (docs, w) in counted {
+        if !kept.is_empty() && docs > budget {
+            break;
+        }
+        budget = budget.saturating_sub(docs);
+        kept.push(w);
+    }
+    Ok(kept)
+}
+
+async fn is_large(pool: &SqlitePool, kb_id: &str) -> RagResult<bool> {
+    // Lecture d'au plus `HYBRID_THRESHOLD` entrées d'index, au lieu d'un `COUNT(*)` sur toute la base.
+    let row = sqlx::query("SELECT 1 FROM chunks WHERE kb_id = ? LIMIT 1 OFFSET ?").bind(kb_id).bind(HYBRID_THRESHOLD).fetch_optional(pool).await?;
+    Ok(row.is_some())
+}
+
+async fn load_hits(pool: &SqlitePool, kb_id: &str, ranked: Vec<(i64, f64)>) -> RagResult<Vec<Hit>> {
+    let mut hits = Vec::with_capacity(ranked.len());
+    for (id, distance) in ranked {
+        let row = sqlx::query("SELECT path, start_line, end_line, content FROM chunks WHERE id = ?").bind(id).fetch_optional(pool).await?;
         if let Some(r) = row {
-            hits.push(Hit {
-                kb_id: kb_id.to_owned(),
-                path: r.try_get("path")?,
-                start_line: r.try_get("start_line")?,
-                end_line: r.try_get("end_line")?,
-                content: r.try_get("content")?,
-                distance,
-            });
+            hits.push(Hit { kb_id: kb_id.to_owned(), path: r.try_get("path")?, start_line: r.try_get("start_line")?, end_line: r.try_get("end_line")?, content: r.try_get("content")?, distance });
         }
     }
     Ok(hits)
+}
+
+/// Comparaison exacte de la question à tous les vecteurs de la base.
+async fn search_exact(pool: &SqlitePool, table: &str, query: &[u8], k: usize) -> RagResult<Vec<(i64, f64)>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT rowid, distance FROM {table} WHERE embedding MATCH ? AND k = ? ORDER BY distance")))
+        .bind(query)
+        .bind(i64::try_from(k).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(|m| Ok((m.try_get("rowid")?, m.try_get("distance")?))).collect()
+}
+
+/// Présélection par mots-clés (BM25), puis classement de ces seuls candidats par distance vectorielle.
+async fn search_hybrid(pool: &SqlitePool, table: &str, kb_id: &str, query: &[u8], text: &str, k: usize) -> RagResult<Vec<(i64, f64)>> {
+    let words = rarest_words(pool, query_words(text)).await?;
+    let Some(fts) = fts_query(&words) else { return Ok(Vec::new()) };
+    let candidates: Vec<i64> = sqlx::query_scalar(
+        "SELECT f.rowid FROM chunks_fts f JOIN chunks c ON c.id = f.rowid \
+         WHERE chunks_fts MATCH ? AND c.kb_id = ? ORDER BY f.rank LIMIT ?",
+    )
+    .bind(fts)
+    .bind(kb_id)
+    .bind(HYBRID_CANDIDATES)
+    .fetch_all(pool)
+    .await?;
+    let mut ranked = Vec::with_capacity(candidates.len());
+    for id in candidates {
+        let d: Option<f64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT vec_distance_L2(embedding, ?) FROM {table} WHERE rowid = ?")))
+            .bind(query)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+        if let Some(d) = d {
+            ranked.push((id, d));
+        }
+    }
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked.truncate(k);
+    Ok(ranked)
+}
+
+/// Les `k` extraits les plus proches de la question. Petite base : comparaison exacte à tous les
+/// vecteurs. Grande base : présélection par mots-clés puis classement vectoriel ; si les mots de la
+/// question ne ramènent pas assez de candidats, on revient à la comparaison exacte.
+pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k: usize) -> RagResult<Vec<Hit>> {
+    let table = vec_table(kb_id)?;
+    let encoded = encode(query);
+    let mut ranked = Vec::new();
+    if is_large(pool, kb_id).await? {
+        ranked = search_hybrid(pool, &table, kb_id, &encoded, text, k).await?;
+    }
+    if ranked.len() < k {
+        ranked = search_exact(pool, &table, &encoded, k).await?;
+    }
+    load_hits(pool, kb_id, ranked).await
+}
+
+/// Copie les vecteurs d'une base depuis une base SQLite attachée sous le nom `schema` (export).
+pub async fn copy_vectors_from_attached(tx: &mut sqlx::Transaction<'_, Sqlite>, kb_id: &str, schema: &str) -> RagResult<()> {
+    let table = vec_table(kb_id)?;
+    if !schema.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(RagError::InvalidId(schema.to_owned()));
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO main.{table}(rowid, embedding) SELECT rowid, embedding FROM {schema}.{table}"))).execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fts_query, query_words};
+
+    #[test]
+    fn query_words_are_folded_quoted_and_free_of_fts_syntax() {
+        let words = query_words("Où est le contrat-cadre ? Sécurité NEAR(x)");
+        assert_eq!(words, vec!["cadre", "contrat", "est", "near", "securite"]);
+        assert_eq!(fts_query(&words), Some("\"cadre\" OR \"contrat\" OR \"est\" OR \"near\" OR \"securite\"".to_owned()));
+        assert_eq!(fts_query(&query_words("a ? !")), None);
+    }
 }

@@ -20,10 +20,13 @@ async-trait.workspace = true
 git2.workspace = true
 bollard.workspace = true
 futures-util.workspace = true
+pdf-extract.workspace = true
+printpdf = { version = "0.7", default-features = false }
 resvg = "0.50.0"
 genpdfi = { version = "0.2.7", features = ["images"] }
 base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+lopdf = "0.42"
 
 [dev-dependencies]
 wiremock.workspace = true

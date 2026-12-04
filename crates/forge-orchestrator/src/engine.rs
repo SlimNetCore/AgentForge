@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use forge_core::models::{Agent, AgentMessage, MessageKind, Task, TaskStatus};
 use forge_db::Db;
+use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{oneshot, Notify, Semaphore};
@@ -17,7 +18,7 @@ use ts_rs::TS;
 use crate::error::{OrchestratorError, OrchestratorResult};
 use crate::events::{BusEvent, MessageBus};
 use crate::executor::{AgentExecutor, AgentRequest};
-use crate::graph::{condition_holds, PipelineGraph};
+use crate::graph::{condition_holds, split_items, PipelineGraph};
 
 struct RunCtx {
     task_id: String,
@@ -366,9 +367,18 @@ impl Orchestrator {
                     }
                 }
                 let node_input = self.node_input(&ctx, &id, &outputs, true).await?;
+                // Lien « pour chaque élément » : l'agent traite la liste produite en amont, un élément à la fois.
+                let items = ctx
+                    .graph
+                    .map_pred(&id)
+                    .filter(|p| Self::edge_active(&ctx, p, &id, &outputs))
+                    .and_then(|p| outputs.get(&p).map(|out| split_items(out)));
                 let (this, ctx) = (self.clone(), ctx.clone());
                 set.spawn(async move {
-                    let out = this.run_node(&ctx, &id, node_input).await;
+                    let out = match items {
+                        Some(items) if items.len() > 1 => this.run_node_mapped(&ctx, &id, node_input, items).await,
+                        _ => this.run_node(&ctx, &id, node_input).await,
+                    };
                     (id, out)
                 });
             }
@@ -501,6 +511,40 @@ impl Orchestrator {
             }
         }
         Ok(input)
+    }
+
+    /// Exécute l'agent une fois par élément (trois à la fois) et assemble les résultats dans l'ordre.
+    async fn run_node_mapped(&self, ctx: &RunCtx, id: &str, input: String, items: Vec<String>) -> OrchestratorResult<String> {
+        self.bus.publish(BusEvent::NodeStarted { task_id: ctx.task_id.clone(), agent_id: id.to_owned() });
+        let agent = ctx.agent(id)?;
+        let total = items.len();
+        let mut parts: Vec<String> = Vec::with_capacity(total);
+        let mut failure = None;
+        for (chunk_index, chunk) in items.chunks(3).enumerate() {
+            let runs = chunk.iter().enumerate().map(|(k, item)| {
+                let n = chunk_index * 3 + k + 1;
+                let item_input = format!(
+                    "{input}\n\n# Élément à traiter ({n}/{total})\n{item}\n\nTraite uniquement cet élément ; les autres sont traités séparément."
+                );
+                async move { (n, item, self.exec(ctx, agent, item_input).await) }
+            });
+            for (n, item, result) in join_all(runs).await {
+                match result {
+                    Ok(out) => parts.push(format!("## Élément {n} — {}\n\n{out}", summarize(item))),
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+        }
+        self.bus.publish(BusEvent::NodeFinished { task_id: ctx.task_id.clone(), agent_id: id.to_owned(), success: failure.is_none() });
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(parts.join("\n\n")),
+        }
     }
 
     async fn run_node(&self, ctx: &RunCtx, id: &str, input: String) -> OrchestratorResult<String> {

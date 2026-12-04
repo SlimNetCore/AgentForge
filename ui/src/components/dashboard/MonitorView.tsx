@@ -11,6 +11,9 @@ import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 
 import { TaskDetail } from './TaskDetail'
+import { CompareRuns } from './CompareRuns'
+import { ConfirmDelete } from '@/components/ConfirmDelete'
+import { Trash2 } from 'lucide-react'
 
 /** Monitoring : liste des exécutions à gauche, suivi détaillé de l'exécution choisie à droite. */
 export function MonitorView() {
@@ -26,7 +29,7 @@ export function MonitorView() {
   const approvalTick = useLiveStore((s) => s.approvalTick)
   const [waiting, setWaiting] = useState<Set<string>>(new Set())
   useEffect(() => {
-    void api.approvalsPending().then((all) => setWaiting(new Set(all.map((a) => a.task_id))))
+    void Promise.all([api.approvalsPending(), api.humanPending()]).then(([a, h]) => setWaiting(new Set([...a.map((x) => x.task_id), ...h.map((x) => x.task_id)])))
     void reloadRef.current?.()
   }, [approvalTick])
 
@@ -53,7 +56,7 @@ export function MonitorView() {
   const pipelineName = (id: string | null) => pipelines.find((p) => p.id === id)?.name ?? '—'
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[300px_1fr]">
+    <div className="grid h-full min-h-0 grid-cols-[220px_1fr] lg:grid-cols-[300px_1fr]">
       <aside className="min-h-0 overflow-y-auto border-r p-3">
         <div className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
           Exécutions ({visible.length}
@@ -68,7 +71,7 @@ export function MonitorView() {
               options={[
                 { value: 'all', label: 'Tous les états' },
                 { value: 'running', label: 'En cours' },
-                { value: 'waiting', label: 'Validation requise' },
+                { value: 'waiting', label: 'En attente de vous' },
                 { value: 'succeeded', label: 'Réussies' },
                 { value: 'failed', label: 'En échec' },
                 { value: 'cancelled', label: 'Annulées' },
@@ -93,7 +96,7 @@ export function MonitorView() {
                   className={cn('w-full rounded-lg border p-2 text-left text-sm hover:bg-accent/50', task?.id === t.id && 'bg-accent')}
                 >
                   <div className="truncate font-medium">{t.title}</div>
-                  {waiting.has(t.id) && <div className="mt-0.5 text-[11px] font-medium text-amber-300">✋ Validation requise</div>}
+                  {waiting.has(t.id) && <div className="mt-0.5 text-[11px] font-medium text-amber-300">✋ Vous êtes attendu</div>}
                   <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span className="truncate">{pipelineName(t.pipeline_id)} · {timeAgo(t.created_at)}</span>
                     <Badge className={cn('border-0', TASK_COLORS[st])}>{TASK_LABELS[st]}</Badge>
@@ -107,7 +110,24 @@ export function MonitorView() {
       <section className="flex min-h-0 min-w-0 flex-col p-4">
         {task ? (
           <>
-            <h2 className="mb-2 truncate text-lg font-semibold">{task.title}</h2>
+            <div className="mb-2 flex items-center gap-3">
+              <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">{task.title}</h2>
+              <CompareRuns tasks={tasks} initial={task.id} />
+              <ConfirmDelete
+                title="Supprimer cette exécution ?"
+                description="Sa trace (étapes, échanges, sorties) et les fichiers qu’elle a produits sont effacés définitivement."
+                onConfirm={async () => {
+                  await api.taskDelete(task.id)
+                  setSelected(null)
+                  await reload()
+                }}
+                variant="outline"
+                size="sm"
+                trigger={<Trash2 className="size-3.5" />}
+                triggerTitle="Supprimer cette exécution"
+                disabled={(taskStatus[task.id] ?? task.status) === 'running'}
+              />
+            </div>
             <TaskDetail key={task.id} task={task} agents={agents} status={taskStatus[task.id] ?? task.status} />
           </>
         ) : (

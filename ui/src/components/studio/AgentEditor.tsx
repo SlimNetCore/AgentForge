@@ -3,17 +3,26 @@ import { useEffect, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { ModelPicker } from './ModelPicker'
+import { ConfirmDelete } from '@/components/ConfirmDelete'
+import { MultiSelect } from '@/components/MultiSelect'
 import { AgentBench } from './AgentBench'
 import { AgentTools } from './AgentTools'
+import { AgentConnections } from './AgentConnections'
+import { AgentBehavior } from './AgentBehavior'
+import { useAppStore } from '@/stores/app'
 import { AgentMemoryPanel } from './AgentMemoryPanel'
 import { VersionHistory, agentAsText } from '@/components/VersionHistory'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import type { Agent, LlmProvider, Skill } from '@/lib/types'
+
+/** Valeur enregistrée pour « sans limite » : l'agent enchaîne les appels d'outils tant qu'il n'a pas terminé. */
+export const UNLIMITED_ITERATIONS = 1_000_000
 
 const PROVIDERS = [
   { value: 'ollama' as const, label: 'Ollama (local)' },
@@ -31,6 +40,9 @@ interface Props {
 export function AgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: Props) {
   const [draft, setDraft] = useState(agent)
   const [error, setError] = useState<string | null>(null)
+  // Les outils proposés dépendent des connexions de l'agent : la liste est relue quand elles changent.
+  const [toolsVersion, setToolsVersion] = useState(0)
+  const allAgents = useAppStore((s) => s.agents)
   const [skills, setSkills] = useState<Skill[]>([])
   const [applied, setApplied] = useState<Set<string>>(new Set())
 
@@ -52,6 +64,7 @@ export function AgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline 
 
   const set = <K extends keyof Agent>(k: K, v: Agent[K]) => setDraft((d) => ({ ...d, [k]: v }))
   const dirty = JSON.stringify(draft) !== JSON.stringify(agent)
+  const unlimited = draft.max_iterations >= UNLIMITED_ITERATIONS
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null)
@@ -103,36 +116,54 @@ export function AgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline 
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="agent-iter">Itérations max.</Label>
-          <Input id="agent-iter" type="number" min="1" max="50" value={draft.max_iterations} onChange={(e) => set('max_iterations', Math.max(1, Number(e.target.value)))} />
+          {unlimited ? (
+            <Input id="agent-iter" value="Sans limite" disabled />
+          ) : (
+            <Input id="agent-iter" type="number" min="1" max="500" value={draft.max_iterations} onChange={(e) => set('max_iterations', Math.max(1, Number(e.target.value)))} />
+          )}
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Switch checked={unlimited} onCheckedChange={(on) => set('max_iterations', on ? UNLIMITED_ITERATIONS : 10)} />
+            Ne pas limiter
+          </label>
         </div>
       </div>
+
+      {unlimited && (
+        <p className="text-xs text-amber-300">
+          Sans limite d’itérations, seuls le budget par exécution (Paramètres), la durée maximale par tentative (Comportement) ou le bouton « Arrêter » interrompent un agent qui tournerait en rond.
+        </p>
+      )}
 
       <Separator />
       <div className="grid gap-2">
         <Label>Compétences (skills)</Label>
-        {skills.length === 0 && <p className="text-xs text-muted-foreground">Aucun skill approuvé. Créez-en dans l’onglet « Skills ».</p>}
-        {skills.map((s) => {
-          const own = s.agent_id === agent.id
-          return (
-            <label key={s.id} className="flex items-start gap-2 rounded-md border p-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={applied.has(s.id)}
-                disabled={own}
-                onChange={() => void toggleSkill(s)}
-              />
-              <span className="min-w-0">
-                <span className="block truncate font-medium">{s.name}</span>
-                <span className="block text-xs text-muted-foreground">{own ? 'Appris par cet agent' : s.description}</span>
-              </span>
-            </label>
-          )
-        })}
+        <MultiSelect
+          options={skills.map((s) => ({
+            value: s.id,
+            label: s.name,
+            description: s.description,
+            locked: s.agent_id === agent.id ? 'Appris par cet agent : toujours actif' : undefined,
+          }))}
+          selected={[...applied]}
+          onToggle={(id) => {
+            const s = skills.find((x) => x.id === id)
+            if (s) void toggleSkill(s)
+          }}
+          placeholder="Aucun skill — choisir…"
+          noun="skill(s)"
+          empty="Aucun skill approuvé. Créez-en dans l’onglet « Skills »."
+        />
+        <p className="text-xs text-muted-foreground">
+          {applied.size + skills.filter((s) => s.agent_id === agent.id && !applied.has(s.id)).length} skill(s) actif(s) sur {skills.length}.
+        </p>
       </div>
 
       <Separator />
-      <AgentTools agentId={agent.id} />
+      <AgentConnections agentId={agent.id} onChanged={() => setToolsVersion((v) => v + 1)} />
+      <Separator />
+      <AgentTools key={`${agent.id}:${toolsVersion}`} agentId={agent.id} />
+      <Separator />
+      <AgentBehavior agent={agent} agents={allAgents} toolsVersion={toolsVersion} />
       <Separator />
       <AgentMemoryPanel agentId={agent.id} />
 
@@ -151,9 +182,21 @@ export function AgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline 
             <Unlink className="size-4" /> Retirer du pipeline
           </Button>
         )}
-        <Button variant="destructive" onClick={() => void run(async () => { await api.agentDelete(agent.id); onDeleted() })}>
-          <Trash2 className="size-4" /> Supprimer
-        </Button>
+        <ConfirmDelete
+          title={`Supprimer l’agent « ${agent.name} » ?`}
+          description="L’agent est retiré de tous les pipelines, avec ses liens, sa mémoire, ses skills appris et ses réglages. La trace de ses exécutions passées est conservée. Cette action est définitive."
+          onConfirm={async () => {
+            await api.agentDelete(agent.id)
+            onDeleted()
+          }}
+          trigger={
+            <>
+              <Trash2 className="size-4" /> Supprimer
+            </>
+          }
+          variant="destructive"
+          size="default"
+        />
       </div>
     </div>
   )

@@ -14,7 +14,7 @@ pub mod versions;
 use std::path::Path;
 use std::str::FromStr;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
 
 pub use error::{DbError, DbResult};
@@ -31,6 +31,13 @@ impl Db {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            // Avec le journal WAL, `NORMAL` reste sûr (pas de corruption) et évite une synchronisation
+            // disque à chaque transaction : décisif pour l'indexation de grands corpus.
+            .synchronous(SqliteSynchronous::Normal)
+            // Une indexation écrit par gros lots : les autres écritures patientent au lieu d'échouer.
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .pragma("cache_size", "-16000")
+            .pragma("temp_store", "memory")
             .foreign_keys(true);
         Self::connect(opts, 8).await
     }

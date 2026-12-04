@@ -1,4 +1,4 @@
-import { AlertTriangle, Brain, Gavel, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Wrench } from 'lucide-react'
+import { AlertTriangle, Brain, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { DiffView, diffStats } from '@/components/DiffView'
@@ -7,11 +7,13 @@ import { LiveStreams } from '@/components/LiveStreams'
 import { RichText } from '@/components/RichText'
 import { Button } from '@/components/ui/button'
 import { ApprovalPanel, RunControls } from './RunControls'
+import { HumanPanel } from './HumanPanel'
+import { RunTimeline } from './RunTimeline'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
-import type { Agent, AgentMessage, AgentStep, PendingApproval, Task } from '@/lib/types'
+import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Task } from '@/lib/types'
 import { MESSAGE_COLORS, MESSAGE_LABELS, TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { useLiveStore } from '@/stores/live'
@@ -43,6 +45,10 @@ const STEP_META: Record<string, { label: string; icon: typeof Brain; color: stri
   input: { label: 'Entrée reçue', icon: LogIn, color: 'text-blue-300' },
   decision: { label: 'Décision autonome', icon: Gavel, color: 'text-fuchsia-300' },
   memory: { label: 'Note mémorisée', icon: Brain, color: 'text-teal-300' },
+  question: { label: 'Question à l’humain', icon: MessageCircleQuestion, color: 'text-sky-300' },
+  answer: { label: 'Réponse de l’humain', icon: MessageCircleQuestion, color: 'text-sky-200' },
+  delegation: { label: 'Délégation à', icon: Users, color: 'text-indigo-300' },
+  retry: { label: 'Nouvelle tentative', icon: RotateCw, color: 'text-orange-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },
@@ -85,7 +91,7 @@ const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)
 export const fmtUsage = (u: { tokensIn: number; tokensOut: number; cost: number | null }) =>
   `${fmtTokens(u.tokensIn)} jetons en entrée · ${fmtTokens(u.tokensOut)} en sortie${u.cost !== null ? ` · ${u.cost.toFixed(u.cost < 1 ? 3 : 2)} $` : ''}`
 
-interface Turn {
+export interface Turn {
   key: string
   n: number
   agentId: string
@@ -307,10 +313,13 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   const [output, setOutput] = useState<unknown>(task.output)
   const [error, setError] = useState<string | null>(task.error)
   const [selected, setSelected] = useState<string | null>(null)
+  const [tab, setTab] = useState('agents')
   const approvalTick = useLiveStore((s) => s.approvalTick)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [requests, setRequests] = useState<HumanRequest[]>([])
   const loadApprovals = useCallback(() => {
     void api.approvalsPending().then((all) => setApprovals(all.filter((a) => a.task_id === task.id)))
+    void api.humanPending().then((all) => setRequests(all.filter((r) => r.task_id === task.id)))
   }, [task.id])
   useEffect(loadApprovals, [loadApprovals, approvalTick])
 
@@ -358,7 +367,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   const total = allSteps.length ? new Date(allSteps[allSteps.length - 1].created_at).getTime() - new Date(allSteps[0].created_at).getTime() : 0
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge className={cn('border-0', TASK_COLORS[status])}>{TASK_LABELS[status]}</Badge>
         {task.external_ref && <span>{task.external_ref}</span>}
@@ -373,6 +382,9 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
 
       <LiveStreams agents={agents} taskId={task.id} />
 
+      {requests.map((r) => (
+        <HumanPanel key={r.id} request={r} agents={agents} onDone={loadApprovals} />
+      ))}
       {approvals.map((a) => (
         <ApprovalPanel key={`${a.from_agent_id}-${a.requested_at}`} approval={a} agents={agents} onDone={loadApprovals} />
       ))}
@@ -383,9 +395,10 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
         </div>
       )}
 
-      <Tabs defaultValue="agents" className="min-h-0 flex-1 gap-2">
-        <TabsList>
+      <Tabs value={tab} onValueChange={setTab} className="min-h-0 min-w-0 flex-1 gap-2">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">
           <TabsTrigger value="agents">Suivi des agents</TabsTrigger>
+          <TabsTrigger value="timeline">Frise</TabsTrigger>
           <TabsTrigger value="journal">Journal ({allSteps.length})</TabsTrigger>
           <TabsTrigger value="exchanges">Échanges ({allMessages.length})</TabsTrigger>
           {files.length > 0 && <TabsTrigger value="files">Fichiers ({files.length})</TabsTrigger>}
@@ -445,6 +458,18 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
               {current && <TurnDetail key={current.key} turn={current} turns={turns} agents={agents} colorOf={colorOf} onRestart={active ? undefined : () => void api.taskResume(task.id, current.agentId)} />}
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent value="timeline" className="min-h-0 overflow-y-auto">
+          <RunTimeline
+            turns={turns}
+            agents={agents}
+            selected={current?.key}
+            onSelect={(key) => {
+              setSelected(key)
+              setTab('agents')
+            }}
+          />
         </TabsContent>
 
         <TabsContent value="journal" className="min-h-0 overflow-y-auto">

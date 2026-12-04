@@ -56,12 +56,14 @@ impl Db {
             .collect()
     }
 
-    /// Bases interrogeables par un agent : les siennes + celles des équipes (pipelines) dont il fait partie.
+    /// Bases interrogeables par un agent : les siennes, celles des équipes (pipelines) dont il fait
+    /// partie et celles qui lui ont été attribuées explicitement.
     pub async fn knowledge_bases_for_agent(&self, agent_id: &str) -> DbResult<Vec<KnowledgeBase>> {
         sqlx::query(
             "SELECT * FROM knowledge_bases \
              WHERE (scope = 'agent' AND owner_id = ?1) \
                 OR (scope = 'team' AND owner_id IN (SELECT pipeline_id FROM pipeline_agents WHERE agent_id = ?1)) \
+                OR id IN (SELECT kb_id FROM kb_agents WHERE agent_id = ?1) \
              ORDER BY created_at",
         )
         .bind(agent_id)
@@ -70,6 +72,35 @@ impl Db {
         .iter()
         .map(from_row)
         .collect()
+    }
+
+    /// Nombre de fichiers et d'extraits indexés dans la base.
+    pub async fn kb_stats(&self, kb_id: &str) -> DbResult<(i64, i64)> {
+        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM kb_files WHERE kb_id = ?").bind(kb_id).fetch_one(self.pool()).await?;
+        let chunks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE kb_id = ?").bind(kb_id).fetch_one(self.pool()).await?;
+        Ok((files, chunks))
+    }
+
+    /// Agents auxquels la base a été attribuée explicitement.
+    pub async fn kb_agent_ids(&self, kb_id: &str) -> DbResult<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT agent_id FROM kb_agents WHERE kb_id = ? ORDER BY agent_id").bind(kb_id).fetch_all(self.pool()).await?)
+    }
+
+    /// Attributions de toutes les bases : `(kb_id, agent_id)`.
+    pub async fn kb_agent_links(&self) -> DbResult<Vec<(String, String)>> {
+        let rows = sqlx::query("SELECT kb_id, agent_id FROM kb_agents ORDER BY kb_id, agent_id").fetch_all(self.pool()).await?;
+        rows.iter().map(|r| Ok((r.try_get("kb_id")?, r.try_get("agent_id")?))).collect()
+    }
+
+    /// Remplace la liste des agents auxquels la base est attribuée.
+    pub async fn set_kb_agents(&self, kb_id: &str, agent_ids: &[String]) -> DbResult<()> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM kb_agents WHERE kb_id = ?").bind(kb_id).execute(&mut *tx).await?;
+        for agent in agent_ids {
+            sqlx::query("INSERT OR IGNORE INTO kb_agents (kb_id, agent_id) VALUES (?, ?)").bind(kb_id).bind(agent).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Supprime la base et ses chunks (cascade). La table vectorielle est supprimée par forge-rag.

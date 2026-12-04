@@ -37,8 +37,8 @@ pub struct ToolInfo {
 
 /// Outils actuellement disponibles pour les agents (selon les connecteurs configurés).
 #[tauri::command]
-pub async fn tool_catalog(state: State<'_, AppState>) -> CommandResult<Vec<ToolInfo>> {
-    Ok(state.tools.build(None).await.specs().into_iter().map(|s| ToolInfo { name: s.name, description: s.description }).collect())
+pub async fn tool_catalog(state: State<'_, AppState>, agent_id: Option<String>) -> CommandResult<Vec<ToolInfo>> {
+    Ok(state.tools.build(None, agent_id.as_deref()).await.specs().into_iter().map(|s| ToolInfo { name: s.name, description: s.description }).collect())
 }
 
 /// `null` = l'agent a accès à tous les outils.
@@ -73,6 +73,8 @@ async fn pipeline_json(state: &AppState, id: &str) -> CommandResult<String> {
 /// Enregistre l'état actuel d'un agent avant sa modification.
 pub async fn snapshot_agent(state: &AppState, agent_id: &str, label: &str) -> CommandResult<()> {
     let current = state.db.get_agent(agent_id).await?;
+    // Position et date de modification neutralisées : déplacer un nœud ne crée pas de version.
+    let current = Agent { pos_x: 0.0, pos_y: 0.0, updated_at: current.created_at, ..current };
     let json = serde_json::to_string(&current).map_err(|e| CommandError::Invalid(e.to_string()))?;
     Ok(state.db.add_version("agent", agent_id, label, &json).await?)
 }
@@ -239,4 +241,118 @@ pub async fn eval_judge(
         serde_json::from_str(json).map_err(|_| CommandError::Invalid(format!("réponse du juge illisible : {}", text.chars().take(200).collect::<String>())))?;
     let score = v["score"].as_f64().ok_or_else(|| CommandError::Invalid("le juge n'a pas donné de note".into()))?.clamp(0.0, 10.0);
     Ok(Judgement { score, reason: v["reason"].as_str().unwrap_or_default().to_owned() })
+}
+
+// ---------------------------------------------------------------- connexions par agent
+
+/// Identifiants des connexions attribuées à l'agent (vide = connecteurs globaux).
+#[tauri::command]
+pub async fn agent_connections_get(state: State<'_, AppState>, agent_id: String) -> CommandResult<Vec<String>> {
+    Ok(state.db.agent_connection_ids(&agent_id).await?)
+}
+
+#[tauri::command]
+pub async fn agent_connections_set(state: State<'_, AppState>, agent_id: String, ids: Vec<String>) -> CommandResult<()> {
+    Ok(state.db.set_agent_connections(&agent_id, &ids).await?)
+}
+
+/// Vérifie qu'une connexion fonctionne (dossier ou fichier présent, jeton accepté par le service).
+#[tauri::command]
+pub async fn connection_test(state: State<'_, AppState>, connection: crate::state::Connection) -> CommandResult<String> {
+    use forge_connectors::github::GitHubClient;
+    use forge_connectors::gitlab::GitLabClient;
+    use forge_connectors::jira::JiraClient;
+    let need = |v: &Option<String>, what: &str| -> CommandResult<String> {
+        v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| CommandError::Invalid(format!("{what} manquant")))
+    };
+    let token = || async { state.secrets.get(&connection.secret_key()).await.map_err(|_| CommandError::Invalid("jeton absent : enregistrez-le d'abord".into())) };
+    match connection.kind.as_str() {
+        "local_folder" => {
+            let path = std::path::PathBuf::from(need(&connection.path, "dossier")?);
+            if !path.is_dir() {
+                return Err(CommandError::Invalid(format!("dossier introuvable : {}", path.display())));
+            }
+            let n = std::fs::read_dir(&path).map(|d| d.count()).unwrap_or(0);
+            let git = if path.join(".git").exists() { " · dépôt Git (outils git_* disponibles)" } else { "" };
+            Ok(format!("Dossier accessible : {n} élément(s){git}"))
+        }
+        "file" => {
+            let path = std::path::PathBuf::from(need(&connection.path, "fichier")?);
+            let meta = std::fs::metadata(&path).map_err(|_| CommandError::Invalid(format!("fichier introuvable : {}", path.display())))?;
+            if !meta.is_file() {
+                return Err(CommandError::Invalid("ce chemin est un dossier : choisissez le type « Dossier local »".into()));
+            }
+            Ok(format!("Fichier accessible : {} Ko", meta.len().div_ceil(1024)))
+        }
+        "github" => {
+            let repo = need(&connection.repo, "dépôt (propriétaire/dépôt)")?;
+            let (owner, name) = repo.split_once('/').ok_or_else(|| CommandError::Invalid("format attendu : propriétaire/dépôt".into()))?;
+            let full = GitHubClient::new("https://api.github.com", &token().await?, owner, name).ping().await?;
+            Ok(format!("Dépôt accessible : {full}"))
+        }
+        "gitlab" => {
+            let client = GitLabClient::new(&need(&connection.base_url, "URL")?, &token().await?, &need(&connection.project, "projet")?);
+            Ok(format!("Projet accessible : {}", client.ping().await?))
+        }
+        "jira" => {
+            let client = JiraClient::new(&need(&connection.base_url, "URL")?, &need(&connection.email, "e-mail")?, &token().await?);
+            Ok(format!("Connecté en tant que {}", client.ping().await?))
+        }
+        other => Err(CommandError::Invalid(format!("type de connexion inconnu : {other}"))),
+    }
+}
+
+// ---------------------------------------------------------------- options d'agent et interventions humaines
+
+#[tauri::command]
+pub async fn agent_options_get(state: State<'_, AppState>, agent_id: String) -> CommandResult<forge_core::models::AgentOptions> {
+    Ok(state.db.agent_options(&agent_id).await?)
+}
+
+#[tauri::command]
+pub async fn agent_options_set(state: State<'_, AppState>, agent_id: String, options: forge_core::models::AgentOptions) -> CommandResult<()> {
+    let options = forge_core::models::AgentOptions { retries: options.retries.min(3), ..options };
+    Ok(state.db.set_agent_options(&agent_id, &options).await?)
+}
+
+/// Questions et demandes de confirmation en attente (toutes exécutions).
+#[tauri::command]
+pub async fn human_pending(state: State<'_, AppState>) -> CommandResult<Vec<forge_orchestrator::HumanRequest>> {
+    Ok(state.human.pending())
+}
+
+/// Répond à une demande : texte libre pour une question ; « approve » ou « deny: raison » pour une confirmation.
+#[tauri::command]
+pub async fn human_answer(state: State<'_, AppState>, id: String, answer: String) -> CommandResult<bool> {
+    Ok(state.human.answer(&id, answer))
+}
+
+/// Indique si Docker répond (pour l'exécution des tests en bac à sable).
+#[tauri::command]
+pub async fn sandbox_status() -> CommandResult<String> {
+    use forge_connectors::docker::{DockerSandbox, SandboxSpec};
+    let sandbox = DockerSandbox::connect().map_err(|e| CommandError::Invalid(format!("Docker introuvable : {e}")))?;
+    let dir = std::env::temp_dir();
+    let spec = SandboxSpec {
+        image: "alpine:3".into(),
+        cmd: vec!["echo".into(), "ok".into()],
+        workspace: dir,
+        timeout: std::time::Duration::from_secs(120),
+        memory_mb: 256,
+        network: false,
+    };
+    let r = sandbox.run(&spec).await.map_err(|e| CommandError::Invalid(format!("Docker ne répond pas : {e}")))?;
+    if r.exit_code == 0 { Ok("Docker fonctionne : un conteneur de test a tourné.".into()) } else { Err(CommandError::Invalid(format!("le conteneur de test a échoué : {}", r.output))) }
+}
+
+// ---------------------------------------------------------------- graphiques et pastilles
+
+#[tauri::command]
+pub async fn daily_stats(state: State<'_, AppState>, days: Option<i64>) -> CommandResult<Vec<forge_core::models::DailyStat>> {
+    Ok(state.db.daily_stats(days.unwrap_or(30)).await?)
+}
+
+#[tauri::command]
+pub async fn agent_badges(state: State<'_, AppState>) -> CommandResult<Vec<forge_core::models::AgentBadges>> {
+    Ok(state.db.agent_badges().await?)
 }

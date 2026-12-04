@@ -5,7 +5,10 @@ import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 
 import type {
+  IndexProgress,
   AgentStep,
+  AgentOptions,
+  HumanRequest,
   AgentMemory,
   Version,
   Agent,
@@ -65,6 +68,10 @@ const db = {
   messages: {} as Record<string, AgentMessage[]>,
   steps: {} as Record<string, AgentStep[]>,
   agentTools: {} as Record<string, string[]>,
+  agentConnections: {} as Record<string, string[]>,
+  kbAgents: {} as Record<string, string[]>,
+  agentOptions: {} as Record<string, AgentOptions>,
+  human: [] as HumanRequest[],
   versions: [] as Version[],
   memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
   kbs: [
@@ -74,6 +81,7 @@ const db = {
   settings: {
     jira: { base_url: 'https://acme.atlassian.net', email: 'bot@acme.io' },
     quotas: { max_concurrent_pipelines: 4, auto_approve_skills: false },
+    connections: { items: [{ id: 'c-gh', name: 'Dépôt du site', kind: 'github', repo: 'acme/site' }, { id: 'c-local', name: 'Brouillons', kind: 'local_folder', path: 'C:/brouillons' }, { id: 'c-file', name: 'Cahier des charges', kind: 'file', path: 'C:/docs/cahier.pdf' }] },
   } as Record<string, unknown>,
   secrets: new Set<string>(['llm:anthropic']),
 }
@@ -142,6 +150,14 @@ async function simulateRun(task: Task) {
   task.output = { final: 'Export CSV implémenté, tests verts, MR prête.' }
   task.finished_at = now()
   await bus({ type: 'task_finished', task_id: task.id, status: 'succeeded' })
+}
+
+async function simulateIndex(ch: Channel<IndexProgress> | undefined) {
+  for (const done of [0, 4, 9, 12]) {
+    ch?.onmessage({ phase: done === 0 ? 'scan' : 'index', files_total: 12, files_done: done, files_indexed: done, chunks_added: done * 7, files_per_second: 40 })
+    await sleep(250)
+  }
+  return { files_indexed: 12, files_unchanged: 0, files_removed: 0, chunks_added: 87, files_skipped: [], files_ocr: [], seconds: 0.8, cancelled: false }
 }
 
 async function simulateChat(question: string, channel: Channel<ChatEvent>): Promise<string> {
@@ -257,6 +273,30 @@ Tâche : $ARGUMENTS
     case 'agent_memory_delete': db.memories = db.memories.filter((x) => x.id !== a.id); return null
     case 'agent_stats': return db.agents.slice(0, 3).map((ag, i) => ({ agent_id: ag.id, runs: 4 - i, tool_calls: 6 + i, decisions: 3, errors: i, rejections: i === 1 ? 2 : 0, input_tokens: 18400 * (i + 1), output_tokens: 6200, cost_usd: i === 2 ? null : 0.21 * (i + 1), avg_seconds: 12.4 + i * 40 }))
     case 'eval_judge': return { score: 8, reason: 'Réponse claire et adaptée, une légère imprécision.' }
+    case 'agent_connections_get': return db.agentConnections[a.agentId as string] ?? []
+    case 'agent_connections_set': db.agentConnections[a.agentId as string] = a.ids as string[]; return null
+    case 'connection_test': return (a.connection as { kind: string }).kind === 'github' ? 'Dépôt accessible : acme/site' : 'Dossier accessible : 12 élément(s)'
+    case 'agent_options_get': return db.agentOptions[a.agentId as string] ?? { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0 }
+    case 'agent_options_set': db.agentOptions[a.agentId as string] = a.options as AgentOptions; return null
+    case 'human_pending': return db.human
+    case 'human_answer': db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true
+    case 'sandbox_status': return 'Docker fonctionne : un conteneur de test a tourné.'
+    case 'daily_stats': {
+      const n = Number(a.days ?? 30)
+      return Array.from({ length: Math.min(n, 14) }, (_, i) => {
+        const d = new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10)
+        return { day: d, succeeded: (i * 3) % 5, failed: i % 4 === 0 ? 1 : 0, cancelled: i % 7 === 0 ? 1 : 0, input_tokens: 9000 + ((i * 7919) % 30000), output_tokens: 2500 + ((i * 3571) % 9000), cost_usd: i % 2 ? 0.12 + i * 0.03 : 0.2 }
+      })
+    }
+    case 'agent_badges': return db.agents.map((ag, i) => ({ agent_id: ag.id, connections: (db.agentConnections[ag.id] ?? []).length, tools: db.agentTools[ag.id]?.length ?? null, skills: i === 1 ? 2 : 0, memories: db.memories.filter((m) => m.agent_id === ag.id).length, delegates: db.agentOptions[ag.id]?.delegates.length ?? 0, confirm_tools: db.agentOptions[ag.id]?.confirm_tools.length ?? 0, ask_user: db.agentOptions[ag.id]?.ask_user ?? false }))
+    case 'pipeline_exclusive_agents': return db.agents.slice(0, 2).map((x) => x.name)
+    case 'pipeline_delete_full': db.pipelines = db.pipelines.filter((p) => p.id !== a.id); return []
+    case 'workspace_usage': return { runs_dir: 'C:/Users/moi/AppData/Roaming/dev.agentforge.app/workspace/runs', total_bytes: 14_200_000, temp_bytes: 86_000, temp_files: 2, runs: [
+      { task_id: 't-1', title: 'Ajouter le endpoint /health', status: 'succeeded', bytes: 6_400_000, files: 3, modified: new Date(Date.now() - 9 * 86400000).toISOString(), running: false },
+      { task_id: 't-x', title: null, status: null, bytes: 7_800_000, files: 5, modified: new Date(Date.now() - 20 * 86400000).toISOString(), running: false },
+    ] }
+    case 'workspace_clean': return 6_400_000
+    case 'task_delete': db.tasks = db.tasks.filter((t) => t.id !== a.taskId); return null
     case 'mcp_test': return ['mcp__demo__lire', 'mcp__demo__chercher']
     case 'webhook_info': return { port: 4517, has_token: false }
     case 'webhook_token_generate': return 'jeton-de-demonstration-0123456789'
@@ -279,9 +319,15 @@ Tâche : $ARGUMENTS
     }
 
     case 'kb_list': return db.kbs
-    case 'kb_list_for_agent': return db.kbs.filter((k) => k.owner_id === a.agentId)
+    case 'kb_list_for_agent': return db.kbs.filter((k) => k.owner_id === a.agentId || (db.kbAgents[k.id] ?? []).includes(a.agentId as string))
+    case 'kb_agents_all': return db.kbAgents
+    case 'kb_agents_set': db.kbAgents[a.kbId as string] = a.agentIds as string[]; return null
     case 'kb_create': { const k: KnowledgeBase = { id: nid('kb'), name: a.name as string, scope: a.scope as KnowledgeBase['scope'], owner_id: a.ownerId as string | null, source: a.source, embedding_model: a.embeddingSpec as string, dimension: 256, created_at: now() }; db.kbs.push(k); return k }
-    case 'kb_index': return { files_indexed: 12, files_unchanged: 0, files_removed: 0, chunks_added: 87, files_skipped: [] }
+    case 'kb_index': return simulateIndex(a.onProgress as Channel<IndexProgress> | undefined)
+    case 'kb_index_cancel': return null
+    case 'kb_stats_all': return Object.fromEntries(db.kbs.map((k) => [k.id, [12, 87]]))
+    case 'app_export': return { dir: `${a.dest as string}\\${(a.name as string).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, agents: (a.agentIds as string[]).length, knowledge_bases: 1, files: 12, chunks: 87, port: a.port as number, requirements: ['Variable d\'environnement ANTHROPIC_API_KEY (clé Anthropic)', 'Ollama en marche, avec le modèle d\'embedding « nomic-embed-text »'] }
+    case 'app_export_start': return null
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
 

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::error::ConnectorResult;
 use crate::forge::{GitForge, NewPullRequest, PullRequest, ReviewComment};
-use crate::http::{send_json, send_text, str_field};
+use crate::http::{encode_segment, send_json, send_text, str_field};
 
 pub struct GitHubClient {
     http: Client,
@@ -38,8 +38,43 @@ impl GitHubClient {
     }
 }
 
+impl GitHubClient {
+    /// Vérifie le jeton et l'accès au dépôt ; renvoie son nom complet.
+    pub async fn ping(&self) -> ConnectorResult<String> {
+        let v = send_json(self.req(Method::GET, "")).await?;
+        str_field(&v, "/full_name")
+    }
+
+    fn contents(&self, path: &str, reference: Option<&str>) -> RequestBuilder {
+        let clean = path.trim().trim_matches('/').split('/').filter(|s| !s.is_empty()).map(encode_segment).collect::<Vec<_>>().join("/");
+        let rb = self.req(Method::GET, &format!("/contents/{clean}"));
+        match reference.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => rb.query(&[("ref", r)]),
+            None => rb,
+        }
+    }
+}
+
 #[async_trait]
 impl GitForge for GitHubClient {
+    async fn list_files(&self, path: &str, reference: Option<&str>) -> ConnectorResult<Vec<String>> {
+        let v = send_json(self.contents(path, reference)).await?;
+        let entries = v.as_array().ok_or_else(|| crate::error::ConnectorError::BadResponse("ce chemin est un fichier, pas un dossier".into()))?;
+        let mut out: Vec<String> = entries
+            .iter()
+            .filter_map(|e| {
+                let name = e.get("name")?.as_str()?;
+                Some(if e.get("type").and_then(Value::as_str) == Some("dir") { format!("{name}/") } else { name.to_owned() })
+            })
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
+    async fn read_file(&self, path: &str, reference: Option<&str>) -> ConnectorResult<String> {
+        send_text(self.contents(path, reference).header("Accept", "application/vnd.github.raw")).await
+    }
+
     async fn create_pull_request(&self, pr: &NewPullRequest) -> ConnectorResult<PullRequest> {
         let rb = self.req(Method::POST, "/pulls").json(&json!({
             "title": pr.title, "body": pr.description, "head": pr.source_branch, "base": pr.target_branch,

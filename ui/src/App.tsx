@@ -1,4 +1,4 @@
-import { Activity, BookOpen, LayoutDashboard, Settings, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Command, LayoutDashboard, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, Workflow } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { KnowledgeView } from '@/components/chat/KnowledgeView'
@@ -6,7 +6,10 @@ import { MonitorView } from '@/components/dashboard/MonitorView'
 import { DashboardView } from '@/components/dashboard/DashboardView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { StudioView } from '@/components/studio/StudioView'
+import { CommandPalette } from '@/components/CommandPalette'
+import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
+import { usePrefs } from '@/stores/prefs'
 import { cn } from '@/lib/utils'
 import { useAppStore, type View } from '@/stores/app'
 import { startLiveListener } from '@/stores/live'
@@ -22,6 +25,12 @@ const NAV: { view: View; label: string; icon: typeof Workflow }[] = [
 export default function App() {
   const { view, setView, refreshAgents, refreshPipelines } = useAppStore()
   const [error, setError] = useState<string | null>(null)
+  const { theme, setTheme } = usePrefs()
+  const navCollapsed = usePrefs((p) => p.collapsed.nav)
+  const togglePanel = usePrefs((p) => p.togglePanel)
+  // Réduit par choix, ou d'office sur une fenêtre étroite.
+  const wide = navCollapsed ? 'hidden' : 'max-lg:hidden'
+  const narrow = navCollapsed ? '' : 'lg:hidden'
 
   useEffect(() => {
     // Le montage peut être rejoué (StrictMode) : on se désabonne même si `listen` n'a pas encore répondu.
@@ -40,23 +49,60 @@ export default function App() {
 
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <nav className="flex w-56 shrink-0 flex-col gap-1 border-r p-3">
-        <div className="mb-3 px-2 text-lg font-semibold tracking-tight">AgentForge</div>
+      <nav data-collapsed={navCollapsed} className={cn('flex w-14 shrink-0 flex-col gap-1 border-r p-2 transition-[width] duration-150', !navCollapsed && 'lg:w-56 lg:p-3')}>
+        <div className={cn('mb-3 px-2 text-lg font-semibold tracking-tight', navCollapsed ? 'text-center' : 'max-lg:text-center')}>
+          <span className={wide}>AgentForge</span>
+          <span className={narrow}>AF</span>
+        </div>
         {NAV.map(({ view: v, label, icon: Icon }) => (
           <button
             key={v}
             type="button"
             onClick={() => setView(v)}
+            title={label}
             className={cn(
               'flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent',
               view === v && 'bg-accent font-medium',
             )}
           >
             <Icon className="size-4 shrink-0" />
-            {label}
+            <span className={cn('truncate', wide)}>{label}</span>
           </button>
         ))}
+        <div className="mt-auto flex flex-col gap-1">
+          <button
+            type="button"
+            title="Palette de commandes (Ctrl+K)"
+            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <Command className="size-4 shrink-0" />
+            <span className={cn('flex-1 truncate', wide)}>Rechercher</span>
+            <kbd className={cn('rounded border px-1 text-[10px]', wide)}>Ctrl K</kbd>
+          </button>
+          <button
+            type="button"
+            title={theme === 'dark' ? 'Passer au thème clair' : 'Passer au thème sombre'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            {theme === 'dark' ? <Sun className="size-4 shrink-0" /> : <Moon className="size-4 shrink-0" />}
+            <span className={cn('truncate', wide)}>{theme === 'dark' ? 'Thème clair' : 'Thème sombre'}</span>
+          </button>
+          <button
+            type="button"
+            aria-expanded={!navCollapsed}
+            title={navCollapsed ? 'Épingler le menu (afficher les libellés)' : 'Réduire le menu'}
+            onClick={() => togglePanel('nav')}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-lg:hidden"
+          >
+            {navCollapsed ? <PanelLeftOpen className="size-4 shrink-0" /> : <PanelLeftClose className="size-4 shrink-0" />}
+            <span className={cn('truncate', wide)}>Réduire le menu</span>
+          </button>
+        </div>
       </nav>
+      <CommandPalette />
+      <Toaster />
       <main className="flex min-w-0 flex-1 flex-col">
         {error && <p className="border-b bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
         <div className="min-h-0 flex-1">

@@ -1,4 +1,6 @@
 pub mod agents;
+pub mod cleanup;
+pub mod deploy;
 pub mod knowledge;
 pub mod lab;
 pub mod pipelines;

@@ -11,3 +11,6 @@ src-tauri/gen
 .claude/settings.local.json
 .env
 .env.*
+
+# Résultats des essais de bout en bout
+e2e-resultat/

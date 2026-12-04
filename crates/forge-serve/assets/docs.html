@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Documentation de l'API</title>
+  <link rel="stylesheet" href="/docs/swagger-ui.css" />
+  <style>
+    body { margin: 0; background: #fafafa; }
+    .back { display: block; padding: 10px 20px; font: 14px system-ui, sans-serif; color: #1d4ed8; text-decoration: none; border-bottom: 1px solid #e5e7eb; background: #fff; }
+    .back:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <a class="back" href="/">&larr; Retour au chat</a>
+  <div id="swagger-ui"></div>
+  <script src="/docs/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = function () {
+      window.ui = SwaggerUIBundle({
+        url: '/openapi.json',
+        dom_id: '#swagger-ui',
+        deepLinking: true,
+        persistAuthorization: true,
+        tryItOutEnabled: true,
+      });
+    };
+  </script>
+</body>
+</html>

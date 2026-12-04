@@ -1,0 +1,36 @@
+[package]
+name = "forge-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Serveur autonome d'une application AgentForge exportée : chat web, API REST et documentation Swagger."
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[lib]
+name = "forge_serve"
+
+[[bin]]
+name = "agentforge-serve"
+path = "src/main.rs"
+
+[dependencies]
+forge-core.workspace = true
+forge-db.workspace = true
+forge-rag.workspace = true
+axum = "0.8"
+tokio.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+async-trait.workspace = true

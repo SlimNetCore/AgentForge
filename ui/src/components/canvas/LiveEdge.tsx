@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 
 export type LiveEdgeData = {
   kind: EdgeKind
+  /** Condition du lien (`contains:x` / `not_contains:x`), affichée sur l'étiquette. */
+  condition?: string
   /** Dernier échange sur ce lien, affiché dans le badge tant qu'il est récent. */
   activity?: PairActivity
   recent: boolean
@@ -46,7 +48,14 @@ export function LiveEdge(props: EdgeProps<LiveFlowEdge>) {
               <span className="truncate">{data.activity.summary}</span>
             </span>
           ) : (
-            <span style={{ color }}>{edgeLabel(kind)}</span>
+            <span className="flex items-center gap-1">
+              <span style={{ color }}>{edgeLabel(kind)}</span>
+              {data?.condition && (
+                <span className="truncate text-muted-foreground" title="Condition du lien">
+                  · si {data.condition.startsWith('not_contains:') ? 'sans' : 'contient'} « {data.condition.replace(/^(not_contains|contains):/, '')} »
+                </span>
+              )}
+            </span>
           )}
         </button>
       </EdgeLabelRenderer>

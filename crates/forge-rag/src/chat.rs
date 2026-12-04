@@ -130,3 +130,32 @@ impl RagEngine {
         Ok(result?.content)
     }
 }
+
+/// Outil d'agent : recherche dans les bases de connaissance qui lui sont attribuées.
+pub fn knowledge_search_tool(engine: std::sync::Arc<RagEngine>, kb_ids: Vec<String>, names: &str) -> std::sync::Arc<dyn forge_core::runtime::Tool> {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Question ou mots-clés à chercher"},
+            "k": {"type": "integer", "description": "Nombre d'extraits voulus (1 à 20, 6 par défaut)"}
+        },
+        "required": ["query"]
+    });
+    forge_connectors::tools::raw_tool(
+        "knowledge_search",
+        &format!("Cherche dans tes bases de connaissance ({names}) et renvoie les extraits les plus pertinents avec leur fichier et leurs lignes. À utiliser avant de répondre sur un sujet couvert par ces documents."),
+        schema,
+        move |args| {
+            let (engine, kb_ids) = (engine.clone(), kb_ids.clone());
+            async move {
+                let query = args.get("query").and_then(serde_json::Value::as_str).map(str::trim).filter(|q| !q.is_empty()).ok_or("argument « query » manquant")?.to_owned();
+                let k = args.get("k").and_then(serde_json::Value::as_u64).map_or(TOP_K, |n| usize::try_from(n).unwrap_or(TOP_K).clamp(1, 20));
+                let hits = engine.search(&kb_ids, &query, k).await.map_err(|e| e.to_string())?;
+                if hits.is_empty() {
+                    return Ok("Aucun extrait trouvé pour cette recherche.".to_owned());
+                }
+                Ok(hits.iter().enumerate().map(|(i, h)| format!("[{}] {} (lignes {}-{})\n{}", i + 1, h.path, h.start_line, h.end_line, h.content)).collect::<Vec<_>>().join("\n\n"))
+            }
+        },
+    )
+}

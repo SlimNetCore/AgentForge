@@ -150,3 +150,11 @@ impl Db {
         Ok(res.rows_affected())
     }
 }
+
+impl Db {
+    /// Supprime une tâche et sa trace (étapes, échanges et sorties intermédiaires suivent par cascade).
+    pub async fn delete_task(&self, id: &str) -> DbResult<()> {
+        sqlx::query("DELETE FROM tasks WHERE id = ?").bind(id).execute(self.pool()).await?;
+        Ok(())
+    }
+}

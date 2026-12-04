@@ -14,6 +14,8 @@ pub struct ConnectorTools {
     default_workspace: PathBuf,
     /// Serveurs MCP connectés (processus gardés d'une exécution à l'autre).
     mcp: forge_connectors::mcp::McpManager,
+    /// Recherche dans les bases de connaissance attribuées à l'agent.
+    rag: Arc<RagEngine>,
 }
 
 impl ConnectorTools {
@@ -36,30 +38,154 @@ pub async fn workspace_dir(db: &Db, default: &Path, task_id: Option<&str>) -> Pa
     }
 }
 
+/// Connexion nommée, définie dans les Paramètres et attribuable à un ou plusieurs agents.
+/// Son jeton éventuel est dans le trousseau (`connector:conn:<id>`), jamais ici.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    /// `local_folder`, `file`, `github`, `gitlab` ou `jira`.
+    pub kind: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Pour `local_folder` : consultation seule (sinon c'est le dossier de travail de l'agent).
+    #[serde(default)]
+    pub read_only: bool,
+    /// GitHub : `propriétaire/dépôt`.
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// GitLab : identifiant ou chemin du projet.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Jira : e-mail du compte.
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+impl Connection {
+    pub fn secret_key(&self) -> String {
+        forge_core::secrets::connector_token(&format!("conn:{}", self.id))
+    }
+}
+
+pub async fn load_connections(db: &Db) -> Vec<Connection> {
+    db.get_setting("connections")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.get("items").cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// Préfixe des entrées « serveur MCP » dans la liste des connexions d'un agent.
+pub const MCP_PREFIX: &str = "mcp:";
+
 fn text(cfg: &serde_json::Value, key: &str) -> Option<String> {
     cfg.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 #[async_trait::async_trait]
 impl ToolProvider for ConnectorTools {
-    async fn tools(&self, task_id: &str) -> ToolRegistry {
-        self.build(Some(task_id)).await
+    async fn tools(&self, task_id: &str, agent_id: &str) -> ToolRegistry {
+        self.build(Some(task_id), Some(agent_id)).await
     }
 }
 
 impl ConnectorTools {
-    /// Outils disponibles ; sans tâche, dans la racine du dossier de travail (catalogue).
-    pub async fn build(&self, task_id: Option<&str>) -> ToolRegistry {
+    /// Connexions attribuées à l'agent, dans l'ordre choisi (les connexions supprimées sont ignorées).
+    async fn agent_connections(&self, agent_id: &str) -> Vec<Connection> {
+        let ids = self.db.agent_connection_ids(agent_id).await.unwrap_or_default();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let all = load_connections(&self.db).await;
+        ids.iter().filter_map(|id| all.iter().find(|c| &c.id == id).cloned()).collect()
+    }
+
+    /// Outils disponibles. Sans tâche : racine du dossier de travail (catalogue). Un agent qui a ses
+    /// propres connexions n'utilise qu'elles ; sinon ce sont les connecteurs globaux des Paramètres.
+    pub async fn build(&self, task_id: Option<&str>, agent_id: Option<&str>) -> ToolRegistry {
         use forge_connectors::github::GitHubClient;
         use forge_connectors::gitlab::GitLabClient;
         use forge_connectors::jira::JiraClient;
+        use forge_connectors::sources::Source;
         use forge_connectors::tools::ToolKit;
         use forge_connectors::workspace::Workspace;
         use forge_connectors::{GitForge, IssueTracker};
         use forge_core::secrets::connector_token;
 
         let mut reg = ToolRegistry::new();
-        let path = workspace_dir(&self.db, &self.default_workspace, task_id).await;
+        let own = match agent_id.filter(|id| !id.is_empty()) {
+            Some(id) => self.agent_connections(id).await,
+            None => Vec::new(),
+        };
+
+        let mut tracker: Option<Arc<dyn IssueTracker>> = None;
+        let mut forge: Option<Arc<dyn GitForge>> = None;
+        let mut git_token = None;
+        let mut sources: Vec<Source> = Vec::new();
+        let mut own_folder: Option<PathBuf> = None;
+
+        if own.is_empty() {
+            if let (Some(c), Ok(t)) = (self.cfg("jira").await, self.secrets.get(&connector_token("jira")).await)
+                && let (Some(url), Some(email)) = (text(&c, "base_url"), text(&c, "email")) {
+                    tracker = Some(Arc::new(JiraClient::new(&url, &email, &t)));
+                }
+            if let (Some(c), Ok(t)) = (self.cfg("gitlab").await, self.secrets.get(&connector_token("gitlab")).await)
+                && let (Some(url), Some(project)) = (text(&c, "base_url"), text(&c, "project")) {
+                    forge = Some(Arc::new(GitLabClient::new(&url, &t, &project)));
+                    git_token = Some(t);
+                }
+            if forge.is_none()
+                && let (Some(c), Ok(t)) = (self.cfg("github").await, self.secrets.get(&connector_token("github")).await)
+                    && let Some((owner, repo)) = text(&c, "repo").and_then(|r| r.split_once('/').map(|(o, r)| (o.to_owned(), r.to_owned()))) {
+                        forge = Some(Arc::new(GitHubClient::new("https://api.github.com", &t, &owner, &repo)));
+                        git_token = Some(t);
+                    }
+        } else {
+            for c in &own {
+                let token = self.secrets.get(&c.secret_key()).await.ok();
+                match c.kind.as_str() {
+                    // Dossier modifiable : il devient le dossier de travail de l'agent (le premier l'emporte).
+                    "local_folder" if !c.read_only => {
+                        if own_folder.is_none() {
+                            own_folder = c.path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from);
+                        }
+                    }
+                    "local_folder" | "file" => {
+                        if let Some(p) = c.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                            sources.push(Source { name: c.name.clone(), path: PathBuf::from(p) });
+                        }
+                    }
+                    "github" if forge.is_none() => {
+                        if let (Some((owner, repo)), Some(t)) = (c.repo.as_deref().and_then(|r| r.trim().split_once('/')), token) {
+                            forge = Some(Arc::new(GitHubClient::new("https://api.github.com", &t, owner, repo)));
+                            git_token = Some(t);
+                        }
+                    }
+                    "gitlab" if forge.is_none() => {
+                        if let (Some(url), Some(project), Some(t)) = (c.base_url.as_deref(), c.project.as_deref(), token) {
+                            forge = Some(Arc::new(GitLabClient::new(url.trim(), &t, project.trim())));
+                            git_token = Some(t);
+                        }
+                    }
+                    "jira" if tracker.is_none() => {
+                        if let (Some(url), Some(email), Some(t)) = (c.base_url.as_deref(), c.email.as_deref(), token) {
+                            tracker = Some(Arc::new(JiraClient::new(url.trim(), email.trim(), &t)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let path = match own_folder {
+            Some(p) => p,
+            None => workspace_dir(&self.db, &self.default_workspace, task_id).await,
+        };
         let workspace = match Workspace::create(&path).await {
             Ok(w) => w,
             Err(e) => {
@@ -67,34 +193,24 @@ impl ConnectorTools {
                 return reg;
             }
         };
-
-        let mut tracker: Option<Arc<dyn IssueTracker>> = None;
-        if let (Some(c), Ok(t)) = (self.cfg("jira").await, self.secrets.get(&connector_token("jira")).await) {
-            if let (Some(url), Some(email)) = (text(&c, "base_url"), text(&c, "email")) {
-                tracker = Some(Arc::new(JiraClient::new(&url, &email, &t)));
-            }
-        }
-        let mut forge: Option<Arc<dyn GitForge>> = None;
-        let mut git_token = None;
-        if let (Some(c), Ok(t)) = (self.cfg("gitlab").await, self.secrets.get(&connector_token("gitlab")).await) {
-            if let (Some(url), Some(project)) = (text(&c, "base_url"), text(&c, "project")) {
-                forge = Some(Arc::new(GitLabClient::new(&url, &t, &project)));
-                git_token = Some(t);
-            }
-        }
-        if forge.is_none() {
-            if let (Some(c), Ok(t)) = (self.cfg("github").await, self.secrets.get(&connector_token("github")).await) {
-                if let Some((owner, repo)) = text(&c, "repo").and_then(|r| r.split_once('/').map(|(o, r)| (o.to_owned(), r.to_owned()))) {
-                    forge = Some(Arc::new(GitHubClient::new("https://api.github.com", &t, &owner, &repo)));
-                    git_token = Some(t);
-                }
-            }
-        }
+        forge_connectors::sources::register_sources(&mut reg, sources);
 
         // Images (OpenAI), illustrations SVG et PDF : toujours disponibles ; la clé OpenAI n'est requise que pour `generate_image`.
         let openai_key = self.secrets.get(&forge_core::secrets::llm_key("openai")).await.ok();
         let image_model = self.cfg("image").await.and_then(|c| text(&c, "model"));
         forge_connectors::media::MediaKit::new(workspace.clone(), openai_key, image_model).register(&mut reg);
+
+        // Accès web : désactivé tant qu'il n'est pas activé dans les Paramètres (la recherche demande une clé Brave Search).
+        if self.cfg("web").await.and_then(|c| c.get("enabled").and_then(serde_json::Value::as_bool)).unwrap_or(false) {
+            let brave = self.secrets.get(&connector_token("brave")).await.ok();
+            forge_connectors::web::register_web(&mut reg, brave);
+        }
+
+        // Exécution de commandes de test dans un conteneur Docker isolé (sans réseau), si activée et si Docker répond.
+        let sandbox_cfg = self.cfg("sandbox").await;
+        let sandbox_on = sandbox_cfg.as_ref().and_then(|c| c.get("enabled")).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let sandbox = if sandbox_on { forge_connectors::docker::DockerSandbox::connect().ok().map(Arc::new) } else { None };
+        let test_image = sandbox_cfg.as_ref().and_then(|c| text(c, "image")).unwrap_or_else(|| "ubuntu:24.04".to_owned());
 
         ToolKit {
             workspace,
@@ -102,10 +218,20 @@ impl ConnectorTools {
             forge,
             git_token,
             git_author: ("AgentForge".into(), "agentforge@localhost".into()),
-            sandbox: None,
-            test_image: String::new(),
+            sandbox,
+            test_image,
         }
         .register(&mut reg);
+
+        // Bases de connaissance de l'agent : il peut y chercher pendant son travail, pas seulement dans le chat.
+        if let Some(id) = agent_id.filter(|id| !id.is_empty()) {
+            let kbs = self.db.knowledge_bases_for_agent(id).await.unwrap_or_default();
+            if !kbs.is_empty() {
+                let names = kbs.iter().map(|k| k.name.as_str()).collect::<Vec<_>>().join(", ");
+                let ids: Vec<String> = kbs.into_iter().map(|k| k.id).collect();
+                reg.register(forge_rag::knowledge_search_tool(self.rag.clone(), ids, &names));
+            }
+        }
 
         // Outils des serveurs MCP configurés dans les Paramètres.
         let servers: Vec<forge_connectors::mcp::McpServerConfig> = self
@@ -115,7 +241,14 @@ impl ConnectorTools {
             .and_then(|s| serde_json::from_value(s).ok())
             .unwrap_or_default();
         if !servers.is_empty() {
-            self.mcp.register(&servers, &mut reg).await;
+            // Choix propre à l'agent : des entrées `mcp:<serveur>` parmi ses connexions (`mcp:-` = aucun).
+            // Sans entrée, l'agent reçoit tous les serveurs configurés.
+            let picked: Vec<String> = match agent_id.filter(|id| !id.is_empty()) {
+                Some(id) => self.db.agent_connection_ids(id).await.unwrap_or_default().into_iter().filter_map(|c| c.strip_prefix(MCP_PREFIX).map(str::to_owned)).collect(),
+                None => Vec::new(),
+            };
+            let allowed = if picked.is_empty() { None } else { Some(picked.as_slice()) };
+            self.mcp.register_only(&servers, allowed, &mut reg).await;
         }
         reg
     }
@@ -135,6 +268,8 @@ pub struct AppState {
     pub default_workspace: PathBuf,
     /// Constructeur des outils des agents (catalogue pour l'interface).
     pub tools: Arc<ConnectorTools>,
+    /// Questions et demandes de confirmation des agents en attente d'une réponse humaine.
+    pub human: Arc<forge_orchestrator::HumanGate>,
 }
 
 impl AppState {
@@ -162,7 +297,15 @@ impl AppState {
             .and_then(|q| q.get("auto_approve_skills"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        let tools = Arc::new(ConnectorTools { db: db.clone(), secrets: secrets.clone(), default_workspace: data_dir.join("workspace"), mcp: forge_connectors::mcp::McpManager::new() });
+        let rag = Arc::new(RagEngine::new(db.clone(), secrets.clone()));
+        let tools = Arc::new(ConnectorTools {
+            db: db.clone(),
+            secrets: secrets.clone(),
+            default_workspace: data_dir.join("workspace"),
+            mcp: forge_connectors::mcp::McpManager::new(),
+            rag: rag.clone(),
+        });
+        let human = forge_orchestrator::HumanGate::new(Some(bus.clone()));
         let executor = LlmAgentExecutor {
             db: db.clone(),
             secrets: secrets.clone(),
@@ -171,9 +314,9 @@ impl AppState {
             skills_dir: Some(data_dir.join("skills")),
             auto_approve_skills,
             bus: Some(bus.clone()),
+            human: Some(human.clone()),
         };
         let orchestrator = Orchestrator::new(db.clone(), Arc::new(executor), bus.clone(), max_concurrent);
-        let rag = Arc::new(RagEngine::new(db.clone(), secrets.clone()));
-        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), tools })
+        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), tools, human })
     }
 }

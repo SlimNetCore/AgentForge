@@ -29,6 +29,12 @@ tree-sitter-rust.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
+lopdf = "0.42"
 
 [dev-dependencies]
 tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+# OCR intégré à Windows pour les PDF sans couche de texte (pages rendues puis lues par le système).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Pdf", "Media_Ocr", "Graphics_Imaging", "Storage", "Storage_Streams", "Foundation", "Foundation_Collections"] }

@@ -238,7 +238,23 @@ pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> Command
     // Agents
     let existing_agents = state.db.list_agents().await?;
     let mut agent_ids: HashMap<String, String> = HashMap::new();
-    for (i, a) in bundle.agents.iter().enumerate() {
+    // Disposition : une colonne par étape de la carte complète (plus long chemin depuis une entrée).
+    let mut level: HashMap<String, usize> = bundle.agents.iter().map(|a| (a.slug.clone(), 0)).collect();
+    if let Some(full) = bundle.pipelines.first() {
+        for _ in 0..bundle.agents.len() {
+            for (from, to, kind, _) in &full.edges {
+                let base = level.get(from).copied().unwrap_or(0);
+                let next = if *kind == EdgeKind::Review { base } else { base + 1 };
+                if let Some(l) = level.get_mut(to) {
+                    *l = (*l).max(next);
+                }
+            }
+        }
+    }
+    let mut rows: HashMap<usize, usize> = HashMap::new();
+    for a in bundle.agents.iter() {
+        let col = level.get(&a.slug).copied().unwrap_or(0);
+        let row = *rows.entry(col).and_modify(|r| *r += 1).or_insert(0);
         let id = if let Some(found) = existing_agents.iter().find(|x| x.name.eq_ignore_ascii_case(&a.name)) {
             report.agents_reused.push(a.name.clone());
             found.id.clone()
@@ -254,8 +270,8 @@ pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> Command
                     model: a.model.clone(),
                     temperature: 0.2,
                     max_iterations: a.max_iterations,
-                    pos_x: 80.0 + (i % 3) as f64 * 300.0,
-                    pos_y: 80.0 + (i / 3) as f64 * 220.0,
+                    pos_x: 80.0 + col as f64 * 300.0,
+                    pos_y: 80.0 + row as f64 * 190.0,
                     created_at: chrono::Utc::now(),
                     updated_at: chrono::Utc::now(),
                 })

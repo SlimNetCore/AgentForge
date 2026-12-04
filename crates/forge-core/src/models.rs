@@ -33,7 +33,7 @@ macro_rules! string_enum {
 }
 
 string_enum!(LlmProvider { OpenAi => "openai", Anthropic => "anthropic", Ollama => "ollama" });
-string_enum!(EdgeKind { Delegation => "delegation", Review => "review", Parallel => "parallel", Approval => "approval" });
+string_enum!(EdgeKind { Delegation => "delegation", Review => "review", Parallel => "parallel", Approval => "approval", Map => "map" });
 string_enum!(SkillOrigin { Static => "static", Learned => "learned" });
 string_enum!(SkillStatus { Pending => "pending", Approved => "approved", Rejected => "rejected" });
 string_enum!(KnowledgeScope { Agent => "agent", Team => "team" });
@@ -249,4 +249,55 @@ pub struct AgentStat {
     pub cost_usd: Option<f64>,
     /// Durée moyenne d'un passage, en secondes.
     pub avg_seconds: f64,
+}
+
+/// Options de comportement d'un agent (réglées dans son éditeur).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/bindings/")]
+pub struct AgentOptions {
+    /// Agents auxquels celui-ci peut confier une sous-tâche.
+    #[serde(default)]
+    pub delegates: Vec<String>,
+    /// Autorise l'agent à poser une question à l'humain (l'exécution attend la réponse).
+    #[serde(default)]
+    pub ask_user: bool,
+    /// Outils dont chaque appel doit être autorisé par un humain.
+    #[serde(default)]
+    pub confirm_tools: Vec<String>,
+    /// Nouvelles tentatives automatiques après un échec (0 à 3).
+    #[serde(default)]
+    pub retries: u32,
+    /// Durée maximale d'une tentative, en secondes (0 = sans limite).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub timeout_secs: u64,
+}
+
+/// Activité d'une journée (date UTC) : exécutions par état et consommation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/bindings/")]
+pub struct DailyStat {
+    /// `AAAA-MM-JJ`.
+    pub day: String,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Réglages d'un agent résumés pour les pastilles de son nœud sur le canevas.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/bindings/")]
+pub struct AgentBadges {
+    pub agent_id: String,
+    pub connections: i64,
+    /// Nombre d'outils autorisés ; `None` = tous.
+    pub tools: Option<i64>,
+    pub skills: i64,
+    pub memories: i64,
+    pub delegates: i64,
+    pub confirm_tools: i64,
+    pub ask_user: bool,
 }

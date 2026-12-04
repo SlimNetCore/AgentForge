@@ -41,6 +41,33 @@ impl GitLabClient {
 
 #[async_trait]
 impl GitForge for GitLabClient {
+    async fn list_files(&self, path: &str, reference: Option<&str>) -> ConnectorResult<Vec<String>> {
+        let mut query: Vec<(&str, String)> = vec![("path", path.trim().trim_matches('/').to_owned()), ("per_page", "100".into())];
+        if let Some(r) = reference.map(str::trim).filter(|r| !r.is_empty()) {
+            query.push(("ref", r.to_owned()));
+        }
+        let v = send_json(self.req(Method::GET, "/repository/tree").query(&query)).await?;
+        let mut out: Vec<String> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        let name = e.get("name")?.as_str()?;
+                        Some(if e.get("type").and_then(serde_json::Value::as_str) == Some("tree") { format!("{name}/") } else { name.to_owned() })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        Ok(out)
+    }
+
+    async fn read_file(&self, path: &str, reference: Option<&str>) -> ConnectorResult<String> {
+        let file = encode_segment(path.trim().trim_matches('/'));
+        let r = reference.map(str::trim).filter(|r| !r.is_empty()).unwrap_or("HEAD");
+        crate::http::send_text(self.req(Method::GET, &format!("/repository/files/{file}/raw")).query(&[("ref", r)])).await
+    }
+
     async fn create_pull_request(&self, pr: &NewPullRequest) -> ConnectorResult<PullRequest> {
         let rb = self.req(Method::POST, "/merge_requests").json(&json!({
             "source_branch": pr.source_branch,

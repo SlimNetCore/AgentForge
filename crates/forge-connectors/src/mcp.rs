@@ -176,11 +176,10 @@ impl McpClient {
             }
             out.push('\n');
         }
-        if out.trim().is_empty() {
-            if let Some(s) = res.get("structuredContent") {
+        if out.trim().is_empty()
+            && let Some(s) = res.get("structuredContent") {
                 out = s.to_string();
             }
-        }
         if res.get("isError").and_then(Value::as_bool).unwrap_or(false) {
             return Err(out.trim().to_owned());
         }
@@ -214,11 +213,21 @@ impl McpManager {
     /// Connecte (ou réutilise) chaque serveur et enregistre ses outils. Renvoie, par serveur,
     /// le nombre d'outils ou l'erreur de connexion.
     pub async fn register(&self, configs: &[McpServerConfig], reg: &mut ToolRegistry) -> Vec<(String, Result<usize, String>)> {
+        self.register_only(configs, None, reg).await
+    }
+
+    /// Comme [`Self::register`], mais limité aux serveurs nommés dans `allowed` (choix propre à un agent).
+    /// Les autres serveurs configurés restent connectés pour les agents qui les utilisent ; un serveur
+    /// n'est lancé que lorsqu'un agent en a besoin.
+    pub async fn register_only(&self, configs: &[McpServerConfig], allowed: Option<&[String]>, reg: &mut ToolRegistry) -> Vec<(String, Result<usize, String>)> {
         let mut servers = self.servers.lock().await;
         // Les serveurs retirés de la configuration sont arrêtés.
         servers.retain(|name, _| configs.iter().any(|c| &c.name == name));
         let mut report = Vec::new();
         for cfg in configs {
+            if allowed.is_some_and(|a| !a.contains(&cfg.name)) {
+                continue;
+            }
             let reusable = servers.get(&cfg.name).is_some_and(|s| &s.config == cfg && !s.client.is_dead());
             if !reusable {
                 servers.remove(&cfg.name);
@@ -309,6 +318,14 @@ for line in sys.stdin:
         // Même configuration : le processus est réutilisé (pas d'erreur, même nombre d'outils).
         let mut reg2 = ToolRegistry::new();
         assert_eq!(manager.register(std::slice::from_ref(&cfg), &mut reg2).await, vec![("démo".to_owned(), Ok(1))]);
+
+        // Un agent qui n'a pas choisi ce serveur n'en reçoit pas les outils ; celui qui l'a choisi, si.
+        let mut none = ToolRegistry::new();
+        assert!(manager.register_only(std::slice::from_ref(&cfg), Some(&[]), &mut none).await.is_empty());
+        assert!(none.specs().is_empty());
+        let mut some = ToolRegistry::new();
+        manager.register_only(std::slice::from_ref(&cfg), Some(&["démo".to_owned()]), &mut some).await;
+        assert_eq!(some.specs().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

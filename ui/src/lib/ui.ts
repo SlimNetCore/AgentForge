@@ -4,6 +4,7 @@ export const EDGE_KINDS: { value: EdgeKind; label: string; hint: string; color: 
   { value: 'delegation', label: 'Délégation', hint: 'B reçoit la sortie de A (séquentiel)', color: '#60a5fa' },
   { value: 'parallel', label: 'Parallèle', hint: 'Fan-out : exécuté en même temps que ses frères', color: '#a78bfa' },
   { value: 'approval', label: 'Validation', hint: 'Pause : un humain valide (ou corrige) la sortie de A avant B', color: '#f472b6' },
+  { value: 'map', label: 'Pour chaque élément', hint: 'B est exécuté une fois par élément de la liste produite par A, puis les résultats sont assemblés', color: '#34d399' },
   { value: 'review', label: 'Revue', hint: 'B relit A en boucle jusqu’à approbation', color: '#fbbf24' },
 ]
 

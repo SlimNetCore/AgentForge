@@ -18,6 +18,8 @@ pub enum BusEvent {
     Approval { task_id: String, from_agent_id: String, to_agent_id: String, pending: bool },
     /// Fragment de texte en cours d'écriture par un agent (affichage au fil de l'eau, non persisté).
     Delta { task_id: String, agent_id: String, text: String },
+    /// Un agent attend (ou vient de recevoir) une réponse humaine : question ou confirmation d'action.
+    Human { task_id: String, agent_id: String, pending: bool },
     NodeStarted { task_id: String, agent_id: String },
     NodeFinished { task_id: String, agent_id: String, success: bool },
     TaskFinished { task_id: String, status: TaskStatus },

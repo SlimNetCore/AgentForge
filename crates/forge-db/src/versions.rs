@@ -213,3 +213,111 @@ impl Db {
         Ok(out)
     }
 }
+
+impl Db {
+    /// Identifiants des connexions attribuées à l'agent (vide = connecteurs globaux).
+    pub async fn agent_connection_ids(&self, agent_id: &str) -> DbResult<Vec<String>> {
+        let row = sqlx::query("SELECT connections FROM agent_connections WHERE agent_id = ?")
+            .bind(agent_id)
+            .fetch_optional(self.pool())
+            .await?;
+        match row {
+            Some(r) => Ok(serde_json::from_str(&r.try_get::<String, _>("connections")?)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn set_agent_connections(&self, agent_id: &str, ids: &[String]) -> DbResult<()> {
+        if ids.is_empty() {
+            sqlx::query("DELETE FROM agent_connections WHERE agent_id = ?").bind(agent_id).execute(self.pool()).await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO agent_connections (agent_id, connections) VALUES (?, ?) \
+                 ON CONFLICT(agent_id) DO UPDATE SET connections = excluded.connections",
+            )
+            .bind(agent_id)
+            .bind(serde_json::to_string(ids)?)
+            .execute(self.pool())
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+impl Db {
+    /// Options de l'agent ; valeurs par défaut s'il n'en a pas.
+    pub async fn agent_options(&self, agent_id: &str) -> DbResult<forge_core::models::AgentOptions> {
+        let row = sqlx::query("SELECT options FROM agent_options WHERE agent_id = ?").bind(agent_id).fetch_optional(self.pool()).await?;
+        match row {
+            Some(r) => Ok(serde_json::from_str(&r.try_get::<String, _>("options")?)?),
+            None => Ok(forge_core::models::AgentOptions::default()),
+        }
+    }
+
+    pub async fn set_agent_options(&self, agent_id: &str, options: &forge_core::models::AgentOptions) -> DbResult<()> {
+        sqlx::query("INSERT INTO agent_options (agent_id, options) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET options = excluded.options")
+            .bind(agent_id)
+            .bind(serde_json::to_string(options)?)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+}
+
+impl Db {
+    /// Activité des `days` derniers jours (jours sans activité omis), du plus ancien au plus récent.
+    pub async fn daily_stats(&self, days: i64) -> DbResult<Vec<forge_core::models::DailyStat>> {
+        use forge_core::models::DailyStat;
+        use std::collections::BTreeMap;
+        let since = Utc::now() - chrono::Duration::days(days.clamp(1, 366));
+        let mut by_day: BTreeMap<String, DailyStat> = BTreeMap::new();
+        for r in sqlx::query("SELECT substr(created_at, 1, 10) AS day, status, COUNT(*) AS n FROM tasks WHERE created_at >= ? GROUP BY day, status")
+            .bind(since)
+            .fetch_all(self.pool())
+            .await?
+        {
+            let (day, status, n): (String, String, i64) = (r.try_get("day")?, r.try_get("status")?, r.try_get("n")?);
+            let s = by_day.entry(day.clone()).or_insert_with(|| DailyStat { day, ..DailyStat::default() });
+            match status.as_str() {
+                "succeeded" => s.succeeded += n,
+                "failed" => s.failed += n,
+                "cancelled" => s.cancelled += n,
+                _ => {}
+            }
+        }
+        for r in sqlx::query("SELECT substr(created_at, 1, 10) AS day, content FROM agent_steps WHERE kind = 'usage' AND created_at >= ?")
+            .bind(since)
+            .fetch_all(self.pool())
+            .await?
+        {
+            let (day, content): (String, String) = (r.try_get("day")?, r.try_get("content")?);
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) else { continue };
+            let s = by_day.entry(day.clone()).or_insert_with(|| DailyStat { day, ..DailyStat::default() });
+            s.input_tokens += v["input_tokens"].as_i64().unwrap_or(0);
+            s.output_tokens += v["output_tokens"].as_i64().unwrap_or(0);
+            if let Some(c) = v["cost_usd"].as_f64() {
+                s.cost_usd = Some(s.cost_usd.unwrap_or(0.0) + c);
+            }
+        }
+        Ok(by_day.into_values().collect())
+    }
+
+    /// Résumé des réglages de chaque agent (pastilles du canevas).
+    pub async fn agent_badges(&self) -> DbResult<Vec<forge_core::models::AgentBadges>> {
+        let mut out = Vec::new();
+        for a in self.list_agents().await? {
+            let opts = self.agent_options(&a.id).await.unwrap_or_default();
+            out.push(forge_core::models::AgentBadges {
+                connections: self.agent_connection_ids(&a.id).await?.iter().filter(|c| !c.starts_with("mcp:")).count() as i64,
+                tools: self.agent_tools(&a.id).await?.map(|t| t.len() as i64),
+                skills: self.skills_for_agent(&a.id).await?.len() as i64,
+                memories: self.list_memories(&a.id).await?.len() as i64,
+                delegates: opts.delegates.len() as i64,
+                confirm_tools: opts.confirm_tools.len() as i64,
+                ask_user: opts.ask_user,
+                agent_id: a.id,
+            });
+        }
+        Ok(out)
+    }
+}

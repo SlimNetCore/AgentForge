@@ -9,6 +9,10 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { FolderInput } from '@/components/FolderInput'
 import { McpCard } from './McpCard'
+import { FilesCard } from './FilesCard'
+import { ConnectionsCard } from './ConnectionsCard'
+import { usePrefs } from '@/stores/prefs'
+import { SandboxCard, WebCard } from './AccessCards'
 import { notificationsEnabled, notify, setNotificationsEnabled } from '@/lib/notify'
 import { api, errorMessage } from '@/lib/api'
 import type { LlmProvider } from '@/lib/types'
@@ -265,6 +269,29 @@ function PricingCard() {
   )
 }
 
+/** Affichage : thème et densité, gardés sur cette machine. */
+function DisplayCard() {
+  const { theme, density, setTheme, setDensity } = usePrefs()
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Affichage</CardTitle>
+        <CardDescription>Aussi accessible par la palette de commandes (Ctrl+K). Raccourcis : Ctrl+1 à Ctrl+5 pour changer de vue.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-6">
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={theme === 'light'} onCheckedChange={(on) => setTheme(on ? 'light' : 'dark')} />
+          Thème clair
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={density === 'compact'} onCheckedChange={(on) => setDensity(on ? 'compact' : 'comfortable')} />
+          Densité compacte
+        </label>
+      </CardContent>
+    </Card>
+  )
+}
+
 /** Notifications système : fin d'exécution et validation requise, quand la fenêtre n'est pas au premier plan. */
 function NotificationsCard() {
   const [on, setOn] = useState(notificationsEnabled())
@@ -371,6 +398,8 @@ export function SettingsView() {
           </CardContent>
         </Card>
 
+        <ConnectionsCard />
+
         <ConnectorCard
           id="jira"
           title="Jira"
@@ -414,9 +443,13 @@ export function SettingsView() {
           testable={false}
         />
         <WorkspaceCard />
+        <WebCard />
+        <SandboxCard />
         <McpCard />
         <PricingCard />
         <QuotasCard />
+        <FilesCard />
+        <DisplayCard />
         <NotificationsCard />
       </div>
     </div>

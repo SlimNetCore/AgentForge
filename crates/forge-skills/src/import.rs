@@ -305,61 +305,73 @@ fn find_word(hay: &str, needle: &str) -> Option<usize> {
     None
 }
 
+type Edge = (String, String, EdgeKind, i64);
+
+/// Enchaînement décrit par un texte (commande, prompt, fichier d'instructions) : agents dans l'ordre de
+/// première mention, boucles de revue reconnues, puis délégation de chaque agent au suivant.
+fn flow_from_text(body: &str, agents: &[ImportedAgent]) -> Option<(Vec<String>, Vec<Edge>)> {
+    let mut found: Vec<(usize, &ImportedAgent)> =
+        agents.iter().filter_map(|a| find_word(body, &a.slug).or_else(|| find_word(body, &a.name)).map(|i| (i, a))).collect();
+    found.sort_by_key(|(i, _)| *i);
+    let order: Vec<String> = found.iter().map(|(_, a)| a.slug.clone()).collect();
+    if order.is_empty() {
+        return None;
+    }
+
+    // Boucles de revue : « `reviewer` relit le travail de `author` … au plus N itération(s) ».
+    let mut edges: Vec<Edge> = Vec::new();
+    for line in body.lines() {
+        let low = line.to_lowercase();
+        let reviewish = low.contains("relit") || low.contains("revue") || low.contains("review");
+        if !reviewish {
+            continue;
+        }
+        let mut mentions: Vec<(usize, &str)> = order.iter().filter_map(|s| find_word(line, s).map(|i| (i, s.as_str()))).collect();
+        mentions.sort_by_key(|(i, _)| *i);
+        if mentions.len() < 2 {
+            continue;
+        }
+        let (reviewer, author) = if low.contains("relit le travail de") {
+            (mentions[0].1, mentions[1].1)
+        } else {
+            let (a, b) = (mentions[0].1, mentions[1].1);
+            // Le nom désigne souvent le relecteur ; sinon, ordre d'exécution : le premier produit, le second relit.
+            let looks = |s: &str| ["review", "relect", "relir", "correct", "audit", "valid", "critique", "qa"].iter().any(|k| s.to_lowercase().contains(k));
+            let pos = |s: &str| order.iter().position(|o| o == s).unwrap_or(0);
+            if looks(a) != looks(b) {
+                if looks(a) { (a, b) } else { (b, a) }
+            } else if pos(a) <= pos(b) {
+                (b, a)
+            } else {
+                (a, b)
+            }
+        };
+        let n = low.find("au plus ").and_then(|i| low[i + 8..].split(|c: char| !c.is_ascii_digit()).next()?.parse::<i64>().ok()).unwrap_or(3);
+        if !edges.iter().any(|e| e.2 == EdgeKind::Review && e.0 == author && e.1 == reviewer) {
+            edges.push((author.to_owned(), reviewer.to_owned(), EdgeKind::Review, n.max(1)));
+        }
+    }
+    // Enchaînement : chaque agent mentionné délègue au suivant (sauf si une revue relie déjà la paire).
+    for w in order.windows(2) {
+        let linked = edges.iter().any(|e| (e.0 == w[0] && e.1 == w[1]) || (e.0 == w[1] && e.1 == w[0]));
+        if !linked {
+            edges.push((w[0].clone(), w[1].clone(), EdgeKind::Delegation, 3));
+        }
+    }
+    Some((order, edges))
+}
+
 fn read_pipelines(l: &Layout, bundle: &mut ImportBundle) {
     for sub in l.commands {
         for path in md_files(&l.base.join(sub)) {
             let file = path.display().to_string();
             let Ok(content) = std::fs::read_to_string(&path) else { continue };
             let (fm, body) = split_frontmatter(&content, &file, &mut bundle.warnings);
-
-            // Agents mentionnés, dans l'ordre de première apparition.
-            let mut found: Vec<(usize, &ImportedAgent)> = bundle
-                .agents
-                .iter()
-                .filter_map(|a| find_word(&body, &a.slug).or_else(|| find_word(&body, &a.name)).map(|i| (i, a)))
-                .collect();
-            found.sort_by_key(|(i, _)| *i);
-            let order: Vec<String> = found.iter().map(|(_, a)| a.slug.clone()).collect();
-            if order.is_empty() {
-                continue; // commande sans rapport avec des agents
-            }
+            // Une commande sans rapport avec des agents n'est pas un pipeline.
+            let Some((order, edges)) = flow_from_text(&body, &bundle.agents) else { continue };
             let name = humanize(&stem(&path));
             if bundle.pipelines.iter().any(|p| p.name == name) {
                 continue;
-            }
-
-            // Boucles de revue : « `reviewer` relit le travail de `author` … au plus N itération(s) ».
-            let mut edges: Vec<(String, String, EdgeKind, i64)> = Vec::new();
-            for line in body.lines() {
-                let low = line.to_lowercase();
-                let reviewish = low.contains("relit") || low.contains("revue") || low.contains("review");
-                if !reviewish {
-                    continue;
-                }
-                let mut mentions: Vec<(usize, &str)> = order.iter().filter_map(|s| find_word(line, s).map(|i| (i, s.as_str()))).collect();
-                mentions.sort_by_key(|(i, _)| *i);
-                if mentions.len() < 2 {
-                    continue;
-                }
-                let (reviewer, author) = if low.contains("relit le travail de") {
-                    (mentions[0].1, mentions[1].1)
-                } else {
-                    // Ordre d'exécution : le premier produit, le second relit.
-                    let pos = |s: &str| order.iter().position(|o| o == s).unwrap_or(0);
-                    let (a, b) = (mentions[0].1, mentions[1].1);
-                    if pos(a) <= pos(b) { (b, a) } else { (a, b) }
-                };
-                let n = low.find("au plus ").and_then(|i| low[i + 8..].split(|c: char| !c.is_ascii_digit()).next()?.parse::<i64>().ok()).unwrap_or(3);
-                if !edges.iter().any(|e| e.2 == EdgeKind::Review && e.0 == author && e.1 == reviewer) {
-                    edges.push((author.to_owned(), reviewer.to_owned(), EdgeKind::Review, n.max(1)));
-                }
-            }
-            // Enchaînement : chaque agent mentionné délègue au suivant (sauf si une revue relie déjà la paire).
-            for w in order.windows(2) {
-                let linked = edges.iter().any(|e| (e.0 == w[0] && e.1 == w[1]) || (e.0 == w[1] && e.1 == w[0]));
-                if !linked {
-                    edges.push((w[0].clone(), w[1].clone(), EdgeKind::Delegation, 3));
-                }
             }
             bundle.pipelines.push(ImportedPipeline {
                 name,
@@ -372,7 +384,54 @@ fn read_pipelines(l: &Layout, bundle: &mut ImportBundle) {
     }
 }
 
+/// Vrai si ajouter la dépendance `from -> to` créerait un cycle (les boucles de revue ne comptent pas).
+fn would_cycle(edges: &[Edge], from: &str, to: &str) -> bool {
+    let mut stack = vec![to.to_owned()];
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(n) = stack.pop() {
+        if n == from {
+            return true;
+        }
+        if seen.contains(&n) {
+            continue;
+        }
+        for e in edges.iter().filter(|e| e.2 != EdgeKind::Review && e.0 == n) {
+            stack.push(e.1.clone());
+        }
+        seen.push(n);
+    }
+    false
+}
+
+/// Ajoute un lien à la carte s'il n'existe pas déjà entre ces deux agents et s'il ne crée pas de cycle.
+fn add_edge(edges: &mut Vec<Edge>, edge: Edge, warnings: &mut Vec<String>) {
+    if edge.0 == edge.1 || edges.iter().any(|e| (e.0 == edge.0 && e.1 == edge.1) || (e.0 == edge.1 && e.1 == edge.0)) {
+        return;
+    }
+    if edge.2 != EdgeKind::Review && would_cycle(edges, &edge.0, &edge.1) {
+        warnings.push(format!("Lien {} → {} ignoré : il créerait une boucle dans le pipeline.", edge.0, edge.1));
+        return;
+    }
+    edges.push(edge);
+}
+
+/// Fichiers d'instructions du projet, qui décrivent souvent l'enchaînement des agents.
+fn instruction_files(root: &Path, layouts: &[Layout]) -> Vec<PathBuf> {
+    let project = if layouts.iter().any(|l| l.base == root) { root.parent().unwrap_or(root).to_path_buf() } else { root.to_path_buf() };
+    let mut files = vec![project.join("CLAUDE.md"), project.join("AGENTS.md")];
+    for l in layouts {
+        files.push(l.base.join("CLAUDE.md"));
+        files.push(l.base.join("AGENTS.md"));
+        files.push(l.base.join("copilot-instructions.md"));
+    }
+    files.into_iter().filter(|f| f.is_file()).collect()
+}
+
 /// Analyse `root` (racine d'un projet ou dossier `.claude` / `.github` / `.opencode`).
+///
+/// Le premier pipeline renvoyé est la carte complète : il contient TOUS les agents trouvés et réunit
+/// leurs interactions, déduites dans l'ordre des commandes et prompts d'orchestration, des fichiers
+/// d'instructions du projet, puis des mentions d'un agent dans les instructions d'un autre.
 pub fn scan_dir(root: &Path) -> SkillResult<ImportBundle> {
     let mut bundle = ImportBundle::default();
     if !root.is_dir() {
@@ -392,17 +451,77 @@ pub fn scan_dir(root: &Path) -> SkillResult<ImportBundle> {
     for l in all.iter().filter(|l| l.base.is_dir()) {
         read_pipelines(l, &mut bundle);
     }
-    if bundle.pipelines.is_empty() && !bundle.agents.is_empty() {
-        let folder = root.file_name().map(|n| n.to_string_lossy().trim_start_matches('.').to_owned()).unwrap_or_default();
-        bundle.pipelines.push(ImportedPipeline {
-            name: format!("Import {folder}"),
-            description: "Agents importés (aucune commande ou prompt d'orchestration détecté)".into(),
-            agents: bundle.agents.iter().map(|a| a.slug.clone()).collect(),
-            edges: Vec::new(),
-            source: "dossier".into(),
-        });
-        bundle.warnings.push("Aucune commande/prompt orchestrant plusieurs agents : agents regroupés sans liens, à relier dans le Studio.".into());
+    if bundle.agents.is_empty() {
+        return Ok(bundle);
     }
+
+    // --- Carte complète : union des interactions, de la source la plus explicite à la plus implicite.
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut ordered: Vec<String> = Vec::new();
+    let remember = |ordered: &mut Vec<String>, slugs: &[String]| {
+        for s in slugs {
+            if !ordered.contains(s) {
+                ordered.push(s.clone());
+            }
+        }
+    };
+    for p in bundle.pipelines.clone() {
+        remember(&mut ordered, &p.agents);
+        for e in p.edges {
+            add_edge(&mut edges, e, &mut bundle.warnings);
+        }
+    }
+    for file in instruction_files(root, &all) {
+        let Ok(content) = std::fs::read_to_string(&file) else { continue };
+        if let Some((order, found)) = flow_from_text(&content, &bundle.agents) {
+            // Un seul agent cité ne dit rien de l'enchaînement.
+            if order.len() >= 2 {
+                remember(&mut ordered, &order);
+                for e in found {
+                    add_edge(&mut edges, e, &mut bundle.warnings);
+                }
+            }
+        }
+    }
+    // Un agent qui en cite un autre dans ses instructions lui passe la main.
+    for a in bundle.agents.clone() {
+        let mut cited: Vec<(usize, String)> = bundle
+            .agents
+            .iter()
+            .filter(|b| b.slug != a.slug)
+            .filter_map(|b| find_word(&a.system_prompt, &b.slug).or_else(|| find_word(&a.system_prompt, &b.name)).map(|i| (i, b.slug.clone())))
+            .collect();
+        cited.sort_by_key(|(i, _)| *i);
+        for (_, target) in cited {
+            remember(&mut ordered, &[a.slug.clone(), target.clone()]);
+            add_edge(&mut edges, (a.slug.clone(), target, EdgeKind::Delegation, 3), &mut bundle.warnings);
+        }
+    }
+    let all_slugs: Vec<String> = bundle.agents.iter().map(|a| a.slug.clone()).collect();
+    remember(&mut ordered, &all_slugs);
+
+    let folder = root.file_name().map(|n| n.to_string_lossy().trim_start_matches('.').to_owned()).unwrap_or_default();
+    let project = if all.iter().any(|l| l.base == root) {
+        root.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder)
+    } else {
+        folder
+    };
+    // Une seule commande d'orchestration : la carte complète porte son nom et sa description.
+    let (name, description) = match bundle.pipelines.as_slice() {
+        [only] => (only.name.clone(), only.description.clone()),
+        _ => (humanize(&project), format!("Pipeline importé du dossier « {project} »")),
+    };
+    if edges.is_empty() && bundle.agents.len() > 1 {
+        bundle.warnings.push(
+            "Aucune interaction entre agents n'a pu être déduite (ni commande d'orchestration, ni fichier d'instructions, ni agent qui en cite un autre) : \
+             les agents sont réunis dans le pipeline sans liens, à relier dans le Studio."
+                .into(),
+        );
+    }
+    let full = ImportedPipeline { name, description, agents: ordered, edges, source: "carte complète".into() };
+    // Plusieurs commandes = plusieurs scénarios distincts : ils restent disponibles à côté de la carte complète.
+    let scenarios = if bundle.pipelines.len() > 1 { std::mem::take(&mut bundle.pipelines) } else { Vec::new() };
+    bundle.pipelines = std::iter::once(full).chain(scenarios).collect();
     Ok(bundle)
 }
 
@@ -484,6 +603,43 @@ mod tests {
             assert_eq!(edge.len(), 1, "{target:?} {edge:?}");
             assert_eq!(edge[0], ("dev-rust".into(), "reviewer".into(), EdgeKind::Review, 4), "{target:?}");
         }
+    }
+
+    #[test]
+    fn full_map_is_inferred_without_any_command() {
+        let dir = tempfile::tempdir().map(|d| d.keep()).unwrap_or_default();
+        // Un chef d'orchestre qui cite ses sous-agents, et un fichier d'instructions qui décrit une revue.
+        write(&dir, ".claude/agents/chef.md", "---\nname: chef\ndescription: Coordonne\n---\n\nTu confies la rédaction à @redacteur puis l'illustration à `illustrateur`.");
+        write(&dir, ".claude/agents/redacteur.md", "---\nname: redacteur\ndescription: Écrit\n---\n\nTu écris.");
+        write(&dir, ".claude/agents/illustrateur.md", "---\nname: illustrateur\ndescription: Dessine\n---\n\nTu dessines.");
+        write(&dir, ".claude/agents/relecteur.md", "---\nname: relecteur\ndescription: Relit\n---\n\nTu relis.");
+        write(&dir, "CLAUDE.md", "# Projet\n\nLe relecteur fait la revue du travail du redacteur.\n");
+        let b = scan_dir(&dir).unwrap_or_default();
+        assert_eq!(b.pipelines.len(), 1, "une seule carte complète");
+        let p = &b.pipelines[0];
+        assert_eq!(p.agents.len(), 4, "tous les agents sont sur la carte : {:?}", p.agents);
+        let has = |from: &str, to: &str, kind: EdgeKind| p.edges.iter().any(|e| e.0 == from && e.1 == to && e.2 == kind);
+        assert!(has("chef", "redacteur", EdgeKind::Delegation), "{:?}", p.edges);
+        assert!(has("chef", "illustrateur", EdgeKind::Delegation), "{:?}", p.edges);
+        assert!(has("redacteur", "relecteur", EdgeKind::Review), "{:?}", p.edges);
+    }
+
+    #[test]
+    fn cyclic_links_are_dropped_and_scenarios_are_kept_beside_the_full_map() {
+        let dir = tempfile::tempdir().map(|d| d.keep()).unwrap_or_default();
+        write(&dir, ".claude/agents/a.md", "---\nname: alpha\ndescription: A\n---\n\nPasse la main à beta.");
+        write(&dir, ".claude/agents/b.md", "---\nname: beta\ndescription: B\n---\n\nRenvoie à alpha si besoin.");
+        write(&dir, ".claude/agents/c.md", "---\nname: gamma\ndescription: C\n---\n\nSeul.");
+        write(&dir, ".claude/commands/un.md", "Lance alpha puis beta.");
+        write(&dir, ".claude/commands/deux.md", "Lance gamma puis alpha.");
+        let b = scan_dir(&dir).unwrap_or_default();
+        assert_eq!(b.pipelines.len(), 3, "carte complète + deux scénarios");
+        let full = &b.pipelines[0];
+        assert_eq!(full.agents.len(), 3);
+        // alpha -> beta existe ; beta -> alpha fermerait la boucle : ignoré.
+        assert!(full.edges.iter().any(|e| e.0 == "alpha" && e.1 == "beta"));
+        assert!(!full.edges.iter().any(|e| e.0 == "beta" && e.1 == "alpha"));
+        assert!(full.edges.iter().any(|e| e.0 == "gamma" && e.1 == "alpha"));
     }
 
     #[test]

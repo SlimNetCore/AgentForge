@@ -1,4 +1,4 @@
-import { AlertTriangle, Brain, CheckCircle2, Gavel, CircleDot, ListChecks, LogIn, Wrench } from 'lucide-react'
+import { AlertTriangle, Brain, CheckCircle2, Gavel, MessageCircleQuestion, RotateCw, Users, CircleDot, ListChecks, LogIn, Wrench } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 import { LiveStreams } from '@/components/LiveStreams'
@@ -10,6 +10,10 @@ const META: Record<string, { label: string; icon: typeof Brain; color: string }>
   input: { label: 'Reçoit la tâche', icon: LogIn, color: 'text-blue-300' },
   decision: { label: 'Décision autonome', icon: Gavel, color: 'text-fuchsia-300' },
   memory: { label: 'Note mémorisée', icon: Brain, color: 'text-teal-300' },
+  question: { label: 'Question à l’humain', icon: MessageCircleQuestion, color: 'text-sky-300' },
+  answer: { label: 'Réponse de l’humain', icon: MessageCircleQuestion, color: 'text-sky-200' },
+  delegation: { label: 'Délégation à', icon: Users, color: 'text-indigo-300' },
+  retry: { label: 'Nouvelle tentative', icon: RotateCw, color: 'text-orange-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },

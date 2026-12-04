@@ -18,7 +18,7 @@ export function AgentTools({ agentId }: { agentId: string }) {
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all([api.toolCatalog(), api.agentToolsGet(agentId)])
+    void Promise.all([api.toolCatalog(agentId), api.agentToolsGet(agentId)])
       .then(([c, a]) => {
         if (cancelled) return
         setCatalog(c)

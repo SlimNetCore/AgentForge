@@ -372,3 +372,26 @@ async fn agent_memory_and_stats_are_stored_and_aggregated() {
     assert_eq!((s.runs, s.tool_calls, s.decisions, s.errors), (1, 1, 1, 1));
     assert_eq!((s.input_tokens, s.output_tokens, s.cost_usd), (110, 45, Some(0.5)));
 }
+
+#[tokio::test]
+async fn map_link_runs_the_agent_once_per_item_and_joins_in_order() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (planner, worker) = (agent(&db, "plan").await, agent(&db, "worker").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &planner, &worker, EdgeKind::Map, 1).await;
+    let fake = Fake::new(|r, _| {
+        if r.agent.name == "plan" {
+            return Ok("Chapitres :\n- Le départ\n- La forêt\n- Le retour".into());
+        }
+        let item = r.input.split("# Élément à traiter").nth(1).unwrap_or("").lines().nth(1).unwrap_or("").to_owned();
+        Ok(format!("texte de « {item} »"))
+    });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("worker").len(), 3, "un passage par élément");
+    let out = task.output.unwrap()["outputs"]["worker"].as_str().unwrap().to_owned();
+    let (a, b, c) = (out.find("« Le départ »").unwrap(), out.find("« La forêt »").unwrap(), out.find("« Le retour »").unwrap());
+    assert!(a < b && b < c, "résultats assemblés dans l'ordre : {out}");
+    assert!(out.contains("## Élément 2 — La forêt"));
+}

@@ -2,6 +2,8 @@ import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 
 import { notify } from '@/lib/notify'
+import { useAppStore } from '@/stores/app'
+import { toast } from '@/stores/prefs'
 import type { AgentMessage, AgentStep, BusEvent, MessageKind, TaskStatus } from '@/lib/types'
 
 export type NodeStatus = 'running' | 'done' | 'error'
@@ -68,6 +70,7 @@ export const useLiveStore = create<LiveState>((set) => ({
           return { streams: { ...s.streams, [key]: ((s.streams[key] ?? '') + e.text).slice(-20000) } }
         }
         case 'approval':
+        case 'human':
           return { approvalTick: s.approvalTick + 1 }
         case 'node_started':
           return { nodeStatus: { ...s.nodeStatus, [e.agent_id]: 'running' } }
@@ -90,10 +93,20 @@ export function startLiveListener(): Promise<() => void> {
   return listen<BusEvent>('forge:event', (ev) => {
     const e = ev.payload
     useLiveStore.getState().handle(e)
+    const openMonitor = { label: 'Ouvrir le suivi', run: () => useAppStore.getState().setView('monitor') }
     if (e.type === 'task_finished') {
+      toast({
+        kind: e.status === 'succeeded' ? 'success' : e.status === 'cancelled' ? 'info' : 'error',
+        title: e.status === 'succeeded' ? 'Exécution réussie' : e.status === 'cancelled' ? 'Exécution arrêtée' : 'Exécution en échec',
+        action: openMonitor,
+      })
       const label = e.status === 'succeeded' ? 'Exécution réussie' : e.status === 'cancelled' ? 'Exécution arrêtée' : 'Exécution en échec'
       void notify('AgentForge', `${label}. Ouvrez « Suivi des agents » pour le détail.`)
+    } else if (e.type === 'human' && e.pending) {
+      toast({ kind: 'info', title: 'Un agent vous attend', detail: 'Question ou demande d’accord pour une action.', action: openMonitor })
+      void notify('AgentForge — un agent vous attend', 'Un agent pose une question ou demande votre accord pour une action.')
     } else if (e.type === 'approval' && e.pending) {
+      toast({ kind: 'info', title: 'Validation requise', detail: 'Un pipeline attend votre accord pour continuer.', action: openMonitor })
       void notify('AgentForge — validation requise', 'Un pipeline attend votre accord pour continuer.')
     }
   })

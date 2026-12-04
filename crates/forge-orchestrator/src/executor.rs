@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use forge_core::llm::build_client;
 use forge_core::models::Agent;
-use forge_core::models::AgentStep;
+use forge_core::models::{AgentOptions, AgentStep};
+use crate::agent_tools::{AskTool, ConfirmTool, DelegateTool, ASK_PROMPT, ASK_TOOL, DELEGATE_PROMPT, DELEGATE_TOOL, MAX_DELEGATION_DEPTH};
 use forge_core::llm::ToolSpec;
 use forge_core::runtime::{AgentConfig, AgentEvent, AgentRunner, Tool, ToolRegistry};
 use forge_core::secrets::{llm_key, SecretStore};
@@ -28,7 +29,8 @@ pub struct AgentRequest {
 /// saisis dans l'application après le démarrage sont ainsi pris en compte sans redémarrer.
 #[async_trait]
 pub trait ToolProvider: Send + Sync {
-    async fn tools(&self, task_id: &str) -> ToolRegistry;
+    /// Outils de l'agent `agent_id` pour l'exécution `task_id` (chaque agent peut avoir ses propres connexions).
+    async fn tools(&self, task_id: &str, agent_id: &str) -> ToolRegistry;
 }
 
 /// Nom de l'outil par lequel un agent consigne ses choix (affichés dans le suivi et le dashboard).
@@ -79,7 +81,7 @@ impl Tool for MemoryTool {
             name: MEMORY_TOOL.into(),
             description: "Enregistre une note durable dans ta mémoire : elle te sera rappelée à chaque future exécution. \
                           À réserver aux faits utiles plus tard (préférence de l'utilisateur, convention du projet, erreur à ne \
-                          pas refaire). Une note = une phrase autonome et courte ; jamais le contenu de la tâche en cours."
+                          pas refaire). Une note = une phrase autonome et courte, valable pour d'autres tâches. N'y mets jamais le contenu, le \n                          déroulé ou le résultat de la tâche en cours (titres, noms de fichiers produits, « ça a fonctionné »). \n                          Dans le doute, ne note rien."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -123,6 +125,7 @@ pub trait AgentExecutor: Send + Sync {
 }
 
 /// Exécuteur de production : client LLM de l'agent + skills approuvés + outils + auto-apprentissage.
+#[derive(Clone)]
 pub struct LlmAgentExecutor {
     pub db: Db,
     pub secrets: SecretStore,
@@ -135,15 +138,82 @@ pub struct LlmAgentExecutor {
     pub auto_approve_skills: bool,
     /// Si défini, chaque étape de l'agent est aussi diffusée en direct.
     pub bus: Option<MessageBus>,
+    /// Si défini, les agents peuvent poser des questions et demander confirmation à un humain.
+    pub human: Option<std::sync::Arc<crate::human::HumanGate>>,
 }
 
 #[async_trait]
 impl AgentExecutor for LlmAgentExecutor {
     async fn execute(&self, req: AgentRequest) -> OrchestratorResult<String> {
-        let agent = &req.agent;
-        if let Some(message) = self.budget_exceeded(&req.task_id).await {
-            return Err(OrchestratorError::Agent { agent: agent.name.clone(), message });
+        self.execute_at(req, 0).await
+    }
+}
+
+type BoxedRun<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = OrchestratorResult<String>> + Send + 'a>>;
+
+impl LlmAgentExecutor {
+    /// Exécute l'agent en appliquant ses options : délai maximal par tentative et reprises automatiques.
+    /// `depth` est la profondeur de délégation (0 = agent lancé par le pipeline).
+    pub fn execute_at(&self, req: AgentRequest, depth: u32) -> BoxedRun<'_> {
+        Box::pin(async move {
+            let agent = &req.agent;
+            if let Some(message) = self.budget_exceeded(&req.task_id).await {
+                return Err(OrchestratorError::Agent { agent: agent.name.clone(), message });
+            }
+            let opts = if agent.id.is_empty() { AgentOptions::default() } else { self.db.agent_options(&agent.id).await.unwrap_or_default() };
+            let attempts = opts.retries.min(3) + 1;
+            let mut last = None;
+            for attempt in 1..=attempts {
+                let run = self.run_once(&req, depth, &opts);
+                let result = if opts.timeout_secs > 0 {
+                    match tokio::time::timeout(std::time::Duration::from_secs(opts.timeout_secs), run).await {
+                        Ok(r) => r,
+                        Err(_) => Err(OrchestratorError::Agent {
+                            agent: agent.name.clone(),
+                            message: format!("délai maximal dépassé ({} s)", opts.timeout_secs),
+                        }),
+                    }
+                } else {
+                    run.await
+                };
+                match result {
+                    Ok(out) => return Ok(out),
+                    Err(e) => {
+                        if attempt < attempts {
+                            self.note_step(&req.task_id, agent, "retry", &format!("Tentative {attempt}/{attempts} en échec : {e}\n\nNouvelle tentative."), true).await;
+                        }
+                        last = Some(e);
+                    }
+                }
+            }
+            Err(last.unwrap_or_else(|| OrchestratorError::Internal("no attempt was made".into())))
+        })
+    }
+
+    /// Étape ajoutée à la trace hors du déroulé normal de l'agent (reprise…).
+    async fn note_step(&self, task_id: &str, agent: &Agent, kind: &str, content: &str, is_error: bool) {
+        let step = AgentStep {
+            id: forge_db::new_id(),
+            task_id: task_id.to_owned(),
+            agent_id: agent.id.clone(),
+            seq: 0,
+            kind: kind.into(),
+            name: None,
+            content: content.to_owned(),
+            is_error,
+            created_at: chrono::Utc::now(),
+        };
+        if let Err(e) = self.db.append_step(&step).await {
+            tracing::warn!(error = %e, "failed to persist step");
         }
+        if let Some(bus) = &self.bus {
+            bus.publish(BusEvent::Step { step });
+        }
+    }
+
+    /// Une tentative d'exécution de l'agent.
+    async fn run_once(&self, req: &AgentRequest, depth: u32, opts: &AgentOptions) -> OrchestratorResult<String> {
+        let agent = &req.agent;
         let api_key = match self.secrets.get(&llm_key(agent.provider.as_str())).await {
             Ok(k) => Some(k),
             Err(CoreError::SecretNotFound(_)) if agent.provider == LlmProvider::Ollama => None,
@@ -153,7 +223,7 @@ impl AgentExecutor for LlmAgentExecutor {
 
         let skills = self.db.skills_for_agent(&agent.id).await?;
         let base_tools = match &self.tool_provider {
-            Some(p) => p.tools(&req.task_id).await,
+            Some(p) => p.tools(&req.task_id, &agent.id).await,
             None => self.tools.clone(),
         };
         let mut tools = match allowed_tools(&skills) {
@@ -174,6 +244,33 @@ impl AgentExecutor for LlmAgentExecutor {
         let can_remember = can_decide && !agent.id.is_empty() && self.db.get_agent(&agent.id).await.is_ok();
         if can_remember {
             tools.register(std::sync::Arc::new(MemoryTool { db: self.db.clone(), agent_id: agent.id.clone() }));
+        }
+        // Options de l'agent : délégation à d'autres agents, question à l'humain, confirmation d'actions sensibles.
+        let mut extra_prompt = String::new();
+        if can_decide {
+            if depth < MAX_DELEGATION_DEPTH && !opts.delegates.is_empty() {
+                let mut targets = Vec::new();
+                for id in opts.delegates.iter().filter(|id| **id != agent.id) {
+                    if let Ok(a) = self.db.get_agent(id).await {
+                        targets.push(a);
+                    }
+                }
+                if !targets.is_empty() {
+                    tools.register(std::sync::Arc::new(DelegateTool { executor: self.clone(), task_id: req.task_id.clone(), targets, depth }));
+                    extra_prompt.push_str(DELEGATE_PROMPT);
+                }
+            }
+            if let Some(gate) = &self.human {
+                if opts.ask_user {
+                    tools.register(std::sync::Arc::new(AskTool { gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
+                    extra_prompt.push_str(ASK_PROMPT);
+                }
+                for name in &opts.confirm_tools {
+                    if let Some(inner) = tools.get(name).cloned() {
+                        tools.register(std::sync::Arc::new(ConfirmTool { inner, gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
+                    }
+                }
+            }
         }
         let mut memory_block = String::new();
         if !notes.is_empty() {
@@ -218,6 +315,16 @@ impl AgentExecutor for LlmAgentExecutor {
                     }
                     seq += 1;
                     let (kind, name, content, is_error) = match ev {
+                        AgentEvent::ToolCall { name, arguments } if name == ASK_TOOL => {
+                            let field = |k: &str| arguments.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                            let (question, context) = (field("question"), field("context"));
+                            ("question", None, if context.is_empty() { question } else { format!("{question}\n\n{context}") }, false)
+                        }
+                        AgentEvent::Observation { name, output, is_error } if name == ASK_TOOL => ("answer", None, output, is_error),
+                        AgentEvent::ToolCall { name, arguments } if name == DELEGATE_TOOL => {
+                            let field = |k: &str| arguments.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                            ("delegation", Some(field("agent")), field("task"), false)
+                        }
                         AgentEvent::ToolCall { name, arguments } if name == MEMORY_TOOL => {
                             let note = arguments.get("note").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
                             ("memory", None, note, false)
@@ -286,7 +393,7 @@ impl AgentExecutor for LlmAgentExecutor {
                 temperature: agent.temperature,
                 system_prompt: compose_system_prompt(
                     &format!(
-                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{memory_block}",
+                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{extra_prompt}{memory_block}",
                         agent.name,
                         agent.role,
                         agent.system_prompt,

@@ -13,12 +13,17 @@ import type {
   Version,
   ExportTarget,
   HistoryMessage,
+  IndexProgress,
   IndexReport,
   KbSource,
   KnowledgeBase,
   KnowledgeScope,
   AgentMessage,
   AgentMemory,
+  AgentBadges,
+  DailyStat,
+  AgentOptions,
+  HumanRequest,
   AgentStat,
   AgentStep,
   LlmProvider,
@@ -74,7 +79,10 @@ export const api = {
   taskList: (limit = 100) => invoke<Task[]>('task_list', { limit }),
   workspaceFile: (path: string, taskId?: string) => invoke<{ mime: string; data: string; size: number }>('workspace_file', { path, taskId: taskId ?? null }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
-  toolCatalog: () => invoke<{ name: string; description: string }[]>('tool_catalog'),
+  toolCatalog: (agentId?: string) => invoke<{ name: string; description: string }[]>('tool_catalog', { agentId: agentId ?? null }),
+  agentConnectionsGet: (agentId: string) => invoke<string[]>('agent_connections_get', { agentId }),
+  agentConnectionsSet: (agentId: string, ids: string[]) => invoke<void>('agent_connections_set', { agentId, ids }),
+  connectionTest: (connection: unknown) => invoke<string>('connection_test', { connection }),
   agentToolsGet: (agentId: string) => invoke<string[] | null>('agent_tools_get', { agentId }),
   agentToolsSet: (agentId: string, tools: string[] | null) => invoke<void>('agent_tools_set', { agentId, tools }),
   versionsList: (entityType: string, entityId: string) => invoke<Version[]>('versions_list', { entityType, entityId }),
@@ -87,6 +95,18 @@ export const api = {
   agentStats: () => invoke<AgentStat[]>('agent_stats'),
   evalJudge: (provider: LlmProvider, model: string, input: string, output: string, criteria: string) =>
     invoke<{ score: number; reason: string }>('eval_judge', { provider, model, input, output, criteria }),
+  agentOptionsGet: (agentId: string) => invoke<AgentOptions>('agent_options_get', { agentId }),
+  agentOptionsSet: (agentId: string, options: AgentOptions) => invoke<void>('agent_options_set', { agentId, options }),
+  humanPending: () => invoke<HumanRequest[]>('human_pending'),
+  humanAnswer: (id: string, answer: string) => invoke<boolean>('human_answer', { id, answer }),
+  sandboxStatus: () => invoke<string>('sandbox_status'),
+  dailyStats: (days: number) => invoke<DailyStat[]>('daily_stats', { days }),
+  agentBadges: () => invoke<AgentBadges[]>('agent_badges'),
+  pipelineExclusiveAgents: (id: string) => invoke<string[]>('pipeline_exclusive_agents', { id }),
+  pipelineDeleteFull: (id: string, withAgents: boolean) => invoke<string[]>('pipeline_delete_full', { id, withAgents }),
+  workspaceUsage: () => invoke<import('@/components/settings/FilesCard').WorkspaceUsage>('workspace_usage'),
+  workspaceClean: (taskIds: string[], temp: boolean) => invoke<number>('workspace_clean', { request: { task_ids: taskIds, temp } }),
+  taskDelete: (taskId: string) => invoke<void>('task_delete', { taskId }),
   mcpTest: (server: { name: string; command: string; args: string[]; env: Record<string, string> }) => invoke<string[]>('mcp_test', { server }),
   webhookInfo: () => invoke<{ port: number; has_token: boolean }>('webhook_info'),
   webhookTokenGenerate: () => invoke<string>('webhook_token_generate'),
@@ -110,8 +130,20 @@ export const api = {
     source: KbSource
     embeddingSpec: string
   }) => invoke<KnowledgeBase>('kb_create', p),
-  kbIndex: (kbId: string) => invoke<IndexReport>('kb_index', { kbId }),
+  /** Indexe la base ; `onProgress` reçoit l'avancement (fichiers traités, débit). */
+  kbIndex: (kbId: string, onProgress?: (p: IndexProgress) => void) => {
+    const channel = new Channel<IndexProgress>()
+    channel.onmessage = (p) => onProgress?.(p)
+    return invoke<IndexReport>('kb_index', { kbId, onProgress: channel })
+  },
+  kbIndexCancel: (kbId: string) => invoke<void>('kb_index_cancel', { kbId }),
+  /** Par base : [fichiers, extraits] indexés. */
+  kbStatsAll: () => invoke<Record<string, [number, number]>>('kb_stats_all'),
+  appExport: (p: { name: string; description: string; agentIds: string[]; dest: string; port: number }) => invoke<AppExport>('app_export', p),
+  appExportStart: (dir: string) => invoke<void>('app_export_start', { dir }),
   kbDelete: (kbId: string) => invoke<void>('kb_delete', { kbId }),
+  kbAgentsAll: () => invoke<Record<string, string[]>>('kb_agents_all'),
+  kbAgentsSet: (kbId: string, agentIds: string[]) => invoke<void>('kb_agents_set', { kbId, agentIds }),
   /** Streame les événements sur `onEvent` ; renvoie la réponse complète. */
   chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void) => {
     const channel = new Channel<ChatEvent>()
@@ -133,4 +165,15 @@ export const api = {
 /** Message d'erreur lisible (le backend sérialise ses erreurs en simple chaîne). */
 export function errorMessage(e: unknown): string {
   return typeof e === 'string' ? e : e instanceof Error ? e.message : JSON.stringify(e)
+}
+
+/** Résultat d'un export en application autonome. */
+export interface AppExport {
+  dir: string
+  agents: number
+  knowledge_bases: number
+  files: number
+  chunks: number
+  port: number
+  requirements: string[]
 }

@@ -49,7 +49,7 @@ where
 }
 
 /// Outil dont le schéma d'entrée est fourni tel quel (outils MCP).
-pub(crate) fn raw_tool<F, Fut>(name: &str, description: &str, parameters: Value, f: F) -> Arc<dyn Tool>
+pub fn raw_tool<F, Fut>(name: &str, description: &str, parameters: Value, f: F) -> Arc<dyn Tool>
 where
     F: Fn(Value) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<String, String>> + Send + 'static,
@@ -265,6 +265,41 @@ fn register_tracker(reg: &mut ToolRegistry, t: Arc<dyn IssueTracker>) {
 }
 
 fn register_forge(reg: &mut ToolRegistry, f: Arc<dyn GitForge>) {
+    let reference = |a: &Value| a.get("ref").and_then(Value::as_str).map(str::to_owned);
+    reg.register(tool(
+        "repo_list",
+        "Liste un dossier du dépôt distant (GitHub/GitLab) auquel tu es connecté, sans clone local.",
+        json!({"path": s("dossier relatif ('' = racine)"), "ref": s("branche, tag ou commit (facultatif)")}),
+        &[],
+        {
+            let f = f.clone();
+            move |a| {
+                let f = f.clone();
+                async move {
+                    let path = a.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let files = f.list_files(&path, reference(&a).as_deref()).await.map_err(err)?;
+                    Ok(if files.is_empty() { "(dossier vide)".into() } else { files.join("\n") })
+                }
+            }
+        },
+    ));
+    reg.register(tool(
+        "repo_read",
+        "Lit un fichier texte du dépôt distant (GitHub/GitLab) auquel tu es connecté, sans clone local.",
+        json!({"path": s("chemin relatif du fichier"), "ref": s("branche, tag ou commit (facultatif)")}),
+        &["path"],
+        {
+            let f = f.clone();
+            move |a| {
+                let f = f.clone();
+                async move {
+                    let text = f.read_file(&arg(&a, "path")?, reference(&a).as_deref()).await.map_err(err)?;
+                    let total = text.chars().count();
+                    Ok(if total > 150_000 { format!("{}\n\n[… tronqué : 150000 caractères sur {total}]", text.chars().take(150_000).collect::<String>()) } else { text })
+                }
+            }
+        },
+    ));
     reg.register(tool(
         "pr_create",
         "Ouvre une Merge/Pull Request.",
