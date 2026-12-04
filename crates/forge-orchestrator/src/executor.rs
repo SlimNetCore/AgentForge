@@ -1,0 +1,436 @@
+//! Exécution d'un agent pour le compte de l'orchestrateur.
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use forge_core::llm::build_client;
+use forge_core::models::Agent;
+use forge_core::models::AgentStep;
+use forge_core::llm::ToolSpec;
+use forge_core::runtime::{AgentConfig, AgentEvent, AgentRunner, Tool, ToolRegistry};
+use forge_core::secrets::{llm_key, SecretStore};
+use forge_core::{CoreError, models::LlmProvider};
+use forge_db::Db;
+use forge_skills::{allowed_tools, compose_system_prompt, SkillLearner};
+
+use crate::error::{OrchestratorError, OrchestratorResult};
+use crate::events::{BusEvent, MessageBus};
+
+#[derive(Debug, Clone)]
+pub struct AgentRequest {
+    pub task_id: String,
+    pub agent: Agent,
+    /// Consigne complète (tâche + sorties des agents précédents / retours de revue).
+    pub input: String,
+}
+
+/// Fournit les outils (fichiers, Git, tickets, MR…) à chaque exécution : la configuration et les jetons
+/// saisis dans l'application après le démarrage sont ainsi pris en compte sans redémarrer.
+#[async_trait]
+pub trait ToolProvider: Send + Sync {
+    async fn tools(&self, task_id: &str) -> ToolRegistry;
+}
+
+/// Nom de l'outil par lequel un agent consigne ses choix (affichés dans le suivi et le dashboard).
+pub const DECISION_TOOL: &str = "record_decision";
+
+/// Outil intégré : l'agent y note ses décisions autonomes. L'étape correspondante est
+/// persistée par l'écrivain de trace (type « decision »), l'outil lui-même ne fait qu'accuser réception.
+struct DecisionTool;
+
+#[async_trait]
+impl Tool for DecisionTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: DECISION_TOOL.into(),
+            description: "Consigne une décision importante que tu prends de toi-même (choix de structure, de ton,                           hypothèse, correction majeure, option écartée) avec sa justification. Visible dans le suivi."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "decision": {"type": "string", "description": "Ce que tu as décidé"},
+                    "rationale": {"type": "string", "description": "Pourquoi (et options écartées)"}
+                },
+                "required": ["decision"]
+            }),
+        }
+    }
+
+    async fn call(&self, args: serde_json::Value) -> Result<String, String> {
+        if args.get("decision").and_then(|d| d.as_str()).is_none_or(|d| d.trim().is_empty()) {
+            return Err("le champ `decision` est requis".into());
+        }
+        Ok("Décision consignée. Poursuis le travail sans attendre de réponse.".into())
+    }
+}
+
+/// Outil par lequel un agent enregistre une note durable dans sa mémoire.
+pub const MEMORY_TOOL: &str = "remember";
+
+struct MemoryTool {
+    db: Db,
+    agent_id: String,
+}
+
+#[async_trait]
+impl Tool for MemoryTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: MEMORY_TOOL.into(),
+            description: "Enregistre une note durable dans ta mémoire : elle te sera rappelée à chaque future exécution. \
+                          À réserver aux faits utiles plus tard (préférence de l'utilisateur, convention du projet, erreur à ne \
+                          pas refaire). Une note = une phrase autonome et courte ; jamais le contenu de la tâche en cours."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"note": {"type": "string", "description": "Le fait à retenir, en une phrase"}},
+                "required": ["note"]
+            }),
+        }
+    }
+
+    async fn call(&self, args: serde_json::Value) -> Result<String, String> {
+        let note = args.get("note").and_then(|n| n.as_str()).map(str::trim).unwrap_or_default();
+        if note.is_empty() {
+            return Err("le champ `note` est requis".into());
+        }
+        if note.chars().count() > 600 {
+            return Err("note trop longue : résume le fait en une ou deux phrases".into());
+        }
+        self.db.add_memory(&self.agent_id, note).await.map_err(|e| e.to_string())?;
+        Ok("Note enregistrée dans ta mémoire.".into())
+    }
+}
+
+/// Nombre maximal de notes (les plus récentes) et de caractères rappelés dans le prompt.
+const MEMORY_MAX_NOTES: usize = 40;
+const MEMORY_MAX_CHARS: usize = 6000;
+
+const MEMORY_PROMPT: &str = "\nTu as une mémoire persistante : quand tu apprends un fait utile pour de futures exécutions, \
+note-le avec l'outil `remember`.";
+
+const AUTONOMY_PROMPT: &str = "# Autonomie
+Tu travailles de façon autonome : personne ne répondra à tes questions pendant l'exécution. Ne demande jamais de confirmation ni de précision ; fais des hypothèses raisonnables et avance. Livre toujours le résultat COMPLET demandé dans ta réponse finale (par exemple tous les chapitres d'un livre, pas seulement un plan ni un résumé) et ne promets jamais une suite : termine le travail.";
+
+const DECISION_PROMPT: &str = "
+Dès que tu fais un choix important (structure, ton, hypothèse, correction majeure, option écartée), consigne-le avec l'outil `record_decision` (décision + justification) avant de poursuivre.";
+
+/// Abstraction de l'exécution : l'implémentation de production appelle un LLM,
+/// les tests injectent un exécuteur scripté.
+#[async_trait]
+pub trait AgentExecutor: Send + Sync {
+    async fn execute(&self, req: AgentRequest) -> OrchestratorResult<String>;
+}
+
+/// Exécuteur de production : client LLM de l'agent + skills approuvés + outils + auto-apprentissage.
+pub struct LlmAgentExecutor {
+    pub db: Db,
+    pub secrets: SecretStore,
+    pub tools: ToolRegistry,
+    /// Si défini, remplace `tools` à chaque exécution.
+    pub tool_provider: Option<std::sync::Arc<dyn ToolProvider>>,
+    /// Si défini, les skills appris sont aussi écrits sous forme de fichiers `learned_skill_*.md`.
+    pub skills_dir: Option<PathBuf>,
+    /// Approuve automatiquement les skills appris (sinon : validation humaine dans le dashboard).
+    pub auto_approve_skills: bool,
+    /// Si défini, chaque étape de l'agent est aussi diffusée en direct.
+    pub bus: Option<MessageBus>,
+}
+
+#[async_trait]
+impl AgentExecutor for LlmAgentExecutor {
+    async fn execute(&self, req: AgentRequest) -> OrchestratorResult<String> {
+        let agent = &req.agent;
+        if let Some(message) = self.budget_exceeded(&req.task_id).await {
+            return Err(OrchestratorError::Agent { agent: agent.name.clone(), message });
+        }
+        let api_key = match self.secrets.get(&llm_key(agent.provider.as_str())).await {
+            Ok(k) => Some(k),
+            Err(CoreError::SecretNotFound(_)) if agent.provider == LlmProvider::Ollama => None,
+            Err(e) => return Err(e.into()),
+        };
+        let llm = build_client(agent.provider, api_key, None);
+
+        let skills = self.db.skills_for_agent(&agent.id).await?;
+        let base_tools = match &self.tool_provider {
+            Some(p) => p.tools(&req.task_id).await,
+            None => self.tools.clone(),
+        };
+        let mut tools = match allowed_tools(&skills) {
+            Some(allowed) => base_tools.restricted_to(&allowed),
+            None => base_tools,
+        };
+        // Permissions propres à l'agent (réglées dans son éditeur) : s'ajoutent aux restrictions des skills.
+        if let Ok(Some(allowed)) = self.db.agent_tools(&agent.id).await {
+            tools = tools.restricted_to(&allowed);
+        }
+        // Les décisions autonomes sont toujours disponibles (sauf Ollama : tous ses modèles ne gèrent pas les outils).
+        let can_decide = agent.provider != LlmProvider::Ollama;
+        if can_decide {
+            tools.register(std::sync::Arc::new(DecisionTool));
+        }
+        // Mémoire persistante : rappel des notes dans le prompt, et outil pour en ajouter (agent enregistré uniquement).
+        let notes = if agent.id.is_empty() { Vec::new() } else { self.db.list_memories(&agent.id).await.unwrap_or_default() };
+        let can_remember = can_decide && !agent.id.is_empty() && self.db.get_agent(&agent.id).await.is_ok();
+        if can_remember {
+            tools.register(std::sync::Arc::new(MemoryTool { db: self.db.clone(), agent_id: agent.id.clone() }));
+        }
+        let mut memory_block = String::new();
+        if !notes.is_empty() {
+            memory_block.push_str("\n\n# Mémoire\nFaits que tu as retenus lors d'exécutions précédentes :\n");
+            let start = notes.len().saturating_sub(MEMORY_MAX_NOTES);
+            for n in &notes[start..] {
+                if memory_block.len() + n.content.len() > MEMORY_MAX_CHARS {
+                    break;
+                }
+                memory_block.push_str(&format!("- {}\n", n.content));
+            }
+        }
+        // Trace détaillée : chaque étape est persistée (et diffusée) au fil de l'eau, même si l'agent échoue.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+        // Entrée reçue par l'agent (tâche + sorties amont ou retours de revue), pour le suivi.
+        let input_step = AgentStep {
+            id: forge_db::new_id(),
+            task_id: req.task_id.clone(),
+            agent_id: agent.id.clone(),
+            seq: 0,
+            kind: "input".into(),
+            name: None,
+            content: req.input.clone(),
+            is_error: false,
+            created_at: chrono::Utc::now(),
+        };
+        if let Err(e) = self.db.append_step(&input_step).await {
+            tracing::warn!(error = %e, "failed to persist agent input");
+        }
+        if let Some(bus) = &self.bus {
+            bus.publish(BusEvent::Step { step: input_step });
+        }
+        let writer = {
+            let (db, bus) = (self.db.clone(), self.bus.clone());
+            let (task_id, agent_id) = (req.task_id.clone(), agent.id.clone());
+            tokio::spawn(async move {
+                let mut seq = 0_i64;
+                while let Some(ev) = rx.recv().await {
+                    // L'accusé de réception de l'outil de décision n'apporte rien au suivi.
+                    if matches!(&ev, AgentEvent::Observation { name, is_error, .. } if name == DECISION_TOOL || (name == MEMORY_TOOL && !is_error)) {
+                        continue;
+                    }
+                    seq += 1;
+                    let (kind, name, content, is_error) = match ev {
+                        AgentEvent::ToolCall { name, arguments } if name == MEMORY_TOOL => {
+                            let note = arguments.get("note").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                            ("memory", None, note, false)
+                        }
+                        AgentEvent::ToolCall { name, arguments } if name == DECISION_TOOL => {
+                            let field = |k: &str| arguments.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                            let (decision, why) = (field("decision"), field("rationale"));
+                            let content = if why.is_empty() { decision } else { format!("{decision}
+
+**Pourquoi :** {why}") };
+                            ("decision", None, content, false)
+                        }
+                        AgentEvent::Plan { text } => ("plan", None, text, false),
+                        AgentEvent::Reflection { text } => ("reflection", None, text, false),
+                        AgentEvent::ToolCall { name, arguments } => (
+                            "tool_call",
+                            Some(name),
+                            serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string()),
+                            false,
+                        ),
+                        AgentEvent::Observation { name, output, is_error } => ("observation", Some(name), output, is_error),
+                        AgentEvent::Final { text } => ("final", None, text, false),
+                    };
+                    let step = AgentStep {
+                        id: forge_db::new_id(),
+                        task_id: task_id.clone(),
+                        agent_id: agent_id.clone(),
+                        seq,
+                        kind: kind.into(),
+                        name,
+                        content,
+                        is_error,
+                        created_at: chrono::Utc::now(),
+                    };
+                    if let Err(e) = db.append_step(&step).await {
+                        tracing::warn!(error = %e, "failed to persist agent step");
+                    }
+                    if let Some(bus) = &bus {
+                        bus.publish(BusEvent::Step { step });
+                    }
+                }
+            })
+        };
+        // Texte en cours d'écriture : regroupé par courtes rafales pour ne pas noyer l'interface.
+        let (delta_tx, streamer) = match &self.bus {
+            Some(bus) => {
+                let (dtx, mut drx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let (bus, task_id, agent_id) = (bus.clone(), req.task_id.clone(), agent.id.clone());
+                let handle = tokio::spawn(async move {
+                    while let Some(mut text) = drx.recv().await {
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                        while let Ok(more) = drx.try_recv() {
+                            text.push_str(&more);
+                        }
+                        bus.publish(BusEvent::Delta { task_id: task_id.clone(), agent_id: agent_id.clone(), text });
+                    }
+                });
+                (Some(dtx), Some(handle))
+            }
+            None => (None, None),
+        };
+        let runner = AgentRunner {
+            llm: llm.as_ref(),
+            config: AgentConfig {
+                model: agent.model.clone(),
+                temperature: agent.temperature,
+                system_prompt: compose_system_prompt(
+                    &format!(
+                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{memory_block}",
+                        agent.name,
+                        agent.role,
+                        agent.system_prompt,
+                        if can_decide { DECISION_PROMPT } else { "" },
+                        if can_remember { MEMORY_PROMPT } else { "" }
+                    ),
+                    &skills,
+                ),
+                max_iterations: usize::try_from(agent.max_iterations).unwrap_or(10),
+            },
+            tools,
+            events: Some(tx),
+            deltas: delta_tx,
+        };
+        let result = runner.run(&req.input).await;
+        drop(runner);
+        if let Some(h) = streamer {
+            let _ = h.await;
+        }
+        // Laisse l'écrivain vider la file avant de rendre la main.
+        let _ = writer.await;
+        self.record_usage(&req.task_id, agent, llm.take_usage(), None).await;
+        let outcome = result?;
+        if !outcome.completed {
+            return Err(OrchestratorError::Agent {
+                agent: agent.name.clone(),
+                message: "iteration limit reached without a final answer".into(),
+            });
+        }
+
+        if outcome.final_answer.trim().is_empty() {
+            return Err(OrchestratorError::Agent {
+                agent: agent.name.clone(),
+                message: "the model returned an empty answer".into(),
+            });
+        }
+
+        // Auto-apprentissage : un échec de distillation ne doit jamais faire échouer la tâche.
+        let learner = SkillLearner { llm: llm.as_ref(), model: agent.model.clone() };
+        match learner.distill(&req.input, &outcome).await {
+            Ok(Some(manifest)) => {
+                if let Err(e) = SkillLearner::persist(
+                    &self.db,
+                    &agent.id,
+                    &manifest,
+                    self.auto_approve_skills,
+                    self.skills_dir.as_deref(),
+                )
+                .await
+                {
+                    tracing::warn!(agent = %agent.name, error = %e, "failed to persist learned skill");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(agent = %agent.name, error = %e, "skill distillation failed"),
+        }
+        self.record_usage(&req.task_id, agent, llm.take_usage(), Some("apprentissage de skill")).await;
+        Ok(outcome.final_answer)
+    }
+}
+
+/// Consommation enregistrée dans une étape « usage » (contenu JSON).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct UsageRecord {
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Coût en dollars si un tarif est configuré pour ce modèle.
+    pub cost_usd: Option<f64>,
+}
+
+impl LlmAgentExecutor {
+    /// Tarif ($ par million de jetons : entrée, sortie) du modèle, d'après le réglage `pricing`
+    /// (`{"rules": [{"prefix": "claude-sonnet", "input": 3, "output": 15}]}`) ; le préfixe le plus long l'emporte.
+    async fn price_of(&self, model: &str) -> Option<(f64, f64)> {
+        let cfg = self.db.get_setting("pricing").await.ok().flatten()?;
+        cfg.get("rules")?
+            .as_array()?
+            .iter()
+            .filter_map(|r| {
+                let prefix = r.get("prefix")?.as_str()?.trim();
+                (!prefix.is_empty() && model.starts_with(prefix)).then_some(())?;
+                Some((prefix.len(), r.get("input")?.as_f64()?, r.get("output")?.as_f64()?))
+            })
+            .max_by_key(|(len, _, _)| *len)
+            .map(|(_, i, o)| (i, o))
+    }
+
+    async fn record_usage(&self, task_id: &str, agent: &Agent, usage: forge_core::llm::Usage, label: Option<&str>) {
+        if usage.input_tokens == 0 && usage.output_tokens == 0 {
+            return;
+        }
+        let cost_usd = self
+            .price_of(&agent.model)
+            .await
+            .map(|(i, o)| (usage.input_tokens as f64 * i + usage.output_tokens as f64 * o) / 1_000_000.0);
+        let record = UsageRecord {
+            provider: agent.provider.as_str().to_owned(),
+            model: agent.model.clone(),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cost_usd,
+        };
+        let step = AgentStep {
+            id: forge_db::new_id(),
+            task_id: task_id.to_owned(),
+            agent_id: agent.id.clone(),
+            seq: 100_000,
+            kind: "usage".into(),
+            name: label.map(str::to_owned),
+            content: serde_json::to_string(&record).unwrap_or_default(),
+            is_error: false,
+            created_at: chrono::Utc::now(),
+        };
+        if let Err(e) = self.db.append_step(&step).await {
+            tracing::warn!(error = %e, "failed to persist usage");
+        }
+        if let Some(bus) = &self.bus {
+            bus.publish(BusEvent::Step { step });
+        }
+    }
+
+    /// Message d'erreur si le budget de l'exécution (réglage `quotas`) est déjà dépassé.
+    async fn budget_exceeded(&self, task_id: &str) -> Option<String> {
+        let quotas = self.db.get_setting("quotas").await.ok().flatten()?;
+        let max_tokens = quotas.get("max_tokens_per_run").and_then(serde_json::Value::as_u64).filter(|n| *n > 0);
+        let max_cost = quotas.get("max_cost_per_run").and_then(serde_json::Value::as_f64).filter(|n| *n > 0.0);
+        if max_tokens.is_none() && max_cost.is_none() {
+            return None;
+        }
+        let (mut tokens, mut cost) = (0_u64, 0.0_f64);
+        for s in self.db.list_steps(task_id).await.ok()?.iter().filter(|s| s.kind == "usage") {
+            if let Ok(u) = serde_json::from_str::<UsageRecord>(&s.content) {
+                tokens += u.input_tokens + u.output_tokens;
+                cost += u.cost_usd.unwrap_or(0.0);
+            }
+        }
+        if let Some(max) = max_tokens.filter(|max| tokens >= *max) {
+            return Some(format!("budget de jetons dépassé pour cette exécution ({tokens} consommés, limite {max})"));
+        }
+        if let Some(max) = max_cost.filter(|max| cost >= *max) {
+            return Some(format!("budget de coût dépassé pour cette exécution ({cost:.2} $ consommés, limite {max:.2} $)"));
+        }
+        None
+    }
+}

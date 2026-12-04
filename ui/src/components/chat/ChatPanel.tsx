@@ -1,0 +1,121 @@
+import { Bot, Send, User } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { api, errorMessage } from '@/lib/api'
+import type { Citation } from '@/lib/types'
+import { cn } from '@/lib/utils'
+
+import { Markdown } from './Markdown'
+
+interface Msg {
+  role: 'user' | 'assistant'
+  content: string
+  citations?: Citation[]
+  error?: string
+}
+
+export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: string }) {
+  const [msgs, setMsgs] = useState<Msg[]>([])
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [focus, setFocus] = useState<{ msg: number; n: number } | null>(null)
+  const bottom = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setMsgs([])
+    setFocus(null)
+  }, [agentId])
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'end' })
+  }, [msgs])
+
+  const patchLast = (fn: (m: Msg) => Msg) => setMsgs((prev) => prev.map((m, i) => (i === prev.length - 1 ? fn(m) : m)))
+
+  const send = async () => {
+    const question = input.trim()
+    if (!question || busy) return
+    const history = msgs.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }))
+    setInput('')
+    setBusy(true)
+    setMsgs((p) => [...p, { role: 'user', content: question }, { role: 'assistant', content: '' }])
+    try {
+      await api.chatSend(agentId, history, question, (e) => {
+        if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
+        else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
+        else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
+      })
+    } catch (e) {
+      patchLast((m) => ({ ...m, error: errorMessage(e) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex-1 overflow-y-auto p-4">
+        {msgs.length === 0 && (
+          <p className="mx-auto mt-10 max-w-md text-center text-sm text-muted-foreground">
+            Posez une question sur le code ou la documentation indexés pour <b>{agentName}</b>. Les réponses citent leurs sources avec des références [n].
+          </p>
+        )}
+        <div className="mx-auto flex max-w-3xl flex-col gap-4">
+          {msgs.map((m, i) => (
+            <div key={i} className={cn('flex gap-3', m.role === 'user' && 'flex-row-reverse')}>
+              <div className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-muted">
+                {m.role === 'user' ? <User className="size-4" /> : <Bot className="size-4" />}
+              </div>
+              <div className={cn('min-w-0 max-w-[85%] rounded-xl px-3.5 py-2 text-sm', m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-card ring-1 ring-foreground/10')}>
+                {m.role === 'user' ? (
+                  <p className="whitespace-pre-wrap">{m.content}</p>
+                ) : (
+                  <>
+                    {m.content ? <Markdown text={m.content} onCite={(n) => setFocus({ msg: i, n })} /> : !m.error && <span className="text-muted-foreground">…</span>}
+                    {m.error && <p className="text-destructive">{m.error}</p>}
+                    {m.citations && m.citations.length > 0 && (
+                      <details className="mt-2 text-xs" open={focus?.msg === i}>
+                        <summary className="cursor-pointer text-muted-foreground">Sources ({m.citations.length})</summary>
+                        <ul className="mt-1 flex flex-col gap-1.5">
+                          {m.citations.map((c) => (
+                            <li key={c.index} className={cn('rounded border p-1.5', focus?.msg === i && focus.n === c.index && 'border-primary bg-primary/10')}>
+                              <div className="font-mono text-[11px]">
+                                [{c.index}] {c.path}:{c.start_line}-{c.end_line}
+                              </div>
+                              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">{c.snippet}</pre>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          <div ref={bottom} />
+        </div>
+      </div>
+      <div className="border-t p-3">
+        <div className="mx-auto flex max-w-3xl items-end gap-2">
+          <Textarea
+            rows={2}
+            value={input}
+            placeholder="Votre question… (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)"
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                void send()
+              }
+            }}
+          />
+          <Button disabled={busy || !input.trim()} onClick={() => void send()}>
+            <Send className="size-4" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}

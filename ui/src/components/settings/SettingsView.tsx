@@ -1,0 +1,424 @@
+import { Check, KeyRound, Plug, Zap } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { FolderInput } from '@/components/FolderInput'
+import { McpCard } from './McpCard'
+import { notificationsEnabled, notify, setNotificationsEnabled } from '@/lib/notify'
+import { api, errorMessage } from '@/lib/api'
+import type { LlmProvider } from '@/lib/types'
+
+/** Champ « secret » : stocké dans le trousseau de l'OS, jamais relu par l'IHM. */
+function SecretField({ label, secretKey, placeholder }: { label: string; secretKey: string; placeholder?: string }) {
+  const [exists, setExists] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => setExists(await api.secretExists(secretKey)), [secretKey])
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const save = async () => {
+    setError(null)
+    try {
+      await api.secretSet(secretKey, value)
+      setValue('')
+      await refresh()
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  return (
+    <div className="grid gap-1.5">
+      <Label className="flex items-center gap-2">
+        <KeyRound className="size-3.5" /> {label}
+        {exists && <Badge variant="outline" className="text-emerald-400">enregistré</Badge>}
+      </Label>
+      <div className="flex gap-2">
+        <Input type="password" autoComplete="off" value={value} placeholder={exists ? '•••••••• (remplacer)' : placeholder} onChange={(e) => setValue(e.target.value)} />
+        <Button variant="outline" disabled={!value} onClick={() => void save()}>
+          Enregistrer
+        </Button>
+        {exists && (
+          <Button variant="ghost" onClick={() => void api.secretDelete(secretKey).then(refresh)}>
+            Effacer
+          </Button>
+        )}
+      </div>
+      {error && <p className="text-xs text-destructive">{error}</p>}
+    </div>
+  )
+}
+
+/** Test d'accès à un fournisseur LLM : clé valide / serveur joignable, et nombre de modèles. */
+function LlmTest({ provider }: { provider: LlmProvider }) {
+  const [state, setState] = useState<{ ok: boolean; text: string } | 'loading' | null>(null)
+  const test = async () => {
+    setState('loading')
+    try {
+      const models = await api.llmModels(provider)
+      setState({ ok: true, text: `Connexion réussie — ${models.length} modèle(s) disponible(s)` })
+    } catch (e) {
+      setState({ ok: false, text: errorMessage(e) })
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" size="sm" disabled={state === 'loading'} onClick={() => void test()}>
+        <Zap className="size-3.5" /> {state === 'loading' ? 'Test…' : 'Tester la connexion'}
+      </Button>
+      {state && state !== 'loading' && <span className={`text-sm ${state.ok ? 'text-emerald-400' : 'text-destructive'}`}>{state.text}</span>}
+    </div>
+  )
+}
+
+interface FieldDef {
+  key: string
+  label: string
+  placeholder?: string
+}
+
+/** Carte de connecteur : champs non secrets (table settings) + jeton (trousseau) + test. */
+function ConnectorCard({
+  id,
+  title,
+  description,
+  fields,
+  tokenLabel,
+  testable,
+}: {
+  id: string
+  title: string
+  description: string
+  fields: FieldDef[]
+  tokenLabel: string
+  testable: boolean
+}) {
+  const [cfg, setCfg] = useState<Record<string, string>>({})
+  const [saved, setSaved] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    void api.settingsGet<Record<string, string>>(id).then((v) => setCfg(v ?? {}))
+  }, [id])
+
+  const save = async () => {
+    try {
+      await api.settingsSet(id, cfg)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (e) {
+      setResult({ ok: false, text: errorMessage(e) })
+    }
+  }
+  const test = async () => {
+    setResult(null)
+    try {
+      await api.settingsSet(id, cfg)
+      setResult({ ok: true, text: await api.connectorTest(id as 'jira' | 'gitlab') })
+    } catch (e) {
+      setResult({ ok: false, text: errorMessage(e) })
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Plug className="size-4" /> {title}
+        </CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        {fields.map((f) => (
+          <div key={f.key} className="grid gap-1.5">
+            <Label htmlFor={`${id}-${f.key}`}>{f.label}</Label>
+            <Input id={`${id}-${f.key}`} value={cfg[f.key] ?? ''} placeholder={f.placeholder} onChange={(e) => setCfg({ ...cfg, [f.key]: e.target.value })} />
+          </div>
+        ))}
+        <SecretField label={tokenLabel} secretKey={`connector:${id}`} />
+        <div className="flex items-center gap-2">
+          <Button onClick={() => void save()}>{saved ? <><Check className="size-4" /> Enregistré</> : 'Enregistrer'}</Button>
+          {testable && (
+            <Button variant="outline" onClick={() => void test()}>
+              Tester la connexion
+            </Button>
+          )}
+          {result && <span className={`text-sm ${result.ok ? 'text-emerald-400' : 'text-destructive'}`}>{result.text}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Dossier dans lequel les agents lisent / écrivent leurs fichiers (outils fs_*, Git). */
+function WorkspaceCard() {
+  const [path, setPath] = useState('')
+  const [isolate, setIsolate] = useState<boolean | null>(null)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    void api.settingsGet<{ path?: string; isolate?: boolean }>('workspace').then((v) => {
+      setPath(v?.path ?? '')
+      setIsolate(v?.isolate ?? null)
+    })
+  }, [])
+  // Par défaut : isolé pour le dossier de l'application, partagé pour un dossier choisi (ex. un dépôt Git).
+  const effective = isolate ?? !path.trim()
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Dossier de travail des agents</CardTitle>
+        <CardDescription>
+          Les agents y lisent et écrivent des fichiers (outils fs_read, fs_write, fs_list). Si c’est un dépôt Git, les outils git_* sont aussi disponibles. Vide = dossier par défaut de l’application. Pris en compte à la prochaine exécution.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <FolderInput value={path} onChange={setPath} placeholder="Vide = dossier de l’application" />
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={effective} onCheckedChange={setIsolate} />
+          Un sous-dossier par exécution (runs/…) : deux exécutions ne se mélangent pas
+        </label>
+        <div>
+          <Button
+            onClick={() =>
+              void api.settingsSet('workspace', { path, isolate: effective }).then(() => {
+                setSaved(true)
+                setTimeout(() => setSaved(false), 2000)
+              })
+            }
+          >
+            {saved ? <><Check className="size-4" /> Enregistré</> : 'Enregistrer'}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+interface Quotas {
+  max_concurrent_pipelines: number
+  auto_approve_skills: boolean
+  /** 0 = pas de limite. */
+  max_tokens_per_run?: number
+  max_cost_per_run?: number
+}
+
+interface PriceRule {
+  prefix: string
+  input: number
+  output: number
+}
+
+/** Tarifs par modèle, pour convertir les jetons consommés en coût. */
+function PricingCard() {
+  const [rules, setRules] = useState<PriceRule[]>([])
+  const [msg, setMsg] = useState<string | null>(null)
+  useEffect(() => {
+    void api.settingsGet<{ rules?: PriceRule[] }>('pricing').then((v) => setRules(v?.rules ?? []))
+  }, [])
+  const set = (i: number, patch: Partial<PriceRule>) => setRules(rules.map((r, k) => (k === i ? { ...r, ...patch } : r)))
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Tarifs des modèles</CardTitle>
+        <CardDescription>
+          Prix en dollars par million de jetons, d’après la grille de votre fournisseur. Sans tarif, seuls les jetons sont comptés. Une règle s’applique aux modèles dont le nom commence par le préfixe (le plus long l’emporte).
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        {rules.map((r, i) => (
+          <div key={i} className="grid grid-cols-[1fr_7rem_7rem_auto] items-center gap-2">
+            <Input value={r.prefix} placeholder="préfixe, ex. claude-sonnet" onChange={(e) => set(i, { prefix: e.target.value })} />
+            <Input type="number" min={0} step={0.1} value={r.input} title="$ / million de jetons en entrée" onChange={(e) => set(i, { input: Number(e.target.value) })} />
+            <Input type="number" min={0} step={0.1} value={r.output} title="$ / million de jetons en sortie" onChange={(e) => set(i, { output: Number(e.target.value) })} />
+            <Button variant="ghost" size="sm" onClick={() => setRules(rules.filter((_, k) => k !== i))}>
+              Retirer
+            </Button>
+          </div>
+        ))}
+        {rules.length > 0 && <p className="text-xs text-muted-foreground">Colonnes : préfixe du modèle · $ entrée / M · $ sortie / M</p>}
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => setRules([...rules, { prefix: '', input: 0, output: 0 }])}>
+            Ajouter un tarif
+          </Button>
+          <Button
+            onClick={() =>
+              void api
+                .settingsSet('pricing', { rules: rules.filter((r) => r.prefix.trim()) })
+                .then(() => setMsg('Enregistré.'))
+                .catch((e) => setMsg(errorMessage(e)))
+            }
+          >
+            Enregistrer
+          </Button>
+          {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Notifications système : fin d'exécution et validation requise, quand la fenêtre n'est pas au premier plan. */
+function NotificationsCard() {
+  const [on, setOn] = useState(notificationsEnabled())
+  const [msg, setMsg] = useState<string | null>(null)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Notifications</CardTitle>
+        <CardDescription>Une notification système quand une exécution se termine ou attend votre validation, si l’application n’est pas au premier plan.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <Switch
+            checked={on}
+            onCheckedChange={(v) => {
+              setNotificationsEnabled(v)
+              setOn(v)
+            }}
+          />
+          Activer les notifications
+        </label>
+        <Button variant="outline" size="sm" onClick={() => void notify('AgentForge', 'Les notifications fonctionnent.', true).then((ok) => setMsg(ok ? 'Notification envoyée.' : 'Non envoyée (désactivées, refusées par le système, ou hors de l’application).'))}>
+          Envoyer un essai
+        </Button>
+        {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+      </CardContent>
+    </Card>
+  )
+}
+
+function QuotasCard() {
+  const [q, setQ] = useState<Quotas>({ max_concurrent_pipelines: 4, auto_approve_skills: false })
+  const [msg, setMsg] = useState<string | null>(null)
+  useEffect(() => {
+    void api.settingsGet<Quotas>('quotas').then((v) => v && setQ({ ...q, ...v }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Quotas et autonomie</CardTitle>
+        <CardDescription>Appliqués au prochain démarrage de l’application.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="q-conc">Pipelines exécutés en parallèle</Label>
+          <Input id="q-conc" type="number" min={1} max={32} value={q.max_concurrent_pipelines} onChange={(e) => setQ({ ...q, max_concurrent_pipelines: Math.max(1, Number(e.target.value)) })} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor="q-tok">Jetons max par exécution (0 = illimité)</Label>
+            <Input id="q-tok" type="number" min={0} step={10000} value={q.max_tokens_per_run ?? 0} onChange={(e) => setQ({ ...q, max_tokens_per_run: Math.max(0, Number(e.target.value)) })} />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="q-cost">Coût max par exécution en $ (0 = illimité)</Label>
+            <Input id="q-cost" type="number" min={0} step={0.5} value={q.max_cost_per_run ?? 0} onChange={(e) => setQ({ ...q, max_cost_per_run: Math.max(0, Number(e.target.value)) })} />
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">Les budgets s’appliquent immédiatement : une exécution qui les dépasse s’arrête avant l’agent suivant (reprise possible).</p>
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={q.auto_approve_skills} onCheckedChange={(v) => setQ({ ...q, auto_approve_skills: v })} />
+          Approuver automatiquement les skills appris
+        </label>
+        <div className="flex items-center gap-2">
+          <Button
+            onClick={() =>
+              void api
+                .settingsSet('quotas', q)
+                .then(() => setMsg('Enregistré — redémarrez pour appliquer.'))
+                .catch((e) => setMsg(errorMessage(e)))
+            }
+          >
+            Enregistrer
+          </Button>
+          {msg && <span className="text-sm text-muted-foreground">{msg}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function SettingsView() {
+  return (
+    <div className="h-full overflow-y-auto p-5">
+      <div className="mx-auto grid max-w-3xl gap-5">
+        <Card>
+          <CardHeader>
+            <CardTitle>Fournisseurs LLM</CardTitle>
+            <CardDescription>Les clés sont conservées dans le trousseau du système. Ollama (local) ne requiert aucune clé.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="grid gap-2">
+              <SecretField label="Clé API OpenAI" secretKey="llm:openai" placeholder="sk-…" />
+              <LlmTest provider="openai" />
+            </div>
+            <div className="grid gap-2">
+              <SecretField label="Clé API Anthropic" secretKey="llm:anthropic" placeholder="sk-ant-…" />
+              <LlmTest provider="anthropic" />
+            </div>
+            <div className="grid gap-2">
+              <Label>Ollama (local, http://localhost:11434)</Label>
+              <LlmTest provider="ollama" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <ConnectorCard
+          id="jira"
+          title="Jira"
+          description="Source des tickets à traiter par les pipelines."
+          fields={[
+            { key: 'base_url', label: 'URL', placeholder: 'https://monentreprise.atlassian.net' },
+            { key: 'email', label: 'E-mail du compte' },
+            { key: 'jql', label: 'Requête JQL de déclenchement', placeholder: 'project = PROJ AND status = "À faire"' },
+          ]}
+          tokenLabel="Jeton API Jira"
+          testable
+        />
+        <ConnectorCard
+          id="gitlab"
+          title="GitLab"
+          description="Dépôt et merge requests."
+          fields={[
+            { key: 'base_url', label: 'URL', placeholder: 'https://gitlab.com' },
+            { key: 'project', label: 'Projet (id ou chemin)', placeholder: 'groupe/projet' },
+          ]}
+          tokenLabel="Jeton d’accès GitLab"
+          testable
+        />
+        <ConnectorCard
+          id="github"
+          title="GitHub"
+          description="Alternative à GitLab pour les pull requests."
+          fields={[{ key: 'repo', label: 'Dépôt', placeholder: 'propriétaire/dépôt' }]}
+          tokenLabel="Jeton GitHub"
+          testable={false}
+        />
+        <ConnectorCard
+          id="confluence"
+          title="Confluence"
+          description="Documentation indexée comme base de connaissance."
+          fields={[
+            { key: 'base_url', label: 'URL', placeholder: 'https://monentreprise.atlassian.net/wiki' },
+            { key: 'email', label: 'E-mail du compte' },
+          ]}
+          tokenLabel="Jeton API Confluence"
+          testable={false}
+        />
+        <WorkspaceCard />
+        <McpCard />
+        <PricingCard />
+        <QuotasCard />
+        <NotificationsCard />
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,242 @@
+//! Banc d'essai d'un agent, permissions d'outils par agent et historique des versions.
+
+use forge_core::models::{Agent, Pipeline, PipelineEdge, Task, Version};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::error::{CommandError, CommandResult};
+use crate::state::AppState;
+
+// ---------------------------------------------------------------- banc d'essai
+
+/// Lance un agent seul sur une consigne (en arrière-plan). `agent` peut être un brouillon non
+/// enregistré : c'est la configuration reçue qui est exécutée, ce qui permet de comparer des variantes.
+#[tauri::command]
+pub async fn agent_test(state: State<'_, AppState>, agent: Agent, input: String, label: Option<String>) -> CommandResult<Task> {
+    if input.trim().is_empty() {
+        return Err(CommandError::Invalid("la consigne d'essai est vide".into()));
+    }
+    let title = format!("Essai · {}{}", agent.name, label.map(|l| format!(" ({l})")).unwrap_or_default());
+    let task = state.orchestrator.create_agent_task(&agent, &title, &input).await?;
+    let (orch, to_run) = (state.orchestrator.clone(), task.clone());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = orch.execute_agent_task(&to_run, agent).await {
+            tracing::error!(task = %to_run.id, error = %e, "agent test error");
+        }
+    });
+    Ok(task)
+}
+
+// ---------------------------------------------------------------- outils
+
+#[derive(Serialize)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: String,
+}
+
+/// Outils actuellement disponibles pour les agents (selon les connecteurs configurés).
+#[tauri::command]
+pub async fn tool_catalog(state: State<'_, AppState>) -> CommandResult<Vec<ToolInfo>> {
+    Ok(state.tools.build(None).await.specs().into_iter().map(|s| ToolInfo { name: s.name, description: s.description }).collect())
+}
+
+/// `null` = l'agent a accès à tous les outils.
+#[tauri::command]
+pub async fn agent_tools_get(state: State<'_, AppState>, agent_id: String) -> CommandResult<Option<Vec<String>>> {
+    Ok(state.db.agent_tools(&agent_id).await?)
+}
+
+#[tauri::command]
+pub async fn agent_tools_set(state: State<'_, AppState>, agent_id: String, tools: Option<Vec<String>>) -> CommandResult<()> {
+    Ok(state.db.set_agent_tools(&agent_id, tools.as_deref()).await?)
+}
+
+// ---------------------------------------------------------------- versions
+
+#[derive(Serialize, Deserialize)]
+struct PipelineSnapshot {
+    pipeline: Pipeline,
+    agent_ids: Vec<String>,
+    edges: Vec<PipelineEdge>,
+}
+
+async fn pipeline_json(state: &AppState, id: &str) -> CommandResult<String> {
+    let snap = PipelineSnapshot {
+        pipeline: state.db.get_pipeline(id).await?,
+        agent_ids: state.db.list_pipeline_agents(id).await?,
+        edges: state.db.list_edges(id).await?,
+    };
+    serde_json::to_string(&snap).map_err(|e| CommandError::Invalid(e.to_string()))
+}
+
+/// Enregistre l'état actuel d'un agent avant sa modification.
+pub async fn snapshot_agent(state: &AppState, agent_id: &str, label: &str) -> CommandResult<()> {
+    let current = state.db.get_agent(agent_id).await?;
+    let json = serde_json::to_string(&current).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    Ok(state.db.add_version("agent", agent_id, label, &json).await?)
+}
+
+/// Enregistre l'état actuel d'un skill avant sa modification.
+pub async fn snapshot_skill(state: &AppState, skill_id: &str, label: &str) -> CommandResult<()> {
+    let current = state.db.get_skill(skill_id).await?;
+    Ok(state.db.add_version("skill", skill_id, label, &current.content).await?)
+}
+
+#[tauri::command]
+pub async fn versions_list(state: State<'_, AppState>, entity_type: String, entity_id: String) -> CommandResult<Vec<Version>> {
+    Ok(state.db.list_versions(&entity_type, &entity_id).await?)
+}
+
+/// Enregistre une version nommée du pipeline (structure : agents et liens).
+#[tauri::command]
+pub async fn pipeline_snapshot(state: State<'_, AppState>, pipeline_id: String, label: String) -> CommandResult<()> {
+    let json = pipeline_json(&state, &pipeline_id).await?;
+    Ok(state.db.add_version("pipeline", &pipeline_id, label.trim(), &json).await?)
+}
+
+/// Restaure une version. L'état actuel est d'abord enregistré, donc la restauration est réversible.
+#[tauri::command]
+pub async fn version_restore(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    let v = state.db.get_version(&id).await?;
+    let bad = |e: serde_json::Error| CommandError::Invalid(format!("version illisible : {e}"));
+    match v.entity_type.as_str() {
+        "agent" => {
+            snapshot_agent(&state, &v.entity_id, "avant restauration").await?;
+            let old: Agent = serde_json::from_str(&v.content).map_err(bad)?;
+            let current = state.db.get_agent(&v.entity_id).await?;
+            // La position sur le canevas n'est pas un réglage : on garde l'actuelle.
+            state
+                .db
+                .update_agent(&Agent { id: current.id, pos_x: current.pos_x, pos_y: current.pos_y, updated_at: chrono::Utc::now(), ..old })
+                .await?;
+        }
+        "skill" => {
+            snapshot_skill(&state, &v.entity_id, "avant restauration").await?;
+            let manifest = forge_skills::SkillManifest::parse(&v.content)?;
+            state.db.update_skill(&v.entity_id, &manifest.name, &manifest.description, &v.content).await?;
+        }
+        "pipeline" => {
+            let now = pipeline_json(&state, &v.entity_id).await?;
+            state.db.add_version("pipeline", &v.entity_id, "avant restauration", &now).await?;
+            let old: PipelineSnapshot = serde_json::from_str(&v.content).map_err(bad)?;
+            let current = state.db.get_pipeline(&v.entity_id).await?;
+            state
+                .db
+                .update_pipeline(&Pipeline { id: current.id.clone(), created_at: current.created_at, ..old.pipeline })
+                .await?;
+            for e in state.db.list_edges(&current.id).await? {
+                state.db.delete_edge(&e.id).await?;
+            }
+            for a in state.db.list_pipeline_agents(&current.id).await? {
+                state.db.remove_pipeline_agent(&current.id, &a).await?;
+            }
+            // Les agents supprimés depuis ne peuvent pas être rétablis : ils sont ignorés, avec leurs liens.
+            let existing: std::collections::HashSet<String> = state.db.list_agents().await?.into_iter().map(|a| a.id).collect();
+            for a in old.agent_ids.iter().filter(|a| existing.contains(*a)) {
+                state.db.add_pipeline_agent(&current.id, a).await?;
+            }
+            for e in old.edges.iter().filter(|e| existing.contains(&e.from_agent_id) && existing.contains(&e.to_agent_id)) {
+                state.db.add_edge(&PipelineEdge { id: String::new(), pipeline_id: current.id.clone(), ..e.clone() }).await?;
+            }
+        }
+        other => return Err(CommandError::Invalid(format!("type de version inconnu : {other}"))),
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- MCP et webhook
+
+/// Lance le serveur MCP décrit et renvoie les outils qu'il expose (test de configuration).
+#[tauri::command]
+pub async fn mcp_test(server: forge_connectors::mcp::McpServerConfig) -> CommandResult<Vec<String>> {
+    let client = forge_connectors::mcp::McpClient::connect(&server).await.map_err(CommandError::Invalid)?;
+    let tools = client.list_tools().await.map_err(CommandError::Invalid)?;
+    Ok(tools.into_iter().map(|t| forge_connectors::mcp::exposed_name(&server.name, &t.name)).collect())
+}
+
+#[derive(Serialize)]
+pub struct WebhookInfo {
+    pub port: u16,
+    pub has_token: bool,
+}
+
+#[tauri::command]
+pub async fn webhook_info(state: State<'_, AppState>) -> CommandResult<WebhookInfo> {
+    Ok(WebhookInfo {
+        port: crate::triggers::webhook_port(&state.db).await,
+        has_token: state.secrets.exists(crate::triggers::WEBHOOK_SECRET).await.unwrap_or(false),
+    })
+}
+
+/// Crée (ou remplace) le jeton du webhook. Il n'est montré qu'à ce moment : il est ensuite gardé dans le trousseau.
+#[tauri::command]
+pub async fn webhook_token_generate(state: State<'_, AppState>) -> CommandResult<String> {
+    let token = format!("{}{}", forge_db::new_id(), forge_db::new_id()).replace('-', "");
+    state.secrets.set(crate::triggers::WEBHOOK_SECRET, &token).await?;
+    Ok(token)
+}
+
+// ---------------------------------------------------------------- mémoire, statistiques, évaluation
+
+#[tauri::command]
+pub async fn agent_memory_list(state: State<'_, AppState>, agent_id: String) -> CommandResult<Vec<forge_core::models::AgentMemory>> {
+    Ok(state.db.list_memories(&agent_id).await?)
+}
+
+#[tauri::command]
+pub async fn agent_memory_add(state: State<'_, AppState>, agent_id: String, content: String) -> CommandResult<forge_core::models::AgentMemory> {
+    if content.trim().is_empty() {
+        return Err(CommandError::Invalid("la note est vide".into()));
+    }
+    Ok(state.db.add_memory(&agent_id, &content).await?)
+}
+
+#[tauri::command]
+pub async fn agent_memory_update(state: State<'_, AppState>, id: String, content: String) -> CommandResult<()> {
+    Ok(state.db.update_memory(&id, &content).await?)
+}
+
+#[tauri::command]
+pub async fn agent_memory_delete(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    Ok(state.db.delete_memory(&id).await?)
+}
+
+#[tauri::command]
+pub async fn agent_stats(state: State<'_, AppState>) -> CommandResult<Vec<forge_core::models::AgentStat>> {
+    Ok(state.db.agent_stats().await?)
+}
+
+#[derive(Serialize)]
+pub struct Judgement {
+    /// Note de 0 à 10.
+    pub score: f64,
+    pub reason: String,
+}
+
+/// Fait noter une sortie par un modèle « juge » selon des critères rédigés par l'utilisateur.
+#[tauri::command]
+pub async fn eval_judge(
+    state: State<'_, AppState>,
+    provider: forge_core::models::LlmProvider,
+    model: String,
+    input: String,
+    output: String,
+    criteria: String,
+) -> CommandResult<Judgement> {
+    use forge_core::llm::{ChatMessage, ChatRequest};
+    let client = forge_core::llm::client_for(provider, &state.secrets).await?;
+    let system = "Tu es un évaluateur rigoureux et impartial. On te donne une consigne, la réponse produite et des critères. \
+                  Note la réponse de 0 à 10 selon les critères uniquement (10 = tous les critères pleinement remplis). \
+                  Réponds UNIQUEMENT par un objet JSON : {\"score\": <nombre>, \"reason\": \"<justification en une ou deux phrases>\"}.";
+    let user = format!("# Consigne\n{input}\n\n# Critères\n{criteria}\n\n# Réponse à évaluer\n{output}");
+    let resp = client
+        .chat(ChatRequest { model, temperature: 0.0, messages: vec![ChatMessage::system(system), ChatMessage::user(user)], tools: vec![] })
+        .await?;
+    let text = resp.content;
+    let json = text.find('{').zip(text.rfind('}')).map(|(a, b)| &text[a..=b]).unwrap_or(&text);
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| CommandError::Invalid(format!("réponse du juge illisible : {}", text.chars().take(200).collect::<String>())))?;
+    let score = v["score"].as_f64().ok_or_else(|| CommandError::Invalid("le juge n'a pas donné de note".into()))?.clamp(0.0, 10.0);
+    Ok(Judgement { score, reason: v["reason"].as_str().unwrap_or_default().to_owned() })
+}

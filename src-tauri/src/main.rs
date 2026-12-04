@@ -1,0 +1,104 @@
+// Évite la console additionnelle sous Windows en release.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod error;
+mod events;
+mod state;
+mod triggers;
+
+use anyhow::Context;
+use tauri::Manager;
+use tracing_subscriber::EnvFilter;
+
+use crate::state::AppState;
+
+fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().context("app data dir")?;
+            std::fs::create_dir_all(&data_dir).context("create app data dir")?;
+            // `setup` est synchrone : on bloque ici une seule fois pour ouvrir la base.
+            let state = tauri::async_runtime::block_on(AppState::init(&data_dir))?;
+            events::spawn_forwarder(app.handle().clone(), &state.bus);
+            triggers::spawn(state.db.clone(), state.secrets.clone(), state.orchestrator.clone());
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::system::health,
+            commands::secrets::secret_set,
+            commands::secrets::secret_exists,
+            commands::secrets::secret_delete,
+            commands::agents::agent_list,
+            commands::agents::agent_get,
+            commands::agents::agent_create,
+            commands::agents::agent_update,
+            commands::agents::agent_delete,
+            commands::pipelines::pipeline_list,
+            commands::pipelines::pipeline_detail,
+            commands::pipelines::pipeline_create,
+            commands::pipelines::pipeline_update,
+            commands::pipelines::pipeline_delete,
+            commands::pipelines::pipeline_agent_add,
+            commands::pipelines::pipeline_agent_remove,
+            commands::pipelines::edge_add,
+            commands::pipelines::edge_delete,
+            commands::pipelines::pipeline_run,
+            commands::pipelines::pipeline_export_preview,
+            commands::pipelines::pipeline_export,
+            commands::pipelines::pipeline_import,
+            commands::tasks::task_list,
+            commands::tasks::task_messages,
+            commands::tasks::task_steps,
+            commands::tasks::decisions_recent,
+            commands::tasks::workspace_file,
+            commands::lab::agent_memory_list,
+            commands::lab::agent_memory_add,
+            commands::lab::agent_memory_update,
+            commands::lab::agent_memory_delete,
+            commands::lab::agent_stats,
+            commands::lab::eval_judge,
+            commands::lab::mcp_test,
+            commands::lab::webhook_info,
+            commands::lab::webhook_token_generate,
+            commands::lab::agent_test,
+            commands::lab::tool_catalog,
+            commands::lab::agent_tools_get,
+            commands::lab::agent_tools_set,
+            commands::lab::versions_list,
+            commands::lab::pipeline_snapshot,
+            commands::lab::version_restore,
+            commands::tasks::task_cancel,
+            commands::tasks::task_resume,
+            commands::tasks::approvals_pending,
+            commands::tasks::approval_decide,
+            commands::tasks::dashboard_stats,
+            commands::settings::settings_get,
+            commands::settings::settings_set,
+            commands::settings::connector_test,
+            commands::settings::llm_models,
+            commands::knowledge::kb_list,
+            commands::knowledge::kb_list_for_agent,
+            commands::knowledge::kb_create,
+            commands::knowledge::kb_index,
+            commands::knowledge::kb_delete,
+            commands::knowledge::chat_send,
+            commands::skills::skill_list,
+            commands::skills::skill_list_for_agent,
+            commands::skills::skill_create,
+            commands::skills::skill_delete,
+            commands::skills::skill_update,
+            commands::skills::skill_set_status,
+            commands::skills::skill_assign,
+            commands::skills::skill_unassign,
+        ])
+        .run(tauri::generate_context!())
+        .context("error while running AgentForge")
+}

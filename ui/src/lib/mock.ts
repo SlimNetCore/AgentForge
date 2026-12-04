@@ -1,0 +1,300 @@
+// Backend simulé, actif UNIQUEMENT en développement quand l'app tourne dans un navigateur
+// ordinaire (hors Tauri) : permet de développer et vérifier l'IHM sans le backend Rust.
+import type { Channel } from '@tauri-apps/api/core'
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC } from '@tauri-apps/api/mocks'
+
+import type {
+  AgentStep,
+  AgentMemory,
+  Version,
+  Agent,
+  AgentMessage,
+  BusEvent,
+  ChatEvent,
+  KnowledgeBase,
+  Pipeline,
+  PipelineEdge,
+  Skill,
+  Task,
+} from './types'
+
+type Args = Record<string, unknown>
+
+const now = () => new Date().toISOString()
+let counter = 100
+const nid = (p: string) => `${p}-${++counter}`
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+const agent = (id: string, name: string, role: string, x: number, y: number, provider: Agent['provider'] = 'ollama'): Agent => ({
+  id, name, role, provider, model: provider === 'anthropic' ? 'claude-sonnet-5-5' : 'qwen2.5-coder',
+  system_prompt: `Tu es ${name}, ${role}. Travaille avec rigueur.`, temperature: 0.2, max_iterations: 8,
+  pos_x: x, pos_y: y, created_at: now(), updated_at: now(),
+})
+
+const db = {
+  agents: [
+    agent('a-po', 'Alice', 'Product Owner / Raffineur', 40, 120, 'anthropic'),
+    agent('a-dev', 'Dev Rust', 'Développeur Rust', 380, 40),
+    agent('a-rev', 'Reviewer', 'Reviewer Sécurité', 720, 40, 'anthropic'),
+    agent('a-qa', 'QA', 'Ingénieur QA', 380, 240),
+  ] as Agent[],
+  pipelines: [
+    { id: 'p-1', name: 'Jira → MR', description: 'Affinage, dev, revue croisée, merge request', enabled: true,
+      trigger: { type: 'jira_poll', jql: 'project = PROJ AND status = "To Do"', interval_secs: 60 }, created_at: now() },
+  ] as Pipeline[],
+  members: { 'p-1': ['a-po', 'a-dev', 'a-rev', 'a-qa'] } as Record<string, string[]>,
+  edges: [
+    { id: 'e-1', pipeline_id: 'p-1', from_agent_id: 'a-po', to_agent_id: 'a-dev', kind: 'delegation', max_iterations: 1 },
+    { id: 'e-2', pipeline_id: 'p-1', from_agent_id: 'a-po', to_agent_id: 'a-qa', kind: 'parallel', max_iterations: 1 },
+    { id: 'e-3', pipeline_id: 'p-1', from_agent_id: 'a-dev', to_agent_id: 'a-rev', kind: 'review', max_iterations: 3 },
+  ] as PipelineEdge[],
+  skills: [
+    { id: 's-1', name: 'revue_securite', description: 'Checklist de revue sécurité', origin: 'static', status: 'approved', agent_id: null,
+      content: '---\nname: revue_securite\ndescription: Checklist de revue sécurité\nallowed-tools:\n  - pr_diff\n---\n\n1. Vérifier les entrées non fiables\n2. Chercher les secrets en clair', created_at: now() },
+    { id: 's-2', name: 'learned_skill_fix_borrow_checker', description: 'Résoudre les erreurs de borrow checker', origin: 'learned', status: 'pending', agent_id: 'a-dev',
+      content: '---\nname: learned_skill_fix_borrow_checker\ndescription: Résoudre les erreurs de borrow checker\n---\n\n1. Lire le message du compilateur\n2. Réduire la portée des emprunts', created_at: now() },
+  ] as Skill[],
+  assigned: { 'a-dev': ['s-1'] } as Record<string, string[]>,
+  tasks: [
+    { id: 't-1', pipeline_id: 'p-1', agent_id: null, title: 'Ajouter le endpoint /health', external_ref: 'PROJ-101', status: 'succeeded',
+      input: {}, output: { outputs: { Reviewer: 'APPROVED' } }, error: null, created_at: now(), finished_at: now() },
+    { id: 't-2', pipeline_id: 'p-1', agent_id: null, title: 'Corriger la fuite mémoire du cache', external_ref: 'PROJ-102', status: 'failed',
+      input: {}, output: null, error: 'review loop between Dev Rust and Reviewer not approved after 3 iteration(s)', created_at: now(), finished_at: now() },
+  ] as Task[],
+  messages: {} as Record<string, AgentMessage[]>,
+  steps: {} as Record<string, AgentStep[]>,
+  agentTools: {} as Record<string, string[]>,
+  versions: [] as Version[],
+  memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
+  kbs: [
+    { id: 'kb-1', name: 'Documentation interne', scope: 'agent', owner_id: 'a-dev', source: { type: 'folder', path: 'C:/docs/interne' },
+      embedding_model: 'ollama:nomic-embed-text', dimension: 768, created_at: now() },
+  ] as KnowledgeBase[],
+  settings: {
+    jira: { base_url: 'https://acme.atlassian.net', email: 'bot@acme.io' },
+    quotas: { max_concurrent_pipelines: 4, auto_approve_skills: false },
+  } as Record<string, unknown>,
+  secrets: new Set<string>(['llm:anthropic']),
+}
+
+function message(from: string, to: string, kind: AgentMessage['kind'], summary: string, taskId: string): AgentMessage {
+  const m: AgentMessage = { id: nid('m'), task_id: taskId, from_agent_id: from, to_agent_id: to, kind, summary, content: `${summary}\n\n(contenu détaillé simulé)`, created_at: now() }
+  ;(db.messages[taskId] ??= []).push(m)
+  return m
+}
+
+let seq = 0
+function step(taskId: string, agentId: string, kind: string, content: string, name: string | null = null, isError = false): AgentStep {
+  const x: AgentStep = { id: nid('st'), task_id: taskId, agent_id: agentId, seq: ++seq, kind, name, content, is_error: isError, created_at: now() }
+  ;(db.steps[taskId] ??= []).push(x)
+  return x
+}
+
+const bus = (e: BusEvent) => emit('forge:event', e)
+
+/** Simule l'exécution d'un pipeline en parcourant ses arêtes. */
+async function simulateRun(task: Task) {
+  const edges = db.edges.filter((e) => e.pipeline_id === task.pipeline_id)
+  const started = new Set<string>()
+  const start = async (id: string) => {
+    if (started.has(id)) return
+    started.add(id)
+    await bus({ type: 'node_started', task_id: task.id, agent_id: id })
+    await sleep(500)
+    const first = started.size === 1
+    await bus({ type: 'step', step: step(task.id, id, 'input', first ? 'Produire une histoire pour enfants.' : '# Tâche\nProduire une histoire pour enfants.\n\n# Sortie de Alice\nIl etait une fois un petit lapin qui manjait des carrote dans le jardin.') })
+    await sleep(300)
+    await bus({ type: 'step', step: step(task.id, id, 'plan', '1. Lire le ticket\n2. Explorer le dépôt\n3. Implémenter et tester') })
+    await sleep(400)
+    await bus({ type: 'step', step: step(task.id, id, 'decision', first ? 'Structurer le livre en 3 chapitres.\n\n**Pourquoi :** public enfant, lecture courte.' : 'Corriger l’orthographe sans changer l’intrigue.\n\n**Pourquoi :** respecter la voix de l’auteur.') })
+    await sleep(300)
+    await bus({ type: 'step', step: step(task.id, id, 'tool_call', '{\n  "path": "src/export.rs"\n}', 'fs_read') })
+    await sleep(400)
+    await bus({ type: 'step', step: step(task.id, id, 'observation', first ? 'illustration créée : images/lapin.png (1024×768 px, 41 Ko)' : 'pub fn export_csv() { /* … */ }', first ? 'svg_to_png' : 'fs_read') })
+    await sleep(400)
+    for (const part of ['Il était ', 'une fois ', 'un petit ', 'lapin…']) {
+      await bus({ type: 'delta', task_id: task.id, agent_id: id, text: part })
+      await sleep(250)
+    }
+    await bus({ type: 'step', step: step(task.id, id, 'usage', JSON.stringify({ provider: 'anthropic', model: 'claude-sonnet-5-5', input_tokens: 1840, output_tokens: 960, cost_usd: 0.02 })) })
+    await bus({ type: 'step', step: step(task.id, id, 'final', first ? '# Le petit lapin\n\nIl etait une fois un petit lapin qui manjait des carrote dans le jardin.\n\nUn jour, il vit un renard.\n\nChapitre 2\nLe renard avait faim.\n\nChapitre 3\nIls devinrent amis.' : '# Le petit lapin\n\nIl était une fois un petit lapin qui mangeait des carottes dans le jardin.\n\nUn jour, il vit un renard.\n\nChapitre 2\nLe renard avait très faim.\n\nChapitre 3\nIls devinrent amis.\n\nChapitre 4\nFin heureuse.') })
+  }
+  for (const e of edges) {
+    await start(e.from_agent_id)
+    if (e.kind === 'review') {
+      await start(e.to_agent_id)
+      await bus({ type: 'message', message: message(e.from_agent_id, e.to_agent_id, 'request', 'Demande de revue (itération 1)', task.id) })
+      await sleep(900)
+      await bus({ type: 'message', message: message(e.to_agent_id, e.from_agent_id, 'rejection', 'REJECTED : manque un test sur le cas limite', task.id) })
+      await sleep(900)
+      await bus({ type: 'message', message: message(e.from_agent_id, e.to_agent_id, 'request', 'Demande de revue (itération 2)', task.id) })
+      await sleep(900)
+      await bus({ type: 'message', message: message(e.to_agent_id, e.from_agent_id, 'approval', 'APPROVED : OK pour merge', task.id) })
+    } else {
+      await bus({ type: 'message', message: message(e.from_agent_id, e.to_agent_id, 'spec', 'Spécifications et critères d’acceptation', task.id) })
+    }
+    await sleep(800)
+    await bus({ type: 'node_finished', task_id: task.id, agent_id: e.from_agent_id, success: true })
+  }
+  for (const id of started) await bus({ type: 'node_finished', task_id: task.id, agent_id: id, success: true })
+  task.status = 'succeeded'
+  task.output = { final: 'Export CSV implémenté, tests verts, MR prête.' }
+  task.finished_at = now()
+  await bus({ type: 'task_finished', task_id: task.id, status: 'succeeded' })
+}
+
+async function simulateChat(question: string, channel: Channel<ChatEvent>): Promise<string> {
+  const send = (e: ChatEvent) => channel.onmessage(e)
+  send({ type: 'sources', citations: [
+    { index: 1, path: 'docs/deploiement.md', start_line: 1, end_line: 12, snippet: '# Déploiement\nPour déployer, lancer la commande kubectl apply sur le cluster production.' },
+    { index: 2, path: 'src/deploy.rs', start_line: 40, end_line: 58, snippet: 'pub async fn deploy(cluster: &str) -> Result<()> {\n    kubectl_apply(cluster).await' },
+  ] })
+  const answer = `Pour répondre à « ${question} » :\n\n1. Lancez \`kubectl apply -f deploy.yaml\` sur le cluster de production [1].\n2. La fonction \`deploy\` automatise ces étapes [2].\n\n\`\`\`bash\nkubectl apply -f deploy.yaml\n\`\`\``
+  for (const part of answer.match(/.{1,12}/gs) ?? []) {
+    send({ type: 'delta', text: part })
+    await sleep(25)
+  }
+  send({ type: 'done' })
+  return answer
+}
+
+function handle(cmd: string, a: Args = {}): unknown {
+  switch (cmd) {
+    case 'agent_list': return db.agents
+    case 'agent_create': { const x = { ...(a.agent as Agent), id: nid('a') }; db.agents.push(x); return x }
+    case 'agent_update': { const x = a.agent as Agent; const prev = db.agents.find((o) => o.id === x.id); if (prev) db.versions.unshift({ id: nid('v'), entity_type: 'agent', entity_id: x.id, label: '', content: JSON.stringify(prev), created_at: now() }); db.agents = db.agents.map((o) => (o.id === x.id ? x : o)); return x }
+    case 'agent_delete': db.agents = db.agents.filter((x) => x.id !== a.id); return null
+
+    case 'skill_list': return db.skills
+    case 'skill_list_for_agent': return db.skills.filter((s) => s.status === 'approved' && (s.agent_id === a.agentId || db.assigned[a.agentId as string]?.includes(s.id)))
+    case 'skill_create': { const s = { ...(a.skill as Skill), id: nid('s') }; db.skills.push(s); return s }
+    case 'skill_delete': db.skills = db.skills.filter((s) => s.id !== a.id); return null
+    case 'skill_set_status': db.skills = db.skills.map((s) => (s.id === a.id ? { ...s, status: a.status as Skill['status'] } : s)); return null
+    case 'skill_assign': (db.assigned[a.agentId as string] ??= []).push(a.skillId as string); return null
+    case 'skill_unassign': db.assigned[a.agentId as string] = (db.assigned[a.agentId as string] ?? []).filter((i) => i !== a.skillId); return null
+
+    case 'pipeline_list': return db.pipelines
+    case 'pipeline_detail': return { pipeline: db.pipelines.find((p) => p.id === a.id), agent_ids: db.members[a.id as string] ?? [], edges: db.edges.filter((e) => e.pipeline_id === a.id) }
+    case 'pipeline_create': { const p: Pipeline = { id: nid('p'), name: a.name as string, description: a.description as string, enabled: true, trigger: a.trigger, created_at: now() }; db.pipelines.push(p); db.members[p.id] = []; return p }
+    case 'pipeline_update': { const p = a.pipeline as Pipeline; db.pipelines = db.pipelines.map((o) => (o.id === p.id ? p : o)); return p }
+    case 'pipeline_delete': db.pipelines = db.pipelines.filter((p) => p.id !== a.id); return null
+    case 'pipeline_agent_add': { const m = (db.members[a.pipelineId as string] ??= []); if (!m.includes(a.agentId as string)) m.push(a.agentId as string); return null }
+    case 'pipeline_agent_remove': db.members[a.pipelineId as string] = (db.members[a.pipelineId as string] ?? []).filter((i) => i !== a.agentId); db.edges = db.edges.filter((e) => !(e.pipeline_id === a.pipelineId && (e.from_agent_id === a.agentId || e.to_agent_id === a.agentId))); return null
+    case 'edge_add': {
+      const e: PipelineEdge = { id: nid('e'), pipeline_id: a.pipelineId as string, from_agent_id: a.fromAgentId as string, to_agent_id: a.toAgentId as string, kind: a.kind as PipelineEdge['kind'], max_iterations: a.maxIterations as number }
+      db.edges.push(e)
+      for (const id of [e.from_agent_id, e.to_agent_id]) { const m = (db.members[e.pipeline_id] ??= []); if (!m.includes(id)) m.push(id) }
+      return e
+    }
+    case 'edge_delete': db.edges = db.edges.filter((e) => e.id !== a.id); return null
+    case 'pipeline_run': {
+      const t: Task = { id: nid('t'), pipeline_id: a.pipelineId as string, agent_id: null, title: a.title as string, external_ref: null, status: 'running', input: { input: a.input }, output: null, error: null, created_at: now(), finished_at: null }
+      db.tasks.unshift(t)
+      void simulateRun(t)
+      return t
+    }
+
+    case 'task_list': return db.tasks
+    case 'skill_update': { const sk = db.skills.find((x) => x.id === a.id); if (sk) sk.content = a.content as string; return sk }
+    case 'pipeline_export_preview': return [
+      { path: '.claude/agents/dev-rust.md', content: `---
+name: "dev-rust"
+description: "Développeur Rust"
+tools: Read, Glob, Grep
+---
+
+# Dev Rust
+
+Tu es un développeur Rust.
+` },
+      { path: '.claude/commands/jira-mr.md', content: `---
+description: "Du ticket à la MR"
+---
+
+Tâche : $ARGUMENTS
+` },
+    ]
+    case 'pipeline_import': return { formats: ['Claude Code'], agents_created: ['Ecrivain', 'Correcteur'], agents_reused: [], skills_created: ['narration'], skills_reused: [], pipelines_created: ['Livre'], warnings: [] }
+    case 'pipeline_export': return ['C:/projet/.claude/agents/dev-rust.md', 'C:/projet/.claude/commands/jira-mr.md']
+    case 'workspace_file': {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#9be"/><circle cx="200" cy="150" r="70" fill="#fc3"/><text x="200" y="160" font-size="28" text-anchor="middle" fill="#a40">Lapin</text></svg>'
+      return { mime: 'image/svg+xml', size: svg.length, data: btoa(svg) }
+    }
+    case 'agent_test': {
+      const ag = a.agent as Agent
+      const t: Task = { id: nid('t'), pipeline_id: null, agent_id: ag.id, title: `Essai · ${ag.name}${a.label ? ` (${a.label})` : ''}`, external_ref: null, status: 'running', input: { input: a.input }, output: null, error: null, created_at: now(), finished_at: null }
+      db.tasks.unshift(t)
+      void (async () => {
+        await bus({ type: 'step', step: step(t.id, ag.id, 'input', a.input as string) })
+        await sleep(600)
+        await bus({ type: 'step', step: step(t.id, ag.id, 'plan', '1. Comprendre la consigne\n2. Rédiger') })
+        await sleep(600)
+        const out = a.label === 'B' ? 'Il était une fois un lapin très curieux qui aimait les carottes.' : 'Il était une fois un lapin curieux qui aimait les salades.'
+        await bus({ type: 'step', step: step(t.id, ag.id, 'usage', JSON.stringify({ provider: ag.provider, model: ag.model, input_tokens: 420, output_tokens: 180, cost_usd: null })) })
+        await bus({ type: 'step', step: step(t.id, ag.id, 'final', out) })
+        t.status = 'succeeded'
+        t.output = { outputs: { [ag.name]: out } }
+        t.finished_at = now()
+        await bus({ type: 'task_finished', task_id: t.id, status: 'succeeded' })
+      })()
+      return t
+    }
+    case 'tool_catalog': return [
+      { name: 'fs_read', description: 'Lit un fichier du workspace.' },
+      { name: 'fs_write', description: 'Écrit un fichier du workspace.' },
+      { name: 'svg_to_png', description: 'Dessine une illustration vectorielle.' },
+      { name: 'create_pdf', description: 'Compile un PDF.' },
+    ]
+    case 'agent_tools_get': return db.agentTools[a.agentId as string] ?? null
+    case 'agent_tools_set': { if (a.tools === null) delete db.agentTools[a.agentId as string]; else db.agentTools[a.agentId as string] = a.tools as string[]; return null }
+    case 'versions_list': return db.versions.filter((v) => v.entity_type === a.entityType && v.entity_id === a.entityId)
+    case 'version_restore': return null
+    case 'pipeline_snapshot': return null
+    case 'agent_memory_list': return db.memories.filter((m) => m.agent_id === a.agentId)
+    case 'agent_memory_add': { const m = { id: nid('m'), agent_id: a.agentId as string, content: a.content as string, created_at: now() }; db.memories.push(m); return m }
+    case 'agent_memory_update': { const m = db.memories.find((x) => x.id === a.id); if (m) m.content = a.content as string; return null }
+    case 'agent_memory_delete': db.memories = db.memories.filter((x) => x.id !== a.id); return null
+    case 'agent_stats': return db.agents.slice(0, 3).map((ag, i) => ({ agent_id: ag.id, runs: 4 - i, tool_calls: 6 + i, decisions: 3, errors: i, rejections: i === 1 ? 2 : 0, input_tokens: 18400 * (i + 1), output_tokens: 6200, cost_usd: i === 2 ? null : 0.21 * (i + 1), avg_seconds: 12.4 + i * 40 }))
+    case 'eval_judge': return { score: 8, reason: 'Réponse claire et adaptée, une légère imprécision.' }
+    case 'mcp_test': return ['mcp__demo__lire', 'mcp__demo__chercher']
+    case 'webhook_info': return { port: 4517, has_token: false }
+    case 'webhook_token_generate': return 'jeton-de-demonstration-0123456789'
+    case 'task_cancel': return false
+    case 'task_resume': return null
+    case 'approvals_pending': return []
+    case 'approval_decide': return true
+    case 'decisions_recent': return Object.values(db.steps).flat().filter((x) => x.kind === 'decision').slice(-30).reverse()
+    case 'task_steps': return db.steps[a.taskId as string] ?? []
+    case 'llm_models': return a.provider === 'anthropic' ? ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] : a.provider === 'openai' ? ['gpt-5', 'gpt-5-mini'] : ['qwen2.5-coder', 'llama3.1']
+    case 'task_messages': return db.messages[a.taskId as string] ?? []
+    case 'dashboard_stats': {
+      const ok = db.tasks.filter((t) => t.status === 'succeeded').length
+      const ko = db.tasks.filter((t) => t.status === 'failed').length
+      return { agents_total: db.agents.length, pipelines_total: db.pipelines.length, pipelines_enabled: db.pipelines.filter((p) => p.enabled).length,
+        tasks_total: db.tasks.length, tasks_active: db.tasks.filter((t) => t.status === 'running' || t.status === 'pending').length,
+        tasks_succeeded: ok, tasks_failed: ko, success_rate: ok + ko ? ok / (ok + ko) : null,
+        skills_learned: db.skills.filter((s) => s.origin === 'learned' && s.status === 'approved').length,
+        skills_pending: db.skills.filter((s) => s.origin === 'learned' && s.status === 'pending').length }
+    }
+
+    case 'kb_list': return db.kbs
+    case 'kb_list_for_agent': return db.kbs.filter((k) => k.owner_id === a.agentId)
+    case 'kb_create': { const k: KnowledgeBase = { id: nid('kb'), name: a.name as string, scope: a.scope as KnowledgeBase['scope'], owner_id: a.ownerId as string | null, source: a.source, embedding_model: a.embeddingSpec as string, dimension: 256, created_at: now() }; db.kbs.push(k); return k }
+    case 'kb_index': return { files_indexed: 12, files_unchanged: 0, files_removed: 0, chunks_added: 87, files_skipped: [] }
+    case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
+    case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
+
+    case 'settings_get': return db.settings[a.key as string] ?? null
+    case 'settings_set': db.settings[a.key as string] = a.value; return null
+    case 'secret_set': db.secrets.add(a.key as string); return null
+    case 'secret_exists': return db.secrets.has(a.key as string)
+    case 'secret_delete': db.secrets.delete(a.key as string); return null
+    case 'connector_test': return a.kind === 'jira' ? 'Connecté en tant que Bot Acme (simulation)' : 'Projet accessible : acme/api (simulation)'
+    default: throw new Error(`mock: commande non gérée « ${cmd} »`)
+  }
+}
+
+export function installMock() {
+  mockIPC((cmd, payload) => handle(cmd, payload as Args | undefined), { shouldMockEvents: true })
+}

@@ -1,0 +1,374 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use forge_connectors::tracker::{Issue, IssueTracker};
+use forge_connectors::ConnectorResult;
+use forge_core::models::*;
+use forge_db::Db;
+use forge_orchestrator::*;
+use serde_json::json;
+
+type Responder = Box<dyn Fn(&AgentRequest, usize) -> Result<String, String> + Send + Sync>;
+
+/// Exécuteur scripté : la réponse dépend de l'agent (par nom) et du n-ième appel.
+struct Fake {
+    responder: Responder,
+    calls: Mutex<HashMap<String, usize>>,
+    log: Mutex<Vec<(String, String)>>,
+}
+impl Fake {
+    fn new(f: impl Fn(&AgentRequest, usize) -> Result<String, String> + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { responder: Box::new(f), calls: Mutex::default(), log: Mutex::default() })
+    }
+    fn inputs_of(&self, agent: &str) -> Vec<String> {
+        self.log.lock().unwrap().iter().filter(|(a, _)| a == agent).map(|(_, i)| i.clone()).collect()
+    }
+}
+#[async_trait]
+impl AgentExecutor for Fake {
+    async fn execute(&self, req: AgentRequest) -> OrchestratorResult<String> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            let e = c.entry(req.agent.name.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        self.log.lock().unwrap().push((req.agent.name.clone(), req.input.clone()));
+        (self.responder)(&req, n).map_err(|message| OrchestratorError::Agent { agent: req.agent.name.clone(), message })
+    }
+}
+
+async fn agent(db: &Db, name: &str) -> Agent {
+    db.create_agent(&Agent {
+        id: String::new(), name: name.into(), role: name.into(), system_prompt: String::new(),
+        provider: LlmProvider::Ollama, model: "m".into(), temperature: 0.0, max_iterations: 5,
+        pos_x: 0.0, pos_y: 0.0, created_at: Utc::now(), updated_at: Utc::now(),
+    })
+    .await
+    .unwrap()
+}
+
+async fn pipeline(db: &Db, trigger: serde_json::Value) -> Pipeline {
+    db.create_pipeline(&Pipeline {
+        id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap()
+}
+
+async fn link(db: &Db, p: &Pipeline, from: &Agent, to: &Agent, kind: EdgeKind, max: i64) {
+    db.add_pipeline_agent(&p.id, &from.id).await.unwrap();
+    db.add_pipeline_agent(&p.id, &to.id).await.unwrap();
+    db.add_edge(&PipelineEdge {
+        id: String::new(), pipeline_id: p.id.clone(), from_agent_id: from.id.clone(),
+        to_agent_id: to.id.clone(), kind, max_iterations: max, condition: None,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sequential_and_parallel_levels_pass_outputs_downstream() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (po, dev, qa, rel) = (agent(&db, "po").await, agent(&db, "dev").await, agent(&db, "qa").await, agent(&db, "release").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &po, &dev, EdgeKind::Delegation, 1).await;
+    link(&db, &p, &po, &qa, EdgeKind::Parallel, 1).await;
+    link(&db, &p, &dev, &rel, EdgeKind::Delegation, 1).await;
+    link(&db, &p, &qa, &rel, EdgeKind::Delegation, 1).await;
+
+    let fake = Fake::new(|r, _| Ok(format!("sortie-{}", r.agent.name)));
+    let bus = MessageBus::default();
+    let mut rx = bus.subscribe();
+    let orch = Orchestrator::new(db.clone(), fake.clone(), bus, 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    let release_input = &fake.inputs_of("release")[0];
+    assert!(release_input.contains("sortie-dev") && release_input.contains("sortie-qa") && release_input.starts_with("TACHE"));
+    assert_eq!(task.output.unwrap()["outputs"]["release"], "sortie-release");
+    // 4 messages spec (po->dev, po->qa, dev->release, qa->release) persistés et diffusés.
+    assert_eq!(db.list_messages(&task.id).await.unwrap().len(), 4);
+    let mut events = 0;
+    while let Ok(e) = rx.try_recv() {
+        if matches!(e, BusEvent::Message { .. }) { events += 1; }
+    }
+    assert_eq!(events, 4);
+}
+
+#[tokio::test]
+async fn dev_reviewer_loop_until_approval() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (dev, rev) = (agent(&db, "dev").await, agent(&db, "reviewer").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &dev, &rev, EdgeKind::Review, 3).await;
+
+    // Le relecteur rejette la 1re version et approuve la 2e.
+    let fake = Fake::new(|r, n| match (r.agent.name.as_str(), n) {
+        ("dev", 1) => Ok("code v1".into()),
+        ("dev", _) => Ok("code v2".into()),
+        ("reviewer", 1) => Ok("REJECTED\nmanque un test".into()),
+        _ => Ok("APPROVED\nok".into()),
+    });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(task.output.unwrap()["outputs"]["dev"], "code v2");
+    assert!(fake.inputs_of("dev")[1].contains("manque un test"), "feedback must reach the author");
+    let kinds: Vec<_> = db.list_messages(&task.id).await.unwrap().iter().map(|m| m.kind).collect();
+    assert_eq!(kinds, [MessageKind::Request, MessageKind::Rejection, MessageKind::Request, MessageKind::Approval]);
+}
+
+#[tokio::test]
+async fn review_loop_is_bounded_by_max_iterations() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (dev, rev) = (agent(&db, "dev").await, agent(&db, "reviewer").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &dev, &rev, EdgeKind::Review, 2).await;
+
+    let fake = Fake::new(|r, _| if r.agent.name == "dev" { Ok("code".into()) } else { Ok("REJECTED\nnon".into()) });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.unwrap().contains("not approved after 2"));
+    assert_eq!(fake.inputs_of("reviewer").len(), 2, "exactly max_iterations reviews");
+}
+
+#[tokio::test]
+async fn agent_failure_fails_the_task() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "a").await, agent(&db, "b").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &a, &b, EdgeKind::Delegation, 1).await;
+    let fake = Fake::new(|r, _| if r.agent.name == "a" { Err("boom".into()) } else { Ok("x".into()) });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(fake.inputs_of("b").is_empty(), "downstream agent must not run");
+}
+
+struct FakeTracker(Vec<Issue>);
+#[async_trait]
+impl IssueTracker for FakeTracker {
+    async fn get_issue(&self, _: &str) -> ConnectorResult<Issue> { Ok(self.0[0].clone()) }
+    async fn search(&self, _: &str, _: u32) -> ConnectorResult<Vec<Issue>> { Ok(self.0.clone()) }
+    async fn transition(&self, _: &str, _: &str) -> ConnectorResult<()> { Ok(()) }
+    async fn add_comment(&self, _: &str, _: &str) -> ConnectorResult<()> { Ok(()) }
+    async fn create_subtask(&self, _: &str, _: &str, _: &str) -> ConnectorResult<Issue> { Ok(self.0[0].clone()) }
+}
+
+#[tokio::test]
+async fn scheduler_triggers_each_ticket_once() {
+    let db = Db::open_in_memory().await.unwrap();
+    let solo = agent(&db, "solo").await;
+    let p = pipeline(&db, json!({"type": "jira_poll", "jql": "project = X", "interval_secs": 0})).await;
+    db.add_pipeline_agent(&p.id, &solo.id).await.unwrap();
+
+    let fake = Fake::new(|_, _| Ok("ok".into()));
+    let orch = Orchestrator::new(db.clone(), fake, MessageBus::default(), 2);
+    let issue = |k: &str| Issue { key: k.into(), summary: "s".into(), description: "d".into(), status: "To Do".into(), issue_type: "Bug".into() };
+    let sched = Scheduler::new(orch, Arc::new(FakeTracker(vec![issue("P-1"), issue("P-2")])), Duration::from_secs(1));
+
+    let mut last = HashMap::new();
+    assert_eq!(sched.poll_once(&mut last).await.unwrap(), 2);
+    assert_eq!(sched.poll_once(&mut last).await.unwrap(), 0, "already-handled tickets are skipped");
+
+    // Les exécutions tournent en arrière-plan : on attend leur fin.
+    for _ in 0..100 {
+        let tasks = db.list_tasks(10).await.unwrap();
+        if tasks.len() == 2 && tasks.iter().all(|t| t.status == TaskStatus::Succeeded) { return; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("tasks did not complete: {:?}", db.list_tasks(10).await.unwrap().iter().map(|t| t.status).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn failed_run_resumes_without_replaying_finished_agents() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "a").await, agent(&db, "b").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &a, &b, EdgeKind::Delegation, 1).await;
+    // `b` échoue à son premier appel puis réussit.
+    let fake = Fake::new(|r, n| if r.agent.name == "b" && n == 1 { Err("panne".into()) } else { Ok(format!("ok-{}", r.agent.name)) });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    let task = orch.resume_task(&task.id, None).await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("a").len(), 1, "a ne doit pas être rejoué");
+    assert_eq!(fake.inputs_of("b").len(), 2);
+
+    // Relance explicite à partir de `a` : tout est rejoué.
+    let task = orch.resume_task(&task.id, Some(&a.id)).await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("a").len(), 2);
+}
+
+#[tokio::test]
+async fn human_approval_pauses_then_rejects_and_approves_with_edit() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "a").await, agent(&db, "b").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &a, &b, EdgeKind::Approval, 1).await;
+    let fake = Fake::new(|r, n| Ok(format!("{}-v{n}", r.agent.name)));
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+
+    let task = orch.create_task(&p.id, "t", None, "T").await.unwrap();
+    let (o, t) = (orch.clone(), task.clone());
+    let run = tokio::spawn(async move { o.execute_task(&t).await });
+
+    let wait_pending = |orch: Arc<Orchestrator>, content: &'static str| async move {
+        for _ in 0..200 {
+            if orch.pending_approvals().iter().any(|p| p.content == content) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("validation « {content} » jamais demandée");
+    };
+    wait_pending(orch.clone(), "a-v1").await;
+    assert!(fake.inputs_of("b").is_empty(), "b ne doit pas démarrer avant la validation");
+
+    assert!(orch.decide(&task.id, &a.id, HumanDecision::Reject { feedback: "plus court".into() }));
+    wait_pending(orch.clone(), "a-v2").await;
+    assert!(fake.inputs_of("a")[1].contains("plus court"));
+
+    assert!(orch.decide(&task.id, &a.id, HumanDecision::Approve { edited: Some("texte corrigé".into()) }));
+    let done = run.await.unwrap().unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded);
+    assert!(fake.inputs_of("b")[0].contains("texte corrigé"));
+}
+
+#[tokio::test]
+async fn running_task_can_be_cancelled() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "a").await, agent(&db, "b").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &a, &b, EdgeKind::Approval, 1).await;
+    let fake = Fake::new(|r, _| Ok(r.agent.name.clone()));
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+    let task = orch.create_task(&p.id, "t", None, "T").await.unwrap();
+    let (o, t) = (orch.clone(), task.clone());
+    let run = tokio::spawn(async move { o.execute_task(&t).await });
+    for _ in 0..200 {
+        if !orch.pending_approvals().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(orch.cancel(&task.id));
+    let done = run.await.unwrap().unwrap();
+    assert_eq!(done.status, TaskStatus::Cancelled);
+    assert!(orch.pending_approvals().is_empty());
+    assert!(!orch.cancel(&task.id));
+}
+
+#[tokio::test]
+async fn single_agent_test_run_and_versions_and_tool_policy() {
+    let db = Db::open_in_memory().await.unwrap();
+    let a = agent(&db, "solo").await;
+    let fake = Fake::new(|r, _| Ok(format!("réponse de {} ({})", r.agent.name, r.agent.model)));
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+
+    // Banc d'essai : c'est la configuration fournie (brouillon) qui est exécutée.
+    let draft = Agent { model: "variante".into(), ..a.clone() };
+    let task = orch.create_agent_task(&draft, "Essai", "consigne").await.unwrap();
+    let done = orch.execute_agent_task(&task, draft).await.unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded);
+    assert_eq!(done.output.unwrap()["outputs"]["solo"], "réponse de solo (variante)");
+
+    // Politique d'outils : absente = tout ; liste vide = aucun.
+    assert_eq!(db.agent_tools(&a.id).await.unwrap(), None);
+    db.set_agent_tools(&a.id, Some(&["fs_read".to_owned()])).await.unwrap();
+    assert_eq!(db.agent_tools(&a.id).await.unwrap(), Some(vec!["fs_read".to_owned()]));
+    db.set_agent_tools(&a.id, None).await.unwrap();
+    assert_eq!(db.agent_tools(&a.id).await.unwrap(), None);
+
+    // Versions : pas de doublon consécutif, plus récente d'abord.
+    db.add_version("agent", &a.id, "", "v1").await.unwrap();
+    db.add_version("agent", &a.id, "", "v1").await.unwrap();
+    db.add_version("agent", &a.id, "x", "v2").await.unwrap();
+    let versions = db.list_versions("agent", &a.id).await.unwrap();
+    assert_eq!(versions.iter().map(|v| v.content.as_str()).collect::<Vec<_>>(), vec!["v2", "v1"]);
+    assert_eq!(db.get_version(&versions[0].id).await.unwrap().label, "x");
+}
+
+#[tokio::test]
+async fn conditional_branches_route_on_upstream_output() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (tri, urgent, normal, fin) = (agent(&db, "tri").await, agent(&db, "urgent").await, agent(&db, "normal").await, agent(&db, "fin").await);
+    let p = pipeline(&db, json!({})).await;
+    let cond = |db: Db, p: Pipeline, from: Agent, to: Agent, c: Option<&'static str>| async move {
+        db.add_pipeline_agent(&p.id, &from.id).await.unwrap();
+        db.add_pipeline_agent(&p.id, &to.id).await.unwrap();
+        db.add_edge(&PipelineEdge {
+            id: String::new(), pipeline_id: p.id.clone(), from_agent_id: from.id.clone(), to_agent_id: to.id.clone(),
+            kind: EdgeKind::Delegation, max_iterations: 1, condition: c.map(str::to_owned),
+        })
+        .await
+        .unwrap();
+    };
+    cond(db.clone(), p.clone(), tri.clone(), urgent.clone(), Some("contains:URGENT")).await;
+    cond(db.clone(), p.clone(), tri.clone(), normal.clone(), Some("not_contains:urgent")).await;
+    cond(db.clone(), p.clone(), urgent.clone(), fin.clone(), None).await;
+    cond(db.clone(), p.clone(), normal.clone(), fin.clone(), None).await;
+
+    let fake = Fake::new(|r, _| Ok(if r.agent.name == "tri" { "Classement : urgent".into() } else { format!("fait-{}", r.agent.name) }));
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("urgent").len(), 1);
+    assert!(fake.inputs_of("normal").is_empty(), "la branche normale doit être ignorée");
+    // Le nœud de fusion tourne avec la seule branche active.
+    let fin_in = &fake.inputs_of("fin")[0];
+    assert!(fin_in.contains("fait-urgent") && !fin_in.contains("Sortie de normal"));
+    assert_eq!(task.output.unwrap()["outputs"]["fin"], "fait-fin");
+}
+
+#[tokio::test]
+async fn agent_memory_and_stats_are_stored_and_aggregated() {
+    let db = Db::open_in_memory().await.unwrap();
+    let a = agent(&db, "mem").await;
+    let n1 = db.add_memory(&a.id, "  Le client préfère le tutoiement.  ").await.unwrap();
+    db.add_memory(&a.id, "Toujours livrer en Markdown.").await.unwrap();
+    assert_eq!(n1.content, "Le client préfère le tutoiement.");
+    db.update_memory(&n1.id, "Le client préfère le vouvoiement.").await.unwrap();
+    let notes = db.list_memories(&a.id).await.unwrap();
+    assert_eq!(notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>(), vec!["Le client préfère le vouvoiement.", "Toujours livrer en Markdown."]);
+    db.delete_memory(&n1.id).await.unwrap();
+    assert_eq!(db.list_memories(&a.id).await.unwrap().len(), 1);
+
+    // Statistiques à partir des traces.
+    let p = pipeline(&db, json!({})).await;
+    let task = db.create_task(&Task {
+        id: String::new(), pipeline_id: Some(p.id.clone()), agent_id: None, title: "t".into(), external_ref: None,
+        status: TaskStatus::Pending, input: json!({}), output: None, error: None, created_at: Utc::now(), finished_at: None,
+    }).await.unwrap();
+    let step = |kind: &str, content: &str, is_error: bool| AgentStep {
+        id: forge_db::new_id(), task_id: task.id.clone(), agent_id: a.id.clone(), seq: 1, kind: kind.into(), name: None,
+        content: content.into(), is_error, created_at: Utc::now(),
+    };
+    for s in [
+        step("input", "x", false),
+        step("tool_call", "{}", false),
+        step("observation", "boom", true),
+        step("decision", "d", false),
+        step("usage", r#"{"input_tokens":100,"output_tokens":40,"cost_usd":0.5}"#, false),
+        step("usage", r#"{"input_tokens":10,"output_tokens":5,"cost_usd":null}"#, false),
+    ] {
+        db.append_step(&s).await.unwrap();
+    }
+    let stats = db.agent_stats().await.unwrap();
+    let s = stats.iter().find(|s| s.agent_id == a.id).unwrap();
+    assert_eq!((s.runs, s.tool_calls, s.decisions, s.errors), (1, 1, 1, 1));
+    assert_eq!((s.input_tokens, s.output_tokens, s.cost_usd), (110, 45, Some(0.5)));
+}
