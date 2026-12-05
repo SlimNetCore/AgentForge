@@ -62,9 +62,37 @@ fn encode(req: &ChatRequest) -> (String, Vec<Value>) {
     (system, out)
 }
 
+/// Point de cache à poser sur un bloc : tout ce qui précède est relu à environ 10 % du prix d'entrée
+/// (écriture : 125 %), tant qu'il est renvoyé à l'identique dans les cinq minutes. Un préfixe trop court
+/// (moins d'environ 1 000 à 4 000 jetons selon le modèle) n'est simplement pas mis en cache.
+fn cache_mark() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// Marque le dernier bloc du dernier message : dans une boucle d'outils, chaque tour relit ainsi tout
+/// l'historique précédent depuis le cache au lieu de le payer plein tarif.
+fn cache_last_message(messages: &mut [Value]) {
+    let Some(last) = messages.last_mut() else { return };
+    if let Some(text) = last["content"].as_str().map(str::to_owned) {
+        last["content"] = json!([{"type": "text", "text": text}]);
+    }
+    if let Some(block) = last["content"].as_array_mut().and_then(|a| a.last_mut()) {
+        block["cache_control"] = cache_mark();
+    }
+}
+
+/// Jetons d'entrée facturés, pondérés : lecture du cache à 10 %, écriture à 125 %. Le budget et les coûts
+/// affichés reflètent ainsi l'économie réelle (le champ `input_tokens` seul n'inclut pas le cache).
+fn billed_input(usage: &Value) -> Option<u64> {
+    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+    usage["input_tokens"].as_u64()?;
+    Some(n("input_tokens") + n("cache_creation_input_tokens") * 5 / 4 + n("cache_read_input_tokens") / 10)
+}
+
 impl AnthropicClient {
     fn body(req: &ChatRequest, stream: bool) -> Value {
-        let (system, messages) = encode(req);
+        let (system, mut messages) = encode(req);
+        cache_last_message(&mut messages);
         let mut body = json!({
             "model": req.model,
             // En flux, pas de délai d'attente à craindre : on laisse de la place aux longs fichiers.
@@ -80,14 +108,15 @@ impl AnthropicClient {
             body["fallbacks"] = json!("default");
         }
         if !system.is_empty() {
-            body["system"] = json!(system);
+            body["system"] = json!([{"type": "text", "text": system, "cache_control": cache_mark()}]);
         }
         if !req.tools.is_empty() {
-            body["tools"] = req
-                .tools
-                .iter()
-                .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
-                .collect();
+            let mut tools: Vec<Value> = req.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters})).collect();
+            // Les outils précèdent le système dans le préfixe : un point de cache sur le dernier couvre toutes les définitions.
+            if let Some(last) = tools.last_mut() {
+                last["cache_control"] = cache_mark();
+            }
+            body["tools"] = json!(tools);
         }
         body
     }
@@ -112,8 +141,26 @@ impl AnthropicClient {
                 }
                 super::send_dropping_temperature(&plain, post).await
             }
+            // Passerelle compatible qui ne connaît pas le cache de contexte : on refait l'appel sans.
+            Err(CoreError::Llm(e)) if e.contains("cache_control") => {
+                tracing::warn!(error = %e, "`cache_control` rejected; retrying without prompt caching");
+                let mut plain = body.clone();
+                strip_cache_control(&mut plain);
+                super::send_dropping_temperature(&plain, post).await
+            }
             other => other,
         }
+    }
+}
+
+fn strip_cache_control(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.remove("cache_control");
+            o.values_mut().for_each(strip_cache_control);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_cache_control),
+        _ => {}
     }
 }
 
@@ -146,7 +193,7 @@ impl AnthropicClient {
                 .json()
                 .await
                 .map_err(|e| CoreError::Llm(e.to_string()))?;
-            self.usage.add(v["usage"]["input_tokens"].as_u64(), v["usage"]["output_tokens"].as_u64());
+            self.usage.add(billed_input(&v["usage"]), v["usage"]["output_tokens"].as_u64());
             let mut content = String::new();
             let mut tool_calls = Vec::new();
             for block in v["content"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -184,7 +231,7 @@ impl AnthropicClient {
         super::for_each_sse_data(resp, |data| {
             let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(()) };
             match v["type"].as_str() {
-                Some("message_start") => tokens_in = v["message"]["usage"]["input_tokens"].as_u64(),
+                Some("message_start") => tokens_in = billed_input(&v["message"]["usage"]),
                 Some("content_block_start") => {
                     if v["content_block"]["type"] == "fallback" {
                         // Bascule sur le modèle de repli : ce qui précède vient de la tentative refusée.
@@ -342,5 +389,33 @@ mod tests {
         assert_eq!(system, "sys");
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[2]["content"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn prompt_cache_marks_tools_system_and_last_message() {
+        let req = ChatRequest {
+            model: "m".into(),
+            temperature: 0.0,
+            tools: vec![
+                crate::llm::ToolSpec { name: "a".into(), description: "d".into(), parameters: json!({}) },
+                crate::llm::ToolSpec { name: "b".into(), description: "d".into(), parameters: json!({}) },
+            ],
+            messages: vec![ChatMessage::system("sys"), ChatMessage::user("go")],
+        };
+        let body = AnthropicClient::body(&req, false);
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral");
+        let mut plain = body.clone();
+        strip_cache_control(&mut plain);
+        assert!(!plain.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn cache_reads_are_billed_at_a_tenth_and_writes_at_125_percent() {
+        let u = json!({"input_tokens": 100, "cache_creation_input_tokens": 400, "cache_read_input_tokens": 1000});
+        assert_eq!(billed_input(&u), Some(100 + 500 + 100));
+        assert_eq!(billed_input(&json!({})), None);
     }
 }
