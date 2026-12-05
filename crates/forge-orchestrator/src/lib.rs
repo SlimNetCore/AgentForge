@@ -2,6 +2,7 @@
 //! exécution séquentielle/parallèle et scheduler autonome.
 
 pub mod agent_tools;
+pub mod builder_tools;
 pub mod human;
 pub mod engine;
 pub mod error;
@@ -11,9 +12,10 @@ pub mod graph;
 pub mod scheduler;
 
 pub use human::{HumanGate, HumanRequest};
-pub use engine::{HumanDecision, Orchestrator, PendingApproval};
+pub use engine::{HumanDecision, Orchestrator, PendingApproval, ORCHESTRATOR_ID, ORCHESTRATOR_NAME};
 pub use error::{OrchestratorError, OrchestratorResult};
 pub use events::{BusEvent, MessageBus};
 pub use executor::{AgentExecutor, AgentRequest, LlmAgentExecutor, ToolProvider};
+pub use builder_tools::{ASSISTANT_ID, ASSISTANT_NAME, ASSISTANT_PROMPT};
 pub use graph::PipelineGraph;
 pub use scheduler::{Scheduler, Trigger};

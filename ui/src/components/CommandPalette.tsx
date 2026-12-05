@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Bot, LayoutDashboard, Moon, Rows3, Search, Settings, Sun, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Bot, Hammer, LayoutDashboard, Moon, Rows3, Search, Settings, Sun, Workflow } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
@@ -18,8 +18,9 @@ const VIEWS: { view: View; label: string; icon: typeof Search; key: string }[] =
   { view: 'studio', label: 'Studio', icon: Workflow, key: '1' },
   { view: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, key: '2' },
   { view: 'monitor', label: 'Suivi des agents', icon: Activity, key: '3' },
-  { view: 'knowledge', label: 'Connaissance & Chat', icon: BookOpen, key: '4' },
-  { view: 'settings', label: 'Connecteurs & Paramètres', icon: Settings, key: '5' },
+  { view: 'assistant', label: 'Assistant', icon: Hammer, key: '4' },
+  { view: 'knowledge', label: 'Connaissance & Chat', icon: BookOpen, key: '5' },
+  { view: 'settings', label: 'Connecteurs & Paramètres', icon: Settings, key: '6' },
 ]
 
 const fold = (s: string) => s.normalize('NFD').replace(new RegExp('[\\u0300-\\u036f]', 'g'), '').toLowerCase()
@@ -43,7 +44,7 @@ export function CommandPalette() {
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setOpen((o) => !o)
-      } else if (mod && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '5') {
+      } else if (mod && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '6') {
         e.preventDefault()
         setView(VIEWS[Number(e.key) - 1].view)
       } else if (e.key === 'Escape') {

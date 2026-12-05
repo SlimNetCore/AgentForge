@@ -161,6 +161,14 @@ impl Db {
     }
 
     /// Statistiques par agent, calculées à partir des traces d'exécution.
+    /// Outils réellement appelés par chaque agent, toutes exécutions confondues : (agent, outil, appels).
+    pub async fn agent_tool_usage(&self) -> DbResult<Vec<(String, String, i64)>> {
+        let rows = sqlx::query("SELECT agent_id, name, COUNT(*) AS n FROM agent_steps WHERE kind = 'tool_call' AND name IS NOT NULL GROUP BY agent_id, name")
+            .fetch_all(self.pool())
+            .await?;
+        rows.iter().map(|r| Ok((r.try_get("agent_id")?, r.try_get("name")?, r.try_get("n")?))).collect()
+    }
+
     pub async fn agent_stats(&self) -> DbResult<Vec<AgentStat>> {
         use std::collections::HashMap;
         let mut stats: HashMap<String, AgentStat> = HashMap::new();
@@ -318,6 +326,79 @@ impl Db {
                 agent_id: a.id,
             });
         }
+        Ok(out)
+    }
+}
+
+/// Activité d'un pipeline : exécutions, résultats, jetons et coût (toutes exécutions confondues).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PipelineUsage {
+    pub pipeline_id: String,
+    pub runs: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: Option<f64>,
+    /// Coût et exécutions des 7 derniers jours, et des 7 jours précédents (tendance).
+    pub runs_last_7d: i64,
+    pub runs_prev_7d: i64,
+    pub cost_last_7d: Option<f64>,
+    pub cost_prev_7d: Option<f64>,
+}
+
+impl Db {
+    pub async fn pipeline_usage(&self) -> DbResult<Vec<PipelineUsage>> {
+        use std::collections::HashMap;
+        let now = Utc::now();
+        let (d7, d14) = (now - chrono::Duration::days(7), now - chrono::Duration::days(14));
+        let mut map: HashMap<String, PipelineUsage> = HashMap::new();
+        let entry = |map: &mut HashMap<String, PipelineUsage>, id: String| -> String {
+            map.entry(id.clone()).or_insert_with(|| PipelineUsage { pipeline_id: id.clone(), ..PipelineUsage::default() });
+            id
+        };
+        for r in sqlx::query("SELECT pipeline_id, status, created_at FROM tasks WHERE pipeline_id IS NOT NULL").fetch_all(self.pool()).await? {
+            let id = entry(&mut map, r.try_get("pipeline_id")?);
+            let status: String = r.try_get("status")?;
+            let created: chrono::DateTime<Utc> = r.try_get("created_at")?;
+            let u = map.entry(id).or_default();
+            u.runs += 1;
+            match status.as_str() {
+                "succeeded" => u.succeeded += 1,
+                "failed" => u.failed += 1,
+                _ => {}
+            }
+            if created >= d7 {
+                u.runs_last_7d += 1;
+            } else if created >= d14 {
+                u.runs_prev_7d += 1;
+            }
+        }
+        for r in sqlx::query(
+            "SELECT t.pipeline_id AS pid, t.created_at AS created, s.content AS content FROM agent_steps s \
+             JOIN tasks t ON t.id = s.task_id WHERE s.kind = 'usage' AND t.pipeline_id IS NOT NULL",
+        )
+        .fetch_all(self.pool())
+        .await?
+        {
+            let id = entry(&mut map, r.try_get("pid")?);
+            let created: chrono::DateTime<Utc> = r.try_get("created")?;
+            let content: String = r.try_get("content")?;
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) else { continue };
+            let u = map.entry(id).or_default();
+            u.input_tokens += v["input_tokens"].as_i64().unwrap_or(0);
+            u.output_tokens += v["output_tokens"].as_i64().unwrap_or(0);
+            if let Some(c) = v["cost_usd"].as_f64() {
+                u.cost_usd = Some(u.cost_usd.unwrap_or(0.0) + c);
+                if created >= d7 {
+                    u.cost_last_7d = Some(u.cost_last_7d.unwrap_or(0.0) + c);
+                } else if created >= d14 {
+                    u.cost_prev_7d = Some(u.cost_prev_7d.unwrap_or(0.0) + c);
+                }
+            }
+        }
+        let mut out: Vec<PipelineUsage> = map.into_values().collect();
+        out.sort_by(|a, b| b.runs.cmp(&a.runs).then_with(|| a.pipeline_id.cmp(&b.pipeline_id)));
         Ok(out)
     }
 }

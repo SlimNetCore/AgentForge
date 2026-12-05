@@ -19,16 +19,12 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
+import { PROVIDERS } from '@/lib/providers'
 import type { Agent, LlmProvider, Skill } from '@/lib/types'
 
 /** Valeur enregistrée pour « sans limite » : l'agent enchaîne les appels d'outils tant qu'il n'a pas terminé. */
 export const UNLIMITED_ITERATIONS = 1_000_000
 
-const PROVIDERS = [
-  { value: 'ollama' as const, label: 'Ollama (local)' },
-  { value: 'openai' as const, label: 'OpenAI' },
-  { value: 'anthropic' as const, label: 'Anthropic' },
-]
 
 interface Props {
   agent: Agent

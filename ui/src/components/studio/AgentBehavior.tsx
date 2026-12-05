@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
 const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0 }
 
 /** Outils qui agissent hors de l'application ou de façon difficile à annuler : proposés en premier pour la confirmation. */
-const RISKY = ['git_push', 'pr_create', 'pr_comment', 'pr_line_comment', 'issue_comment', 'issue_transition', 'issue_create_subtask', 'git_commit', 'run_tests', 'fs_write']
+const RISKY = ['shell_run', 'git_push', 'pr_create', 'pr_comment', 'pr_line_comment', 'issue_comment', 'issue_transition', 'issue_create_subtask', 'git_commit', 'run_tests', 'fs_write']
 
 const RETRIES = [
   { value: '0', label: 'Aucune' },

@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 
+import { api } from '@/lib/api'
 import { notify } from '@/lib/notify'
 import { useAppStore } from '@/stores/app'
 import { toast } from '@/stores/prefs'
@@ -18,6 +19,12 @@ export interface PairActivity {
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
 
 const MAX_MESSAGES = 500
+/**
+ * Le texte en cours d'écriture arrive par rafales, avec un léger retard sur l'étape qui le clôt : sans ce
+ * délai de grâce, la fin d'une réponse déjà enregistrée réapparaissait comme si l'agent écrivait encore.
+ */
+const LATE_DELTA_MS = 400
+const without = <T,>(map: Record<string, T>, drop: (key: string) => boolean): Record<string, T> => Object.fromEntries(Object.entries(map).filter(([k]) => !drop(k)))
 
 interface LiveState {
   /** Derniers échanges inter-agents, du plus ancien au plus récent. */
@@ -33,6 +40,17 @@ interface LiveState {
   approvalTick: number
   /** Texte en cours d'écriture, par « tâche|agent » ; vidé quand l'étape complète arrive. */
   streams: Record<string, string>
+  /** Heure du dernier morceau de texte reçu, par « tâche|agent » : dit qui écrit en ce moment. */
+  streamAt: Record<string, number>
+  /** Heure de la dernière étape complète, par « tâche|agent » (voir `LATE_DELTA_MS`). */
+  cutAt: Record<string, number>
+  /** Exécution pour laquelle chaque agent travaille (ou a travaillé en dernier). */
+  nodeTask: Record<string, string>
+  nodeStartedAt: Record<string, number>
+  nodeEndedAt: Record<string, number>
+  /** Agent dont la console est ouverte dans le studio. */
+  consoleAgent: string | null
+  openConsole: (agentId: string | null) => void
   handle: (e: BusEvent) => void
   reset: () => void
 }
@@ -46,6 +64,13 @@ export const useLiveStore = create<LiveState>((set) => ({
   finishedCount: 0,
   approvalTick: 0,
   streams: {},
+  streamAt: {},
+  cutAt: {},
+  nodeTask: {},
+  nodeStartedAt: {},
+  nodeEndedAt: {},
+  consoleAgent: null,
+  openConsole: (agentId) => set({ consoleAgent: agentId }),
   handle: (e) =>
     set((s) => {
       switch (e.type) {
@@ -62,34 +87,84 @@ export const useLiveStore = create<LiveState>((set) => ({
         case 'step': {
           // L'étape complète remplace le texte provisoire de cet agent.
           const key = `${e.step.task_id}|${e.step.agent_id}`
-          const streams = key in s.streams && e.step.kind !== 'usage' ? Object.fromEntries(Object.entries(s.streams).filter(([k]) => k !== key)) : s.streams
-          return { steps: [...s.steps, e.step].slice(-2000), streams }
+          if (e.step.kind === 'usage') return { steps: [...s.steps, e.step].slice(-2000) }
+          return { steps: [...s.steps, e.step].slice(-2000), streams: key in s.streams ? without(s.streams, (k) => k === key) : s.streams, cutAt: { ...s.cutAt, [key]: Date.now() } }
         }
         case 'delta': {
           const key = `${e.task_id}|${e.agent_id}`
-          return { streams: { ...s.streams, [key]: ((s.streams[key] ?? '') + e.text).slice(-20000) } }
+          const now = Date.now()
+          // Queue d'un texte déjà enregistré, ou agent qui a fini son passage : rien à afficher.
+          if (now - (s.cutAt[key] ?? 0) < LATE_DELTA_MS) return {}
+          if (s.nodeTask[e.agent_id] === e.task_id && s.nodeStatus[e.agent_id] && s.nodeStatus[e.agent_id] !== 'running') return {}
+          return { streams: { ...s.streams, [key]: ((s.streams[key] ?? '') + e.text).slice(-20000) }, streamAt: { ...s.streamAt, [key]: now } }
         }
         case 'approval':
         case 'human':
           return { approvalTick: s.approvalTick + 1 }
         case 'node_started':
-          return { nodeStatus: { ...s.nodeStatus, [e.agent_id]: 'running' } }
+          return {
+            nodeStatus: { ...s.nodeStatus, [e.agent_id]: 'running' },
+            nodeTask: { ...s.nodeTask, [e.agent_id]: e.task_id },
+            nodeStartedAt: { ...s.nodeStartedAt, [e.agent_id]: Date.now() },
+          }
         case 'node_finished':
-          return { nodeStatus: { ...s.nodeStatus, [e.agent_id]: e.success ? 'done' : 'error' } }
+          return {
+            nodeStatus: { ...s.nodeStatus, [e.agent_id]: e.success ? 'done' : 'error' },
+            nodeEndedAt: { ...s.nodeEndedAt, [e.agent_id]: Date.now() },
+            // Un agent qui a terminé n'écrit plus : son texte provisoire est retiré.
+            streams: without(s.streams, (k) => k === `${e.task_id}|${e.agent_id}`),
+          }
         case 'task_finished':
           return {
             taskStatus: { ...s.taskStatus, [e.task_id]: e.status },
             finishedCount: s.finishedCount + 1,
             approvalTick: s.approvalTick + 1,
-            streams: Object.fromEntries(Object.entries(s.streams).filter(([k]) => !k.startsWith(`${e.task_id}|`))),
+            streams: without(s.streams, (k) => k.startsWith(`${e.task_id}|`)),
+            // Une exécution arrêtée ou en échec ne laisse aucun agent « en cours ».
+            nodeStatus: Object.fromEntries(Object.entries(s.nodeStatus).map(([id, st]) => [id, st === 'running' && s.nodeTask[id] === e.task_id ? (e.status === 'succeeded' ? 'done' : 'error') : st])),
           }
       }
     }),
-  reset: () => set({ streams: {}, messages: [], steps: [], nodeStatus: {}, pairs: {}, taskStatus: {} }),
+  reset: () => set({ streams: {}, streamAt: {}, cutAt: {}, messages: [], steps: [], nodeStatus: {}, nodeTask: {}, nodeStartedAt: {}, nodeEndedAt: {}, pairs: {}, taskStatus: {}, consoleAgent: null }),
 }))
+
+/**
+ * Reconstitue l'état en direct des exécutions déjà en cours : sans cela, une interface (re)chargée en
+ * cours de route ne montrait aucun agent au travail avant le prochain démarrage d'agent.
+ */
+async function hydrateLive(): Promise<void> {
+  const running = (await api.taskList(100)).filter((t) => t.status === 'running')
+  for (const task of running) {
+    const steps = await api.taskSteps(task.id)
+    const last = new Map<string, AgentStep>()
+    const first = new Map<string, AgentStep>()
+    for (const s of steps) {
+      if (s.kind === 'usage') continue
+      if (s.kind === 'input') first.set(s.agent_id, s)
+      last.set(s.agent_id, s)
+    }
+    useLiveStore.setState((s) => {
+      const known = new Set(s.steps.map((x) => x.id))
+      const next = { nodeStatus: { ...s.nodeStatus }, nodeTask: { ...s.nodeTask }, nodeStartedAt: { ...s.nodeStartedAt } }
+      for (const [agentId, step] of last) {
+        // Un événement reçu entre-temps fait foi.
+        if (next.nodeStatus[agentId]) continue
+        next.nodeStatus[agentId] = step.kind === 'final' ? 'done' : 'running'
+        next.nodeTask[agentId] = task.id
+        next.nodeStartedAt[agentId] = new Date((first.get(agentId) ?? step).created_at).getTime()
+      }
+      return { ...next, steps: [...steps.filter((x) => !known.has(x.id)), ...s.steps].slice(-2000) }
+    })
+  }
+}
+
+// Un rechargement à chaud de ce module créerait un second store, que l'abonnement existant n'alimente pas :
+// l'interface resterait figée. En développement, on recharge donc la page entière.
+if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())
 
 /** Abonne le store aux événements `forge:event` du backend (appelé une fois au démarrage). */
 export function startLiveListener(): Promise<() => void> {
+  void hydrateLive().catch(() => undefined)
   return listen<BusEvent>('forge:event', (ev) => {
     const e = ev.payload
     useLiveStore.getState().handle(e)

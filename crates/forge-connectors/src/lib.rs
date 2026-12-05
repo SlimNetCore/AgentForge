@@ -6,6 +6,7 @@ pub mod docker;
 pub mod error;
 pub mod forge;
 pub mod git;
+mod harness_tools;
 pub mod github;
 pub mod gitlab;
 mod http;

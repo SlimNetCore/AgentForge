@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { api, errorMessage } from '@/lib/api'
+import { PROVIDERS } from '@/lib/providers'
 import { TEMPLATES, type PipelineTemplate } from '@/lib/templates'
 import type { LlmProvider } from '@/lib/types'
 import { edgeLabel } from '@/lib/ui'
@@ -13,11 +14,6 @@ import { useAppStore } from '@/stores/app'
 
 import { ModelPicker } from './ModelPicker'
 
-const PROVIDERS = [
-  { value: 'anthropic' as const, label: 'Anthropic' },
-  { value: 'openai' as const, label: 'OpenAI' },
-  { value: 'ollama' as const, label: 'Ollama (local)' },
-]
 
 /** Bibliothèque de pipelines prêts à l'emploi : crée les agents, leurs permissions d'outils et les liens. */
 export function TemplatesDialog({ onCreated }: { onCreated: (pipelineId: string) => void }) {

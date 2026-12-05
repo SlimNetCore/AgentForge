@@ -24,6 +24,63 @@ pub struct Db {
     pool: SqlitePool,
 }
 
+/// La table `agents` d'origine limitait `provider` à trois valeurs par une contrainte CHECK, que SQLite ne
+/// sait pas modifier : la table est reconstruite une fois, sans cette contrainte (le type Rust `LlmProvider`
+/// valide déjà la valeur). Ajouter un fournisseur ne demande donc plus de toucher à la base.
+///
+/// Les clés étrangères sont coupées le temps de l'opération : sinon supprimer l'ancienne table effacerait en
+/// cascade tout ce qui référence un agent. C'est la procédure documentée par SQLite ; elle ne peut pas vivre
+/// dans une migration, car ce réglage est sans effet à l'intérieur d'une transaction.
+async fn relax_provider_check(pool: &SqlitePool) -> DbResult<()> {
+    let (sql,): (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").fetch_one(pool).await?;
+    if !sql.contains("provider IN") {
+        return Ok(());
+    }
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await?;
+    let rebuilt = async {
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        sqlx::query(
+            "CREATE TABLE agents_new (
+                id             TEXT PRIMARY KEY NOT NULL,
+                name           TEXT NOT NULL,
+                role           TEXT NOT NULL,
+                system_prompt  TEXT NOT NULL DEFAULT '',
+                provider       TEXT NOT NULL,
+                model          TEXT NOT NULL,
+                temperature    REAL NOT NULL DEFAULT 0.2,
+                max_iterations INTEGER NOT NULL DEFAULT 10 CHECK (max_iterations > 0),
+                pos_x          REAL NOT NULL DEFAULT 0,
+                pos_y          REAL NOT NULL DEFAULT 0,
+                created_at     TEXT NOT NULL,
+                updated_at     TEXT NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agents_new (id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at)
+             SELECT id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at FROM agents",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE agents").execute(&mut *tx).await?;
+        sqlx::query("ALTER TABLE agents_new RENAME TO agents").execute(&mut *tx).await?;
+        // Aucune référence ne doit être orpheline après l'échange ; sinon tout est annulé.
+        let broken = sqlx::query("PRAGMA foreign_key_check").fetch_all(&mut *tx).await?;
+        if !broken.is_empty() {
+            return Err(sqlx::Error::Protocol(format!("agents rebuild left {} broken foreign key(s)", broken.len())));
+        }
+        tx.commit().await
+    }
+    .await;
+    // Rétabli dans tous les cas : la connexion retourne dans le pool.
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
+    rebuilt?;
+    tracing::info!("agents table rebuilt without the provider CHECK constraint");
+    Ok(())
+}
+
 impl Db {
     /// Ouvre (ou crée) la base sur disque et applique les migrations.
     pub async fn open(path: &Path) -> DbResult<Self> {
@@ -55,6 +112,7 @@ impl Db {
             .connect_with(opts)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
+        relax_provider_check(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -74,6 +132,16 @@ impl Db {
         sqlx::query("VACUUM INTO ?").bind(dest.to_string_lossy().as_ref()).execute(&self.pool).await?;
         Ok(())
     }
+}
+
+/// Nombre d'agents et de pipelines d'un fichier de base (ouvert en lecture seule), sans le toucher.
+pub async fn file_content_counts(path: &Path) -> DbResult<(i64, i64)> {
+    use sqlx::Connection;
+    let opts = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await?;
+    let agents: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM agents").fetch_one(&mut conn).await?;
+    let pipelines: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM pipelines").fetch_one(&mut conn).await?;
+    Ok((agents.0, pipelines.0))
 }
 
 /// Enregistre l'extension `sqlite-vec` (tables virtuelles `vec0`) pour toutes les connexions

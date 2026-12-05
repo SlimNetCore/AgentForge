@@ -187,8 +187,25 @@ pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> Command
     use std::collections::HashMap;
 
     let root = std::path::PathBuf::from(dir.trim());
-    if dir.trim().is_empty() || !root.is_dir() {
+    if dir.trim().is_empty() || !root.exists() {
         return Err(CommandError::Invalid(format!("le dossier n'existe pas : {}", dir.trim())));
+    }
+    // Paquet AgentForge (fichier .agentforge.json ou dossier qui en contient) : import fidèle de toute la configuration.
+    let packages = crate::commands::package::find_packages(&root);
+    if !packages.is_empty() {
+        let mut report = ImportReport {
+            formats: vec![],
+            agents_created: vec![],
+            agents_reused: vec![],
+            skills_created: vec![],
+            skills_reused: vec![],
+            pipelines_created: vec![],
+            warnings: vec![],
+        };
+        for p in &packages {
+            crate::commands::package::import_package(&state, p, &mut report).await?;
+        }
+        return Ok(report);
     }
     let bundle = tokio::task::spawn_blocking(move || forge_skills::scan_dir(&root))
         .await
@@ -244,7 +261,7 @@ pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> Command
         for _ in 0..bundle.agents.len() {
             for (from, to, kind, _) in &full.edges {
                 let base = level.get(from).copied().unwrap_or(0);
-                let next = if *kind == EdgeKind::Review { base } else { base + 1 };
+                let next = if kind.is_loop_like() { base } else { base + 1 };
                 if let Some(l) = level.get_mut(to) {
                     *l = (*l).max(next);
                 }

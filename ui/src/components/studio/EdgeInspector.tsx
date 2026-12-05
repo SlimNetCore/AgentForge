@@ -57,9 +57,9 @@ export function EdgeInspector({ edge, agents, onChanged }: Props) {
           <SimpleSelect<EdgeKind> value={edge.kind} onChange={(k) => void replace(k, edge.max_iterations)} options={EDGE_KINDS} />
           <p className="text-xs text-muted-foreground">{hint}</p>
         </div>
-        {edge.kind === 'review' && (
+        {(edge.kind === 'review' || edge.kind === 'loop' || edge.kind === 'dialogue') && (
           <div className="grid gap-1.5">
-            <Label htmlFor="edge-iter">Itérations max. (garde-fou)</Label>
+            <Label htmlFor="edge-iter">{edge.kind === 'dialogue' ? 'Tours d’échange max.' : 'Itérations max. (garde-fou)'}</Label>
             <Input
               id="edge-iter"
               type="number"
@@ -73,7 +73,27 @@ export function EdgeInspector({ edge, agents, onChanged }: Props) {
             />
           </div>
         )}
-        {edge.kind !== 'review' && (
+        {(edge.kind === 'loop' || edge.kind === 'dialogue') && (
+          <div className="grid gap-1.5">
+            <Label htmlFor="edge-stop">Condition d’arrêt</Label>
+            <Input
+              id="edge-stop"
+              key={cond}
+              defaultValue={condText}
+              placeholder={edge.kind === 'loop' ? 'Ex. : TESTS OK (défaut : APPROVED)' : 'Ex. : ACCORD (facultatif)'}
+              onBlur={(e) => {
+                const v = e.target.value.trim()
+                if (v !== condText) void replace(edge.kind, edge.max_iterations, v ? `contains:${v}` : null)
+              }}
+            />
+            <p className="text-xs text-muted-foreground">
+              {edge.kind === 'loop'
+                ? `${name(edge.to_agent_id)} traite le travail de ${name(edge.from_agent_id)} ; tant que sa réponse ne contient pas ce texte, ${name(edge.from_agent_id)} reprend son travail avec ce retour. Atteindre la limite de tours garde le dernier résultat (pas d’échec).`
+                : `${name(edge.from_agent_id)} et ${name(edge.to_agent_id)} se répondent à tour de rôle jusqu’à ce qu’une réponse contienne ce texte (ou jusqu’à la limite). Demandez-leur de l’écrire quand ils sont d’accord.`}
+            </p>
+          </div>
+        )}
+        {edge.kind !== 'review' && edge.kind !== 'loop' && edge.kind !== 'dialogue' && (
           <div className="grid gap-1.5">
             <Label>Condition (branche)</Label>
             <SimpleSelect<CondMode>

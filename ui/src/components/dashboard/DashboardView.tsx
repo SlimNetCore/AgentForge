@@ -1,3 +1,4 @@
+import { PipelineUsageCard } from './PipelineUsageCard'
 import { Activity, Brain, CheckCircle2, Workflow } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -85,7 +86,7 @@ export function DashboardView() {
 
   return (
     <div className="h-full overflow-y-auto p-5">
-      <div className="mx-auto flex max-w-6xl flex-col gap-5">
+      <div className="flex flex-col gap-5">
         {error && <p className="text-sm text-destructive">{error}</p>}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <Stat icon={<Workflow className="size-4" />} label="Pipelines actifs" value={`${stats?.pipelines_enabled ?? 0}`} hint={`${stats?.pipelines_total ?? 0} au total · ${agents.length} agents`} />
@@ -116,7 +117,7 @@ export function DashboardView() {
           </Card>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+        <div className="grid grid-cols-1 gap-4 [&>*]:min-w-0">
           <Card size="sm">
             <CardHeader>
               <CardTitle>Tâches récentes</CardTitle>
@@ -140,7 +141,7 @@ export function DashboardView() {
                         const st = statusOf(t)
                         return (
                           <tr key={t.id} className="cursor-pointer border-t hover:bg-accent/50" onClick={() => setDetail(t)}>
-                            <td className="max-w-64 truncate py-1.5 pr-3">
+                            <td className="max-w-xl truncate py-1.5 pr-3">
                               {t.external_ref && <span className="mr-1 text-muted-foreground">{t.external_ref}</span>}
                               {t.title}
                             </td>
@@ -159,11 +160,11 @@ export function DashboardView() {
             </CardContent>
           </Card>
 
-          <div className="lg:col-span-3">
+          <div>
             <ActivityCharts agents={agents} agentStats={agentStats} />
           </div>
 
-          <Card size="sm" className="lg:col-span-3">
+          <Card size="sm">
             <CardHeader>
               <CardTitle>Statistiques par agent</CardTitle>
             </CardHeader>
@@ -203,7 +204,9 @@ export function DashboardView() {
             </CardContent>
           </Card>
 
-          <Card size="sm" className="max-h-[28rem] lg:col-span-2">
+          <PipelineUsageCard pipelines={pipelines} />
+
+          <Card size="sm" className="max-h-[28rem]">
             <CardHeader>
               <CardTitle>Décisions autonomes des agents</CardTitle>
             </CardHeader>

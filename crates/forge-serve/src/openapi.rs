@@ -120,7 +120,7 @@ pub fn spec(config: &AppConfig, protected: bool) -> Value {
                 }},
                 "Agent": { "type": "object", "properties": {
                     "id": { "type": "string" }, "name": { "type": "string" }, "role": { "type": "string" },
-                    "provider": { "type": "string", "enum": ["anthropic", "openai", "ollama"] },
+                    "provider": { "type": "string", "enum": ["anthropic", "openai", "ollama", "gemini", "claude_code"] },
                     "model": { "type": "string" },
                     "knowledge_bases": { "type": "array", "items": reference("KnowledgeBase") }
                 }},

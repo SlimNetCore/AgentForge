@@ -19,8 +19,26 @@ export type AdviceAction =
   | { type: 'set_review_iterations'; edge: PipelineEdge; value: number; label: string }
   | { type: 'set_timeout'; agentId: string; seconds: number; label: string }
   | { type: 'set_mcp'; agentId: string; servers: string[]; label: string }
-  | { type: 'add_mcp'; agentIds: string[]; server: McpServer; label: string }
+  /** `others` : les autres agents du pipeline, qui doivent garder leurs serveurs actuels. */
+  | { type: 'add_mcp'; agentIds: string[]; others: string[]; server: McpServer; label: string }
   | { type: 'parallelize'; edge: PipelineEdge; sources: string[]; label: string }
+  | { type: 'set_iterations'; agentIds: string[]; value: number; label: string }
+  | { type: 'remove_agent'; agentId: string; label: string }
+  | { type: 'set_tools'; agentId: string; tools: string[]; label: string }
+  | { type: 'reject_skills'; skills: { id: string; name: string }[]; label: string }
+  | { type: 'set_model'; agentId: string; model: string; label: string }
+  | { type: 'batch'; actions: AdviceAction[]; summary: string; label: string }
+
+/** Texte dont la plateforme peut proposer une version plus courte, à valider avant enregistrement. */
+export interface RewriteTarget {
+  kind: 'skill' | 'prompt'
+  /** Identifiant du skill, ou de l'agent pour ses instructions. */
+  id: string
+  name: string
+  /** Agent dont le modèle rédige la proposition. */
+  agentId: string
+  tokens: number
+}
 
 export interface Advice {
   id: string
@@ -34,6 +52,8 @@ export interface Advice {
   /** Gain attendu, en clair. */
   gain?: string
   action?: AdviceAction
+  /** Textes à raccourcir : la proposition est rédigée par un modèle, puis validée par l'utilisateur. */
+  rewrite?: RewriteTarget[]
 }
 
 export interface AdvisorInput {
@@ -45,11 +65,17 @@ export interface AdvisorInput {
   toolPolicy: Record<string, string[] | null>
   /** Nombre d'outils réellement présentés à l'agent. */
   toolCount: Record<string, number>
+  /** Noms des outils présentés à l'agent. */
+  toolNames: Record<string, string[]>
+  /** Par agent : nombre d'appels de chaque outil dans l'historique des exécutions. */
+  toolUsage: Record<string, Record<string, number>>
   /** Connexions de l'agent, dont ses serveurs MCP (`mcp:<nom>`, `mcp:-` = aucun, aucune entrée = tous). */
   connections: Record<string, string[]>
   options: Record<string, AgentOptions>
   stats: AgentStat[]
   mcpServers: McpServer[]
+  /** Modèles disponibles par fournisseur ; liste vide si le fournisseur n'a pas répondu. */
+  models: Record<string, string[]>
 }
 
 export interface AdvisorReport {
@@ -68,6 +94,8 @@ const MCP_NONE = 'mcp:-'
 export const tokensOf = (text: string): number => Math.round(text.length / 4)
 /** Coût approximatif de la définition d'un outil, envoyée à chaque appel du modèle. */
 const TOOL_TOKENS = 150
+/** Limite d'étapes proposée : assez haute pour un agent qui écrit du code, assez basse pour borner un dérapage. */
+const STEP_LIMIT = 40
 const nf = (n: number) => Math.round(n).toLocaleString('fr-FR')
 const fold = (s: string) =>
   s
@@ -107,6 +135,82 @@ export const MCP_CATALOG: { server: McpServer; purpose: string; needs: string; k
   },
 ]
 
+/** Outils de lecture gardés d'office : sans eux un agent ne peut même plus consulter son contexte. */
+const BASIC_TOOLS = /^(fs_read|fs_list|fs_search|knowledge_search)$/
+
+/**
+ * Liste d'outils proposée à un agent, d'après son historique : ceux qu'il a réellement appelés, les outils de
+ * lecture de base, et ceux des serveurs MCP qui lui sont attribués ou conseillés. `null` sans historique :
+ * rien ne permet alors de dire lesquels lui servent.
+ */
+function usedTools(a: Agent, input: AdvisorInput): string[] | null {
+  const usage = input.toolUsage[a.id] ?? {}
+  if (Object.keys(usage).length === 0) return null
+  const mine = (input.connections[a.id] ?? []).filter((c) => c.startsWith(MCP) && c !== MCP_NONE).map((c) => c.slice(MCP.length))
+  const text = profile(a)
+  const wanted = MCP_CATALOG.filter((e) => e.keywords.test(text)).map((e) => e.aliases)
+  // Même nettoyage que le nom d'outil côté serveur : `mcp__<serveur>__<outil>`.
+  const serverOf = (tool: string) => /^mcp__(.+?)__/.exec(tool)?.[1] ?? null
+  const keep = (input.toolNames[a.id] ?? []).filter((t) => {
+    if (usage[t] || BASIC_TOOLS.test(t)) return true
+    const server = serverOf(t)
+    if (!server) return false
+    return mine.some((m) => m.replace(/[^A-Za-z0-9_-]/g, '_') === server) || wanted.some((w) => w.test(server.toLowerCase()))
+  })
+  return keep.length > 0 && keep.length < (input.toolNames[a.id] ?? []).length ? keep : null
+}
+
+/**
+ * Sans historique : liste déduite du rôle et des textes de l'agent. Les outils de lecture, ceux que ses
+ * instructions ou ses skills citent, l'écriture pour qui produit, et les familles (git, tickets, PR, web,
+ * tests) dont son profil parle. Moins sûr que l'usage réel.
+ */
+function guessedTools(a: Agent, input: AdvisorInput): string[] | null {
+  const names = input.toolNames[a.id] ?? []
+  const skills = input.skills[a.id] ?? []
+  const text = fold(`${a.name} ${a.role} ${a.system_prompt} ${skills.map((s) => s.content).join(' ')}`)
+  const mine = (input.connections[a.id] ?? []).filter((c) => c.startsWith(MCP) && c !== MCP_NONE).map((c) => c.slice(MCP.length))
+  const wanted = MCP_CATALOG.filter((e) => e.keywords.test(profile(a))).map((e) => e.aliases)
+  const families: [RegExp, RegExp][] = [
+    [/^git_/, /\bgit\b|commit|branche|branch/],
+    [/^issue_/, /ticket|issue|jira/],
+    [/^(pr_|repo_)/, /pull request|merge request|\bpr\b|\bmr\b/],
+    [/^web_/, /\bweb\b|internet|recherche en ligne|documentation/],
+    [/^run_tests$/, /test/],
+    [/^source_/, /source|document/],
+    [/^(generate_image|svg_to_png)$/, /image|illustration|svg/],
+    [/^create_pdf$/, /pdf/],
+  ]
+  const keep = names.filter((t) => {
+    if (BASIC_TOOLS.test(t) || text.includes(t.toLowerCase())) return true
+    const server = /^mcp__(.+?)__/.exec(t)?.[1]
+    if (server) return mine.some((m) => m.replace(/[^A-Za-z0-9_-]/g, '_') === server) || wanted.some((w) => w.test(server.toLowerCase()))
+    if (t === 'fs_write') return !looksReviewer(a)
+    return families.some(([tool, hint]) => tool.test(t) && hint.test(text))
+  })
+  return keep.length > 0 && keep.length < names.length ? keep : null
+}
+
+/** Modèle plus léger du même fournisseur, s'il figure dans la liste des modèles disponibles. */
+function lighterModel(model: string, available: string[]): string | null {
+  const m = model.toLowerCase()
+  const swaps: [RegExp, string][] = [
+    [/opus|fable|mythos/, 'sonnet'],
+    [/gpt-5(?!.*(mini|nano))/, 'mini'],
+    [/^o3(?!-mini)/, 'mini'],
+  ]
+  for (const [heavy, light] of swaps) {
+    if (!heavy.test(m)) continue
+    // D'abord le même identifiant, famille remplacée (même génération), sinon le plus récent de la famille légère.
+    const twin = light === 'sonnet' ? m.replace(heavy, light) : `${m}-${light}`
+    const found = available.find((x) => x.toLowerCase() === twin)
+    if (found) return found
+    const family = available.filter((x) => x.toLowerCase().includes(light) && (light === 'sonnet' || x.toLowerCase().startsWith(m.split('-').slice(0, 2).join('-'))))
+    return family.sort().pop() ?? null
+  }
+  return null
+}
+
 const looksReviewer = (a: Agent) => /review|relect|relir|correct|audit|valid|critique|\bqa\b/.test(fold(`${a.name} ${a.role}`))
 
 /** Ce que fait l'agent, pour y chercher des indices : son nom, son rôle et le début de ses instructions (la suite cite trop de sujets annexes). */
@@ -120,7 +224,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
   const name = (id: string) => byId.get(id)?.name ?? '?'
   const stat = new Map(input.stats.map((s) => [s.agent_id, s]))
   const flow = edges.filter((e) => byId.has(e.from_agent_id) && byId.has(e.to_agent_id))
-  const forward = flow.filter((e) => e.kind !== 'review')
+  const forward = flow.filter((e) => !['review', 'loop', 'dialogue'].includes(e.kind))
   const out = (id: string) => forward.filter((e) => e.from_agent_id === id)
   const inc = (id: string) => forward.filter((e) => e.to_agent_id === id)
 
@@ -141,9 +245,10 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         category: 'tokens',
         level: skillTokens > 6000 ? 'high' : 'medium',
         agentId: a.id,
-        title: `${a.name} : ${skills.length} skills, environ ${nf(skillTokens)} jetons à chaque appel`,
-        detail: `Tous les skills attribués sont recopiés en entier dans les instructions, à chaque appel du modèle. Les plus lourds : ${biggest.map((s) => `${s.name} (${nf(tokensOf(s.content))})`).join(', ')}. Retirez ceux qui ne servent pas à cet agent, et raccourcissez les autres dans l’éditeur de skills.`,
-        gain: `jusqu’à ${nf(skillTokens)} jetons par appel`,
+        title: `${a.name} : ${skills.length} skill${skills.length > 1 ? 's' : ''}, environ ${nf(skillTokens)} jetons à chaque appel`,
+        detail: `Tous les skills attribués sont recopiés en entier dans les instructions, à chaque appel du modèle. Les plus lourds : ${biggest.map((s) => `${s.name} (${nf(tokensOf(s.content))})`).join(', ')}. La plateforme peut rédiger une version plus courte de chacun, sans retirer de règle : vous comparez l’avant et l’après, puis vous validez.`,
+        gain: `souvent 30 à 50 % de ${nf(skillTokens)} jetons par appel, pour tous les agents qui utilisent ces skills`,
+        rewrite: [...skills].filter((s) => tokensOf(s.content) >= 400).sort((x, y) => y.content.length - x.content.length).map((s) => ({ kind: 'skill' as const, id: s.id, name: s.name, agentId: a.id, tokens: tokensOf(s.content) })),
       })
     }
     const learned = skills.filter((s) => s.origin === 'learned')
@@ -156,6 +261,12 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         title: `${a.name} : ${learned.length} skills appris s’accumulent`,
         detail: `Chaque exécution peut ajouter un skill appris, et tous restent envoyés à chaque appel (environ ${nf(learned.reduce((n, s) => n + tokensOf(s.content), 0))} jetons). Plusieurs décrivent souvent la même leçon : gardez le meilleur, fusionnez ou rejetez les autres dans l’onglet Skills.`,
         gain: 'moins de jetons et des consignes moins contradictoires',
+        action: {
+          type: 'reject_skills',
+          // Les deux leçons les plus récentes sont gardées ; les autres restent dans l'onglet Skills, à réapprouver au besoin.
+          skills: [...learned].sort((x, y) => y.created_at.localeCompare(x.created_at)).slice(2).map((s) => ({ id: s.id, name: s.name })),
+          label: 'Garder les 2 plus récents',
+        },
       })
     }
     if (prompt > 2500) {
@@ -167,11 +278,14 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         title: `${a.name} : instructions longues (environ ${nf(prompt)} jetons)`,
         detail: 'Les instructions sont renvoyées à chaque appel du modèle, donc multipliées par le nombre d’étapes de l’agent. Gardez le rôle, les règles et le format de sortie ; déplacez les procédures détaillées dans un skill attribué seulement aux agents qui en ont besoin.',
         gain: 'quelques centaines à quelques milliers de jetons par appel',
+        rewrite: [{ kind: 'prompt', id: a.id, name: `Instructions de ${a.name}`, agentId: a.id, tokens: prompt }],
       })
     }
     const policy = input.toolPolicy[a.id]
     const count = input.toolCount[a.id] ?? 0
     if (policy == null && count > 12) {
+      const used = usedTools(a, input)
+      const kept = used ?? guessedTools(a, input)
       advice.push({
         id: `tools-${a.id}`,
         group: 'tools',
@@ -179,11 +293,12 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         level: count > 25 ? 'high' : 'medium',
         agentId: a.id,
         title: `${a.name} : ${count} outils présentés, aucun filtre`,
-        detail: `La définition de chaque outil est envoyée à chaque appel (environ ${nf(count * TOOL_TOKENS)} jetons ici). Limitez l’agent aux outils de son rôle dans son onglet Outils : il choisira aussi plus vite et se trompera moins.`,
-        gain: `environ ${nf(Math.max(0, count - 8) * TOOL_TOKENS)} jetons par appel en gardant 8 outils`,
+        detail: `La définition de chaque outil est envoyée à chaque appel (environ ${nf(count * TOOL_TOKENS)} jetons ici). ${used ? `D’après l’historique, il n’en a appelé que ${Object.keys(input.toolUsage[a.id] ?? {}).length} : la plateforme peut le limiter à ceux-là, aux outils de lecture de base et à ceux de ses serveurs MCP.` : kept ? 'Il n’a pas encore d’historique d’appels : la liste proposée est déduite de son rôle, de ses instructions et de ses skills (lecture, outils cités, écriture s’il produit, serveurs MCP de son rôle). Elle est moins sûre qu’une liste fondée sur l’usage : relisez-la à la validation.' : 'Il n’a pas d’historique d’appels et son rôle ne permet pas d’écarter d’outil : réglez la liste dans son onglet Outils.'}`,
+        gain: `environ ${nf(Math.max(0, count - (kept?.length ?? 8)) * TOOL_TOKENS)} jetons par appel en gardant ${kept?.length ?? 8} outils`,
+        action: kept ? { type: 'set_tools', agentId: a.id, tools: kept, label: used ? `Garder ${kept.length} outils` : `Garder ${kept.length} outils (d’après le rôle)` } : undefined,
       })
     }
-    if (a.max_iterations > 25) {
+    if (a.max_iterations > STEP_LIMIT) {
       advice.push({
         id: `iterations-${a.id}`,
         group: 'iterations',
@@ -191,23 +306,27 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         level: 'low',
         agentId: a.id,
         title: `${a.name} : jusqu’à ${nf(a.max_iterations)} étapes autorisées`,
-        detail: 'Un agent qui tourne en rond consomme jusqu’à cette limite, et chaque étape renvoie tout l’historique de l’échange. Une limite de 12 à 20 étapes suffit à la plupart des rôles et borne le coût d’un dérapage.',
+        detail: `Un agent qui tourne en rond consomme jusqu’à cette limite, et chaque étape renvoie tout l’historique de l’échange. ${STEP_LIMIT} étapes suffisent à la plupart des rôles et bornent le coût d’un dérapage.`,
+        action: { type: 'set_iterations', agentIds: [a.id], value: STEP_LIMIT, label: `Limiter à ${STEP_LIMIT} étapes` },
       })
     }
     if (/opus|fable|mythos|gpt-5(?!.*(mini|nano))|o3(?!-mini)/.test(a.model.toLowerCase()) && /relect|review|correct|resum|traduc/.test(fold(a.name))) {
+      const lighter = lighterModel(a.model, input.models[a.provider] ?? [])
       advice.push({
         id: `model-${a.id}`,
         category: 'tokens',
         level: 'medium',
         agentId: a.id,
         title: `${a.name} : modèle haut de gamme pour une tâche de relecture ou de mise en forme`,
-        detail: `Il utilise « ${a.model} ». Relire, corriger, résumer ou classer se fait très bien avec un modèle plus léger du même fournisseur, plusieurs fois moins cher et plus rapide. Comparez les deux sur le banc d’essai de l’agent avant de changer.`,
+        detail: `Il utilise « ${a.model} ». Relire, corriger, résumer ou classer se fait très bien avec un modèle plus léger du même fournisseur, plusieurs fois moins cher et plus rapide. ${lighter ? `Proposition : « ${lighter} ».` : 'La liste des modèles du fournisseur n’a pas pu être lue : choisissez-le dans la fiche de l’agent.'} Le banc d’essai de l’agent permet de comparer les deux.`,
         gain: 'coût et durée de cet agent divisés par plusieurs',
+        action: lighter ? { type: 'set_model', agentId: a.id, model: lighter, label: `Passer à ${lighter}` } : undefined,
       })
     }
     const s = stat.get(a.id)
     if (s && s.runs > 0) {
-      if (s.rejections >= 2 && s.rejections >= s.runs / 2) {
+      // Sans boucle de revue dans le schéma actuel, ces rejets appartiennent au passé : rien à corriger.
+      if (s.rejections >= 2 && s.rejections >= s.runs / 2 && edges.some((e) => e.kind === 'review' && e.from_agent_id === a.id)) {
         advice.push({
           id: `rejected-${a.id}`,
           category: 'tokens',
@@ -385,6 +504,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         title: `${a.name} n’est relié à aucun autre agent`,
         detail: 'Il s’exécute quand même, seul, sur la demande de départ, et personne n’utilise son résultat. Reliez-le à l’agent qui en a besoin, ou retirez-le du pipeline.',
         gain: 'un agent de moins à exécuter',
+        action: { type: 'remove_agent', agentId: a.id, label: 'Retirer du pipeline' },
       })
     }
   }
@@ -471,7 +591,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
       level: entry.server.name === 'git' && targets.some(looksReviewer) ? 'high' : 'low',
       title: `Serveur MCP « ${entry.server.name} » conseillé pour ${targets.length} agent${targets.length > 1 ? 's' : ''}`,
       detail: `Utilité : ${entry.purpose}. Agents concernés : ${targets.map((t) => t.name).join(', ')}. Il n’est pas encore configuré. Commande : ${entry.server.command} ${entry.server.args.join(' ')} (nécessite ${entry.needs} sur ce poste ; le paquet est téléchargé au premier lancement).`,
-      action: { type: 'add_mcp', agentIds: targets.map((t) => t.id), server: entry.server, label: 'Ajouter et attribuer' },
+      action: { type: 'add_mcp', agentIds: targets.map((t) => t.id), others: agents.filter((a) => !targets.includes(a)).map((a) => a.id), server: entry.server, label: 'Ajouter et attribuer' },
     })
   }
 
@@ -481,6 +601,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
     const items = advice.filter((x) => x.group === group)
     if (items.length < 3) continue
     const names = items.map((x) => name(x.agentId ?? '')).join(', ')
+    const toolActions = items.map((x) => x.action).filter((x): x is AdviceAction => x?.type === 'set_tools')
     for (const x of items) advice.splice(advice.indexOf(x), 1)
     merged.push(
       group === 'tools'
@@ -491,13 +612,15 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
             title: `${items.length} agents reçoivent tous les outils, sans filtre`,
             detail: `La définition de chaque outil est envoyée à chaque appel du modèle, qu’il serve ou non au rôle. Agents concernés : ${names}. Dans l’onglet Outils de chaque agent, gardez ceux de son rôle (un relecteur n’a pas besoin d’écrire des fichiers) : il choisira aussi plus vite et se trompera moins.`,
             gain: `environ ${nf(items.reduce((n, x) => n + Math.max(0, (input.toolCount[x.agentId ?? ''] ?? 0) - 8) * TOOL_TOKENS, 0))} jetons par tour complet en gardant 8 outils par agent`,
+            action: toolActions.length > 0 ? { type: 'batch', actions: toolActions, summary: `Limite ${toolActions.length} agent${toolActions.length > 1 ? 's' : ''} aux outils qu’ils ont réellement appelés, aux outils de lecture de base et à ceux de leurs serveurs MCP. Les agents sans historique ne sont pas touchés.`, label: `Filtrer les outils de ${toolActions.length} agent${toolActions.length > 1 ? 's' : ''}` } : undefined,
           }
         : {
             id: 'iterations-all',
             category: 'tokens',
             level: 'medium',
             title: `${items.length} agents sans vraie limite d’étapes`,
-            detail: `Un agent qui tourne en rond consomme jusqu’à sa limite, et chaque étape renvoie tout l’historique de l’échange. Agents concernés : ${names}. Une limite de 12 à 20 étapes suffit à la plupart des rôles et borne le coût d’un dérapage ; elle se règle dans la fiche de chaque agent.`,
+            detail: `Un agent qui tourne en rond consomme jusqu’à sa limite, et chaque étape renvoie tout l’historique de l’échange. Agents concernés : ${names}. ${STEP_LIMIT} étapes suffisent à la plupart des rôles et bornent le coût d’un dérapage ; la limite reste réglable dans la fiche de chaque agent.`,
+            action: { type: 'set_iterations', agentIds: items.map((x) => x.agentId ?? ''), value: STEP_LIMIT, label: `Limiter à ${STEP_LIMIT} étapes` },
           },
     )
   }

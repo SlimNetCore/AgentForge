@@ -82,6 +82,18 @@ impl Workspace {
         Ok(tokio::fs::write(path, content).await?)
     }
 
+    /// Ajoute à la fin d'un fichier (créé au besoin) : permet d'écrire un long fichier en plusieurs appels.
+    pub async fn append_file(&self, rel: &str, content: &str) -> ConnectorResult<()> {
+        use tokio::io::AsyncWriteExt;
+        let path = self.resolve(rel).await?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut file = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
+        file.write_all(content.as_bytes()).await?;
+        Ok(file.flush().await?)
+    }
+
     /// Liste un dossier (noms ; `/` final pour les sous-dossiers), `.git` exclu.
     pub async fn list_dir(&self, rel: &str) -> ConnectorResult<Vec<String>> {
         let mut rd = tokio::fs::read_dir(self.resolve(rel).await?).await?;

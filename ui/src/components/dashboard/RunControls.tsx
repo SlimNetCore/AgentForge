@@ -53,7 +53,7 @@ export function ApprovalPanel({ approval, agents, onDone }: { approval: PendingA
   const [error, setError] = useState<string | null>(null)
   useEffect(() => setText(approval.content), [approval.content])
 
-  const name = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent'
+  const name = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
   const edited = text !== approval.content
 
   const decide = async (approve: boolean) => {

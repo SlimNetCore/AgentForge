@@ -11,7 +11,10 @@ import type { ExportFile, ExportTarget } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
-const TARGETS: { value: ExportTarget; label: string; hint: string }[] = [
+type Target = ExportTarget | 'agentforge'
+
+const TARGETS: { value: Target; label: string; hint: string }[] = [
+  { value: 'agentforge', label: 'Paquet AgentForge (tout)', hint: 'Un fichier .agentforge.json : agents, skills, MCP, connexions, espace de travail, réglages. Se réimporte tel quel dans AgentForge.' },
   { value: 'claude', label: 'Claude Code', hint: '.claude/agents, .claude/skills, .claude/commands' },
   { value: 'copilot', label: 'GitHub Copilot', hint: '.github/agents, .github/skills, .github/prompts' },
   { value: 'opencode', label: 'OpenCode', hint: '.opencode/agents, .opencode/skills, .opencode/commands' },
@@ -21,7 +24,8 @@ const TARGETS: { value: ExportTarget; label: string; hint: string }[] = [
 export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: boolean; onOpenChange: (o: boolean) => void; initialPipelineId: string | null }) {
   const pipelines = useAppStore((s) => s.pipelines)
   const [selected, setSelected] = useState<string[]>([])
-  const [target, setTarget] = useState<ExportTarget>('claude')
+  const [target, setTarget] = useState<Target>('agentforge')
+  const [includeEnv, setIncludeEnv] = useState(false)
   const [files, setFiles] = useState<ExportFile[]>([])
   const [shown, setShown] = useState<string | null>(null)
   const [dest, setDest] = useState('')
@@ -43,8 +47,8 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
       return
     }
     let cancelled = false
-    api
-      .pipelineExportPreview(selected, target)
+    const load = target === 'agentforge' ? api.packagePreview(selected, includeEnv).then((content): ExportFile[] => [{ path: 'paquet.agentforge.json', content }]) : api.pipelineExportPreview(selected, target)
+    load
       .then((f) => {
         if (cancelled) return
         setFiles(f)
@@ -55,7 +59,7 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
     return () => {
       cancelled = true
     }
-  }, [open, selected, target])
+  }, [open, selected, target, includeEnv])
 
   const toggle = (id: string) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
   const current = files.find((f) => f.path === shown)
@@ -64,7 +68,7 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
     setBusy(true)
     setError(null)
     try {
-      setDone(await api.pipelineExport(selected, target, dest))
+      setDone(target === 'agentforge' ? await api.packageExport(selected, includeEnv, dest) : await api.pipelineExport(selected, target, dest))
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -77,7 +81,7 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
       <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-3 overflow-hidden sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>Exporter des pipelines</DialogTitle>
-          <DialogDescription>Génère les agents, skills et commandes dans le format de l’outil choisi. Les skills sont adaptés (noms d’outils, modèles).</DialogDescription>
+          <DialogDescription>« Paquet AgentForge » exporte toute la configuration pour la rejouer ici ou sur une autre machine. Les autres formats génèrent agents, skills et commandes pour un outil tiers.</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-3 sm:grid-cols-2">
@@ -98,6 +102,16 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
             <p className="text-xs text-muted-foreground">{TARGETS.find((t) => t.value === target)?.hint}</p>
           </div>
         </div>
+
+        {target === 'agentforge' && (
+          <label className="flex items-start gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" className="mt-0.5" checked={includeEnv} onChange={(e) => setIncludeEnv(e.target.checked)} />
+            <span>
+              Inclure les variables d’environnement des serveurs MCP (peuvent contenir des jetons en clair). Les clés API et les jetons du trousseau ne sont jamais exportés ; les bases de connaissances
+              ne sont pas incluses (à réindexer).
+            </span>
+          </label>
+        )}
 
         <div className="grid min-h-0 flex-1 gap-3 sm:grid-cols-[260px_1fr]">
           <ul className="max-h-[34vh] overflow-y-auto rounded-md border p-1 sm:max-h-none">
@@ -121,7 +135,7 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
         </div>
 
         <div className="grid gap-1.5">
-          <Label htmlFor="export-dest">Dossier du projet cible (racine)</Label>
+          <Label htmlFor="export-dest">{target === 'agentforge' ? 'Dossier où écrire le paquet' : 'Dossier du projet cible (racine)'}</Label>
           <div className="flex gap-2">
             <FolderInput id="export-dest" value={dest} onChange={setDest} placeholder="Dossier du projet cible" />
             <Button disabled={busy || !dest.trim() || files.length === 0} onClick={() => void run()}>

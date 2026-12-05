@@ -71,6 +71,14 @@ export const api = {
 
   pipelineExportPreview: (pipelineIds: string[], target: ExportTarget) =>
     invoke<ExportFile[]>('pipeline_export_preview', { pipelineIds, target }),
+  packagePreview: (pipelineIds: string[], includeEnv: boolean) => invoke<string>('package_preview', { pipelineIds, includeEnv }),
+  packageExport: (pipelineIds: string[], includeEnv: boolean, dest: string) => invoke<string[]>('package_export', { pipelineIds, includeEnv, dest }),
+  packageList: (dir: string) => invoke<{ file: string; pipelines: string[]; agents: number; skills: number; exported_at: string }[]>('package_list', { dir }),
+  backupList: () => invoke<{ file: string; size: number; modified: string; agents: number; pipelines: number }[]>('backup_list'),
+  backupNow: () => invoke<string>('backup_now'),
+  backupRestore: (file: string) => invoke<void>('backup_restore', { file }),
+  systemStatus: () =>
+    invoke<{ disk_free_mb: number | null; agents: number; pipelines: number; best_backup: { file: string; size: number; modified: string; agents: number; pipelines: number } | null; restore_pending: boolean }>('system_status'),
   pipelineImport: (dir: string) => invoke<ImportReport>('pipeline_import', { dir }),
   pipelineExport: (pipelineIds: string[], target: ExportTarget, dest: string) =>
     invoke<string[]>('pipeline_export', { pipelineIds, target, dest }),
@@ -78,6 +86,8 @@ export const api = {
   // Tâches & dashboard
   taskList: (limit = 100) => invoke<Task[]>('task_list', { limit }),
   workspaceFile: (path: string, taskId?: string) => invoke<{ mime: string; data: string; size: number }>('workspace_file', { path, taskId: taskId ?? null }),
+  assistantSend: (provider: LlmProvider, model: string, history: { role: string; content: string }[], message: string) =>
+    invoke<Task>('assistant_send', { provider, model, history, message }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
   toolCatalog: (agentId?: string) => invoke<{ name: string; description: string }[]>('tool_catalog', { agentId: agentId ?? null }),
   agentConnectionsGet: (agentId: string) => invoke<string[]>('agent_connections_get', { agentId }),
@@ -92,9 +102,29 @@ export const api = {
   agentMemoryAdd: (agentId: string, content: string) => invoke<AgentMemory>('agent_memory_add', { agentId, content }),
   agentMemoryUpdate: (id: string, content: string) => invoke<void>('agent_memory_update', { id, content }),
   agentMemoryDelete: (id: string) => invoke<void>('agent_memory_delete', { id }),
+  pipelineUsage: () =>
+    invoke<
+      {
+        pipeline_id: string
+        runs: number
+        succeeded: number
+        failed: number
+        input_tokens: number
+        output_tokens: number
+        cost_usd: number | null
+        runs_last_7d: number
+        runs_prev_7d: number
+        cost_last_7d: number | null
+        cost_prev_7d: number | null
+      }[]
+    >('pipeline_usage'),
   agentStats: () => invoke<AgentStat[]>('agent_stats'),
+  /** Par agent : nombre d'appels de chaque outil dans l'historique. */
+  agentToolUsage: () => invoke<Record<string, Record<string, number>>>('agent_tool_usage'),
   evalJudge: (provider: LlmProvider, model: string, input: string, output: string, criteria: string) =>
     invoke<{ score: number; reason: string }>('eval_judge', { provider, model, input, output, criteria }),
+  /** Version plus courte d'un skill ou d'instructions, proposée par un modèle ; rien n'est enregistré. */
+  textCondense: (provider: LlmProvider, model: string, kind: 'skill' | 'prompt', text: string) => invoke<string>('text_condense', { provider, model, kind, text }),
   agentOptionsGet: (agentId: string) => invoke<AgentOptions>('agent_options_get', { agentId }),
   agentOptionsSet: (agentId: string, options: AgentOptions) => invoke<void>('agent_options_set', { agentId, options }),
   humanPending: () => invoke<HumanRequest[]>('human_pending'),

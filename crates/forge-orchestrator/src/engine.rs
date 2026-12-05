@@ -18,7 +18,11 @@ use ts_rs::TS;
 use crate::error::{OrchestratorError, OrchestratorResult};
 use crate::events::{BusEvent, MessageBus};
 use crate::executor::{AgentExecutor, AgentRequest};
-use crate::graph::{condition_holds, split_items, PipelineGraph};
+use crate::graph::{condition_holds, split_items, LoopMode, PipelineGraph, ReviewLink};
+
+/// Identité de l'orchestrateur du mode harnais : un agent virtuel, absent de la liste des agents de l'utilisateur.
+pub const ORCHESTRATOR_ID: &str = "platform-orchestrator";
+pub const ORCHESTRATOR_NAME: &str = "Orchestrateur AgentForge";
 
 struct RunCtx {
     task_id: String,
@@ -205,7 +209,7 @@ impl Orchestrator {
         let run = async {
             self.db.finish_task(&task.id, TaskStatus::Running, None, None).await?;
             self.bus.publish(BusEvent::NodeStarted { task_id: task.id.clone(), agent_id: agent_id.clone() });
-            let out = self.executor.execute(AgentRequest { task_id: task.id.clone(), agent, input }).await;
+            let out = self.executor.execute(AgentRequest { task_id: task.id.clone(), agent, input, delegates: None }).await;
             self.bus.publish(BusEvent::NodeFinished { task_id: task.id.clone(), agent_id: agent_id.clone(), success: out.is_ok() });
             out
         };
@@ -288,7 +292,11 @@ impl Orchestrator {
         let run = async {
             let _permit = self.permits.acquire().await.map_err(|e| OrchestratorError::Internal(e.to_string()))?;
             self.db.finish_task(&task.id, TaskStatus::Running, None, None).await?;
-            self.run_graph(task).await
+            if let Some(outputs) = self.run_harness(task).await? {
+                return Ok(outputs);
+            }
+            let outputs = self.run_graph(task, None).await?;
+            self.pursue_goal(task, outputs).await
         };
         // L'annulation abandonne le futur d'exécution : les agents en cours (JoinSet) sont interrompus.
         let result = tokio::select! {
@@ -317,7 +325,235 @@ impl Orchestrator {
         Ok(self.db.get_task(&task.id).await?)
     }
 
-    async fn run_graph(self: &Arc<Self>, task: &Task) -> OrchestratorResult<HashMap<String, String>> {
+    /// Mode harnais (réglage `pipeline_mode:<id>` : `{mode: "harness", model_from, max_turns, max_minutes}`). La
+    /// plateforme elle-même devient le chef d'orchestre : elle lit le pipeline (agents, rôles, skills, liens), repère
+    /// ses points d'entrée et de sortie, puis pilote le travail comme Claude Code ou OpenCode : elle délègue aux agents
+    /// du pipeline (en parallèle quand les tâches sont indépendantes), vérifie elle-même avec ses outils, renvoie le
+    /// travail refusé en correction, et continue jusqu'à ce que tout soit fait. Les objectifs viennent des skills.
+    /// Renvoie `None` si le pipeline n'est pas en mode harnais.
+    async fn run_harness(self: &Arc<Self>, task: &Task) -> OrchestratorResult<Option<HashMap<String, String>>> {
+        use forge_core::models::EdgeKind;
+        let Some(pipeline_id) = task.pipeline_id.as_deref() else { return Ok(None) };
+        let cfg = self.db.get_setting(&format!("pipeline_mode:{pipeline_id}")).await?.unwrap_or_default();
+        if cfg.get("mode").and_then(|v| v.as_str()) != Some("harness") {
+            return Ok(None);
+        }
+        let pipeline = self.db.get_pipeline(pipeline_id).await?;
+        let node_ids = self.db.list_pipeline_agents(pipeline_id).await?;
+        let edges = self.db.list_edges(pipeline_id).await?;
+        let graph = PipelineGraph::build(&node_ids, &edges)?;
+        if node_ids.is_empty() {
+            return Err(OrchestratorError::InvalidGraph("pipeline has no agents".into()));
+        }
+        let mut agents = Vec::new();
+        for id in graph.agent_ids() {
+            agents.push(self.db.get_agent(id).await?);
+        }
+        let name_of = |id: &str| agents.iter().find(|a| a.id == id).map_or_else(|| "?".to_owned(), |a| a.name.clone());
+
+        // Points d'entrée : agents que personne n'alimente (hors relecteurs, qui n'agissent que dans une boucle de revue).
+        let reviewers: std::collections::HashSet<&str> =
+            edges.iter().filter(|e| e.kind.is_loop_like()).map(|e| e.to_agent_id.as_str()).collect();
+        let entries: Vec<String> = graph
+            .agent_ids()
+            .iter()
+            .filter(|id| graph.predecessors(id).is_empty() && !reviewers.contains(id.as_str()))
+            .map(|id| name_of(id))
+            .collect();
+        let exits: Vec<String> =
+            graph.agent_ids().iter().filter(|id| graph.is_sink(id) && !reviewers.contains(id.as_str())).map(|id| name_of(id)).collect();
+
+        let mut roster = Vec::new();
+        for a in &agents {
+            let skills = self.db.skills_for_agent(&a.id).await.unwrap_or_default();
+            let skills = if skills.is_empty() {
+                String::new()
+            } else {
+                format!(" — skills : {}", skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
+            };
+            roster.push(format!("- « {} » ({}, {}) : {}{skills}", a.name, a.provider.as_str(), a.model, a.role.chars().take(200).collect::<String>()));
+        }
+        let flow: Vec<String> = edges
+            .iter()
+            .map(|e| {
+                let what = match e.kind {
+                    EdgeKind::Delegation => "puis".to_owned(),
+                    EdgeKind::Parallel => "en parallèle de".to_owned(),
+                    EdgeKind::Review => format!(
+                        "est relu par (boucle de revue, {} tours maximum ; verdict APPROVED ou REJECTED en première ligne)",
+                        e.max_iterations
+                    ),
+                    EdgeKind::Loop => format!(
+                        "travaille en boucle avec (« {} » traite la production, l'auteur la reprend ; au plus {} tours, arrêt dès que la réponse remplit : {})",
+                        name_of(&e.to_agent_id),
+                        e.max_iterations,
+                        e.condition.as_deref().filter(|c| !c.trim().is_empty()).unwrap_or("APPROVED en première ligne")
+                    ),
+                    EdgeKind::Dialogue => format!(
+                        "dialogue avec (échange à deux sens, {} tours maximum{})",
+                        e.max_iterations,
+                        e.condition.as_deref().filter(|c| !c.trim().is_empty()).map(|c| format!(", arrêt dès que la réponse remplit : {c}")).unwrap_or_default()
+                    ),
+                    EdgeKind::Approval => "puis, après validation de l'utilisateur,".to_owned(),
+                    EdgeKind::Map => "puis, une fois par élément de sa liste,".to_owned(),
+                };
+                let cond = e
+                    .condition
+                    .as_deref()
+                    .filter(|c| !c.trim().is_empty() && !e.kind.is_loop_like())
+                    .map(|c| format!(" [seulement si : {c}]"))
+                    .unwrap_or_default();
+                format!("- « {} » {what} « {} »{cond}", name_of(&e.from_agent_id), name_of(&e.to_agent_id))
+            })
+            .collect();
+
+        let system_prompt = format!(
+            "Tu es l'orchestrateur de la plateforme AgentForge : un agent de développement autonome, au même niveau qu'un harnais comme \
+             Claude Code ou OpenCode. L'utilisateur a conçu le pipeline « {name} » ; tu l'exécutes de bout en bout.\n\n\
+             # Le pipeline\nÉquipe (chaque agent a ses skills, qui définissent sa méthode et l'objectif de son travail) :\n{roster}\n\n\
+             Enchaînement prévu par l'utilisateur :\n{flow}\n\n\
+             Point(s) d'entrée détecté(s) : {entries}.\nPoint(s) de sortie : {exits}.\n\n\
+             # Comment travailler\n\
+             1. Commence par `pipeline_agent` (sans argument, puis avec le nom d'un agent) pour lire les instructions et les skills de ceux dont tu as besoin. \
+             Les objectifs et critères de fin sont dans les skills : applique-les.\n\
+             2. Établis ton plan avec `todo_write`, et tiens-le à jour : une seule tâche « in_progress » à la fois.\n\
+             3. Délègue avec `delegate_to_agent`, ou `delegate_parallel` quand plusieurs sous-tâches sont indépendantes. Le délégué ne voit PAS ta conversation : \
+             donne-lui une consigne complète (objectif, fichiers, contraintes, critère de fin).\n\
+             4. Respecte l'enchaînement prévu, mais adapte-toi : si une étape révèle du travail en plus, fais-le. Une boucle de revue se joue ainsi : envoie le travail \
+             au relecteur ; s'il répond REJECTED, renvoie ses retours à l'auteur pour correction, puis redemande la relecture, dans la limite de tours indiquée.\n\
+             5. Ne te fie jamais à un compte rendu : vérifie toi-même l'état réel avec `fs_read`, `fs_search`, `fs_find` et `shell_run` (compilation, tests). \
+             Un livrable absent, incomplet ou qui ne compile pas n'est pas terminé.\n\
+             6. Quand un travail comporte plusieurs éléments (modules, slices, fichiers), traite-les TOUS, un par un ou en parallèle, sans t'arrêter au premier.\n\
+             7. Si une information indispensable manque, pose UNE question avec `ask_user` ; sinon décide et avance.\n\
+             8. Ne rends ta réponse finale que lorsque tout est fait et vérifié. Elle résume ce qui a été fait, les vérifications effectuées, et ce qui, le cas échéant, \
+             n'a pas pu l'être, avec la raison.",
+            name = pipeline.name,
+            roster = roster.join("\n"),
+            flow = if flow.is_empty() { "(aucun lien : choisis l'ordre selon les rôles)".to_owned() } else { flow.join("\n") },
+            entries = if entries.is_empty() {
+                "aucun (graphe sans point d'entrée net) : choisis selon les rôles".to_owned()
+            } else {
+                entries.join(", ")
+            },
+            exits = if exits.is_empty() { "aucun".to_owned() } else { exits.join(", ") },
+        );
+
+        // Modèle de l'orchestrateur : celui de l'agent choisi, sinon celui du premier point d'entrée.
+        let source = cfg
+            .get("model_from")
+            .and_then(|v| v.as_str())
+            .and_then(|id| agents.iter().find(|a| a.id == id))
+            .or_else(|| agents.iter().find(|a| entries.first().is_some_and(|e| *e == a.name)))
+            .or_else(|| agents.first())
+            .ok_or_else(|| OrchestratorError::InvalidGraph("pipeline has no agents".into()))?;
+        let orchestrator = Agent {
+            id: ORCHESTRATOR_ID.to_owned(),
+            name: ORCHESTRATOR_NAME.to_owned(),
+            role: "Orchestrateur de la plateforme".to_owned(),
+            system_prompt,
+            provider: source.provider,
+            model: source.model.clone(),
+            temperature: 0.2,
+            max_iterations: cfg.get("max_turns").and_then(|v| v.as_i64()).unwrap_or(200).clamp(10, 1000),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let minutes = cfg.get("max_minutes").and_then(|v| v.as_u64()).unwrap_or(180).clamp(5, 1440);
+        let input = format!("# Tâche à accomplir\n{}", task.input.get("input").and_then(|v| v.as_str()).unwrap_or_default());
+        self.bus.publish(BusEvent::NodeStarted { task_id: task.id.clone(), agent_id: ORCHESTRATOR_ID.to_owned() });
+        let run = self.executor.execute(AgentRequest { task_id: task.id.clone(), agent: orchestrator, input, delegates: Some(node_ids) });
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(minutes * 60), run).await {
+            Ok(r) => r,
+            Err(_) => Err(OrchestratorError::Agent {
+                agent: ORCHESTRATOR_NAME.to_owned(),
+                message: format!("durée maximale du mode harnais dépassée ({minutes} min) : le travail restant n'a pas été fait"),
+            }),
+        };
+        self.bus.publish(BusEvent::NodeFinished { task_id: task.id.clone(), agent_id: ORCHESTRATOR_ID.to_owned(), success: result.is_ok() });
+        let out = result?;
+        Ok(Some(HashMap::from([(ORCHESTRATOR_NAME.to_owned(), out)])))
+    }
+
+    /// Objectif du pipeline (réglage `pipeline_goal:<id>` : `{goal, rounds, judge}`). Quand il est défini, la
+    /// tâche ne se termine « réussie » que si un vérificateur constate, sur l'état réel du travail, que
+    /// l'objectif est atteint ; sinon le pipeline repart avec le travail restant, dans la limite de `rounds`.
+    async fn pursue_goal(self: &Arc<Self>, task: &Task, mut outputs: HashMap<String, String>) -> OrchestratorResult<HashMap<String, String>> {
+        let Some(pipeline_id) = task.pipeline_id.as_deref() else { return Ok(outputs) };
+        let cfg = self.db.get_setting(&format!("pipeline_goal:{pipeline_id}")).await?.unwrap_or_default();
+        let goal = cfg.get("goal").and_then(|v| v.as_str()).unwrap_or_default().trim().to_owned();
+        if goal.is_empty() {
+            return Ok(outputs);
+        }
+        let rounds = cfg.get("rounds").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 10);
+        let node_ids = self.db.list_pipeline_agents(pipeline_id).await?;
+        let judge_id = match cfg.get("judge").and_then(|v| v.as_str()).filter(|j| node_ids.iter().any(|n| n == j)) {
+            Some(j) => j.to_owned(),
+            None => node_ids.last().cloned().ok_or_else(|| OrchestratorError::InvalidGraph("pipeline has no agents".into()))?,
+        };
+        let judge = self.db.get_agent(&judge_id).await?;
+        let input = task.input.get("input").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        for round in 1..=rounds {
+            let reports = outputs
+                .iter()
+                .map(|(name, out)| format!("## {name}
+{}", out.chars().take(1500).collect::<String>()))
+                .collect::<Vec<_>>()
+                .join("
+
+");
+            let check = format!(
+                "Tu es le vérificateur de fin de pipeline (tour {round}/{rounds}).
+
+# Objectif à atteindre
+{goal}
+
+# Tâche initiale
+{input}
+
+                 # Comptes rendus des agents (à ne pas croire sur parole)
+{reports}
+
+# Ta mission
+Vérifie l'état RÉEL du travail avec tes outils                  (lis les fichiers, contrôle que chaque élément de l'objectif est fait, de bout en bout, pas seulement commencé).                  Réponds par MET sur la première ligne UNIQUEMENT si l'objectif est atteint en totalité. Sinon réponds NOT_MET sur la                  première ligne, puis la liste précise et actionnable de ce qui reste à faire (fichiers, éléments, vérifications)."
+            );
+            self.bus.publish(BusEvent::NodeStarted { task_id: task.id.clone(), agent_id: judge_id.clone() });
+            let verdict = self.executor.execute(AgentRequest { task_id: task.id.clone(), agent: judge.clone(), input: check, delegates: None }).await;
+            self.bus.publish(BusEvent::NodeFinished { task_id: task.id.clone(), agent_id: judge_id.clone(), success: verdict.is_ok() });
+            let verdict = verdict?;
+            let first = verdict.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_uppercase();
+            if first.starts_with("MET") {
+                return Ok(outputs);
+            }
+            if round == rounds {
+                return Err(OrchestratorError::Agent {
+                    agent: judge.name.clone(),
+                    message: format!("objectif non atteint après {rounds} tour(s). Reste à faire : {}", verdict.trim().chars().take(1500).collect::<String>()),
+                });
+            }
+            tracing::info!(task = %task.id, round, "goal not met; running the pipeline again on the remaining work");
+            // Nouveau tour : tous les agents repartent, sur le travail déjà présent dans le workspace.
+            self.db.delete_node_outputs(&task.id, &node_ids).await?;
+            let extra = format!(
+                "# Objectif à atteindre
+{goal}
+
+# Tour {} — travail restant constaté par {}
+{}
+
+                 Le workspace contient déjà le travail des tours précédents : poursuis-le sans le refaire, et termine ce qui reste.",
+                round + 1,
+                judge.name,
+                verdict.trim()
+            );
+            outputs = self.run_graph(task, Some(&extra)).await?;
+        }
+        Ok(outputs)
+    }
+
+    async fn run_graph(self: &Arc<Self>, task: &Task, extra: Option<&str>) -> OrchestratorResult<HashMap<String, String>> {
         let pipeline_id = task
             .pipeline_id
             .as_deref()
@@ -332,7 +568,12 @@ impl Orchestrator {
         for id in graph.agent_ids() {
             agents.insert(id.clone(), self.db.get_agent(id).await?);
         }
-        let input = task.input.get("input").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let mut input = task.input.get("input").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        if let Some(extra) = extra {
+            input = format!("{input}
+
+{extra}");
+        }
         let levels = graph.levels()?;
         let ctx = Arc::new(RunCtx { task_id: task.id.clone(), input, graph, agents });
 
@@ -549,7 +790,18 @@ impl Orchestrator {
 
     async fn run_node(&self, ctx: &RunCtx, id: &str, input: String) -> OrchestratorResult<String> {
         self.bus.publish(BusEvent::NodeStarted { task_id: ctx.task_id.clone(), agent_id: id.to_owned() });
-        let result = self.run_node_inner(ctx, id, input).await;
+        let mut result = self.run_node_inner(ctx, id, input).await;
+        // Un verdict « REJECTED » rendu hors d'une boucle de revue ne serait lu par personne : la tâche
+        // se terminerait en « réussie » alors que le travail a été refusé. On la fait échouer, avec le motif.
+        if let Ok(out) = &result {
+            let first = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_uppercase();
+            if ctx.graph.review_of(id).is_none() && (first.starts_with("REJECTED") || first.starts_with("REFUS")) {
+                result = Err(OrchestratorError::Agent {
+                    agent: ctx.agent(id).map(|a| a.name.clone()).unwrap_or_default(),
+                    message: format!("verdict REJECTED sans boucle de revue pour corriger : {}", summarize(out)),
+                });
+            }
+        }
         self.bus.publish(BusEvent::NodeFinished {
             task_id: ctx.task_id.clone(),
             agent_id: id.to_owned(),
@@ -563,6 +815,11 @@ impl Orchestrator {
         let mut work = self.exec(ctx, author, input.clone()).await?;
         let Some(link) = ctx.graph.review_of(id) else { return Ok(work) };
         let reviewer = ctx.agent(&link.reviewer_id)?;
+        match link.mode {
+            LoopMode::Loop => return self.run_loop(ctx, author, reviewer, link, &input, work).await,
+            LoopMode::Dialogue => return self.run_dialogue(ctx, author, reviewer, link, work).await,
+            LoopMode::Review => {}
+        }
 
         // Boucle Auteur <-> Relecteur, bornée par max_iterations.
         for iteration in 1..=link.max_iterations {
@@ -600,8 +857,62 @@ impl Orchestrator {
         Err(OrchestratorError::Internal("review loop exited unexpectedly".into()))
     }
 
+    /// Boucle jusqu'à une condition : le partenaire traite la production de l'auteur ; si sa réponse ne remplit pas
+    /// la condition d'arrêt, l'auteur reprend son travail avec cette réponse, et ainsi de suite. Atteindre la limite
+    /// de tours n'est pas une erreur : la dernière version de l'auteur est le résultat.
+    async fn run_loop(&self, ctx: &RunCtx, author: &Agent, partner: &Agent, link: &ReviewLink, input: &str, mut work: String) -> OrchestratorResult<String> {
+        let stop = link.stop.clone().unwrap_or_else(|| "APPROVED".to_owned());
+        for round in 1..=link.max_iterations {
+            self.emit(ctx, author, partner, MessageKind::Request, format!("Boucle : tour {round}/{}", link.max_iterations), work.clone()).await?;
+            let partner_input = format!(
+                "# Tâche\n{}\n\n# Production de {} (tour {round})\n{work}\n\nAccomplis ta mission sur cette production. La boucle s'arrête dès que ta réponse remplit cette condition : {stop}. \
+                 Sinon, ta réponse est renvoyée à {} pour qu'il reprenne son travail.",
+                ctx.input, author.name, author.name
+            );
+            let reply = self.exec(ctx, partner, partner_input).await?;
+            if condition_holds(&stop, &reply) {
+                self.emit(ctx, partner, author, MessageKind::Approval, format!("Condition d'arrêt remplie au tour {round}"), reply).await?;
+                return Ok(work);
+            }
+            self.emit(ctx, partner, author, MessageKind::Rejection, summarize(&reply), reply.clone()).await?;
+            if round == link.max_iterations {
+                self.emit(ctx, partner, author, MessageKind::System, format!("Limite de {} tours atteinte sans condition remplie : dernier résultat conservé", link.max_iterations), String::new()).await?;
+                return Ok(work);
+            }
+            let rework = format!(
+                "{input}\n\n# Ta version précédente\n{work}\n\n# Retour de {} (tour {round})\n{reply}\n\nPoursuis ton travail en tenant compte de ce retour.",
+                partner.name
+            );
+            work = self.exec(ctx, author, rework).await?;
+        }
+        Ok(work)
+    }
+
+    /// Dialogue à deux sens : l'auteur a parlé, le partenaire répond, l'auteur réplique, et ainsi de suite jusqu'à la
+    /// condition d'arrêt (si elle existe) ou la limite de tours. Le résultat est la conversation entière.
+    async fn run_dialogue(&self, ctx: &RunCtx, author: &Agent, partner: &Agent, link: &ReviewLink, opening: String) -> OrchestratorResult<String> {
+        let mut transcript = format!("## {}\n{opening}", author.name);
+        let stop_hint = link.stop.as_deref().map(|s| format!(" L'échange s'arrête dès qu'une réponse remplit cette condition : {s}.")).unwrap_or_default();
+        'rounds: for round in 1..=link.max_iterations {
+            for (speaker, listener) in [(partner, author), (author, partner)] {
+                // L'auteur a déjà ouvert la conversation : au premier tour, c'est le partenaire qui répond d'abord.
+                let prompt = format!(
+                    "# Tâche\n{}\n\n# Conversation en cours (tour {round}/{})\n{transcript}\n\nTu es {}. Réponds à {} en poursuivant la tâche ; sois concret et fais avancer le travail.{stop_hint}",
+                    ctx.input, link.max_iterations, speaker.name, listener.name
+                );
+                let reply = self.exec(ctx, speaker, prompt).await?;
+                self.emit(ctx, speaker, listener, MessageKind::Response, summarize(&reply), reply.clone()).await?;
+                transcript.push_str(&format!("\n\n## {}\n{reply}", speaker.name));
+                if link.stop.as_deref().is_some_and(|s| condition_holds(s, &reply)) {
+                    break 'rounds;
+                }
+            }
+        }
+        Ok(transcript)
+    }
+
     async fn exec(&self, ctx: &RunCtx, agent: &Agent, input: String) -> OrchestratorResult<String> {
-        self.executor.execute(AgentRequest { task_id: ctx.task_id.clone(), agent: agent.clone(), input }).await
+        self.executor.execute(AgentRequest { task_id: ctx.task_id.clone(), agent: agent.clone(), input, delegates: None }).await
     }
 
     /// Persiste l'échange puis le diffuse sur le bus (cartographie temps réel).

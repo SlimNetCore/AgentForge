@@ -32,8 +32,15 @@ macro_rules! string_enum {
     };
 }
 
-string_enum!(LlmProvider { OpenAi => "openai", Anthropic => "anthropic", Ollama => "ollama" });
-string_enum!(EdgeKind { Delegation => "delegation", Review => "review", Parallel => "parallel", Approval => "approval", Map => "map" });
+string_enum!(LlmProvider { OpenAi => "openai", Anthropic => "anthropic", Ollama => "ollama", Gemini => "gemini", ClaudeCode => "claude_code" });
+string_enum!(EdgeKind { Delegation => "delegation", Review => "review", Parallel => "parallel", Approval => "approval", Map => "map", Loop => "loop", Dialogue => "dialogue" });
+
+impl EdgeKind {
+    /// Liens « en boucle » entre un auteur et un partenaire qui n'est pas dans le flux de données : revue, boucle, dialogue.
+    pub fn is_loop_like(self) -> bool {
+        matches!(self, Self::Review | Self::Loop | Self::Dialogue)
+    }
+}
 string_enum!(SkillOrigin { Static => "static", Learned => "learned" });
 string_enum!(SkillStatus { Pending => "pending", Approved => "approved", Rejected => "rejected" });
 string_enum!(KnowledgeScope { Agent => "agent", Team => "team" });

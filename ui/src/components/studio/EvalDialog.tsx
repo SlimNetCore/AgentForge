@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
+import { PROVIDERS } from '@/lib/providers'
 import type { LlmProvider, Pipeline, Task } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -39,11 +40,6 @@ interface EvalConfig {
   judge: { provider: LlmProvider; model: string }
 }
 
-const PROVIDERS = [
-  { value: 'anthropic' as const, label: 'Anthropic' },
-  { value: 'openai' as const, label: 'OpenAI' },
-  { value: 'ollama' as const, label: 'Ollama (local)' },
-]
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const scoreColor = (s: number | null) => (s === null ? 'text-muted-foreground' : s >= 7 ? 'text-emerald-400' : s >= 4 ? 'text-amber-300' : 'text-red-400')
 const fmt = (s: number | null) => (s === null ? '—' : s.toFixed(1))

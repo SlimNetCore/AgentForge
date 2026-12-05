@@ -30,7 +30,7 @@ export function RunTimeline({ turns, agents, selected, onSelect }: Props) {
   const end = Math.max(...turns.map((t) => t.end))
   const span = Math.max(1, end - start)
   const rows = [...new Set(turns.map((t) => t.agentId))]
-  const name = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent'
+  const name = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
   const totalIn = turns.reduce((s, t) => s + t.usage.tokensIn, 0)
   const totalOut = turns.reduce((s, t) => s + t.usage.tokensOut, 0)
   const priced = turns.some((t) => t.usage.cost !== null)

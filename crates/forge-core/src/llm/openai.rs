@@ -149,7 +149,7 @@ pub(crate) fn parse_response(v: &Value) -> CoreResult<ChatResponse> {
                     let raw = c.pointer("/function/arguments");
                     // Les arguments arrivent en chaîne JSON ; Ollama peut renvoyer un objet.
                     let arguments = match raw {
-                        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                        Some(Value::String(s)) => super::parse_tool_args(s),
                         Some(other) => other.clone(),
                         None => json!({}),
                     };

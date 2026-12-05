@@ -28,7 +28,7 @@ export function ActivityFeed({ agents }: { agents: Agent[] }) {
   useEffect(() => {
     top.current?.scrollIntoView({ block: 'nearest' })
   }, [steps.length])
-  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent'
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
 
   if (steps.length === 0) {
     return <p className="p-4 text-sm text-muted-foreground">Rien en cours. Lancez le pipeline : chaque action des agents apparaîtra ici en direct.</p>

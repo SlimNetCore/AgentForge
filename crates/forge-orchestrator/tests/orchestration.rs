@@ -155,6 +155,82 @@ async fn agent_failure_fails_the_task() {
     assert!(fake.inputs_of("b").is_empty(), "downstream agent must not run");
 }
 
+/// Pipeline à objectif : le vérificateur répond NOT_MET au 1er tour, MET au 2e ; le pipeline repart une fois,
+/// avec le travail restant dans la consigne.
+#[tokio::test]
+async fn goal_not_met_reruns_pipeline_with_remaining_work_then_succeeds() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (worker, judge) = (agent(&db, "worker").await, agent(&db, "judge").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &worker, &judge, EdgeKind::Delegation, 1).await;
+    db.set_setting(&format!("pipeline_goal:{}", p.id), &json!({"goal": "tout refactorer", "rounds": 3, "judge": judge.id})).await.unwrap();
+    // Le juge est aussi un nœud du pipeline : on ne compte que ses appels de vérification.
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    let fake = Fake::new(move |r, _| {
+        if r.input.contains("vérificateur") {
+            let n = checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            return Ok(if n == 1 { "NOT_MET
+reste : module B".into() } else { "MET".into() });
+        }
+        Ok(format!("sortie-{}", r.agent.name))
+    });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded, "{:?}", task.error);
+    let inputs = fake.inputs_of("worker");
+    assert_eq!(inputs.len(), 2, "le pipeline doit repartir une fois");
+    assert!(inputs[1].contains("reste : module B"));
+}
+
+/// Objectif jamais atteint : la tâche échoue avec le reste à faire, au lieu de se déclarer réussie.
+#[tokio::test]
+async fn goal_never_met_fails_the_task_after_the_round_limit() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (worker, judge) = (agent(&db, "worker").await, agent(&db, "judge").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &worker, &judge, EdgeKind::Delegation, 1).await;
+    db.set_setting(&format!("pipeline_goal:{}", p.id), &json!({"goal": "g", "rounds": 2, "judge": judge.id})).await.unwrap();
+    let fake = Fake::new(|r, _| if r.input.contains("vérificateur") { Ok("NOT_MET
+encore X".into()) } else { Ok("ok".into()) });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "T").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.unwrap().contains("encore X"));
+    assert_eq!(fake.inputs_of("worker").len(), 2);
+}
+
+/// Mode harnais : la plateforme est le chef d'orchestre (agent virtuel) ; elle repère le point d'entrée et décrit
+/// le pipeline ; aucun agent du pipeline n'est lancé par le moteur (l'orchestrateur délègue lui-même).
+#[tokio::test]
+async fn harness_mode_makes_the_platform_the_lead_and_detects_the_entry_point() {
+    type Call = (String, String, String, Option<Vec<String>>);
+    struct Spy(Arc<Mutex<Vec<Call>>>);
+    #[async_trait]
+    impl AgentExecutor for Spy {
+        async fn execute(&self, r: AgentRequest) -> OrchestratorResult<String> {
+            self.0.lock().unwrap().push((r.agent.id.clone(), r.agent.system_prompt.clone(), r.input.clone(), r.delegates.clone()));
+            Ok("tout est fait".into())
+        }
+    }
+    let db = Db::open_in_memory().await.unwrap();
+    let (first, second) = (agent(&db, "premier").await, agent(&db, "second").await);
+    let p = pipeline(&db, json!({})).await;
+    link(&db, &p, &first, &second, EdgeKind::Delegation, 1).await;
+    db.set_setting(&format!("pipeline_mode:{}", p.id), &json!({"mode": "harness", "max_turns": 50})).await.unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<Call>::new()));
+    let orch = Orchestrator::new(db.clone(), Arc::new(Spy(seen.clone())), MessageBus::default(), 2);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded, "{:?}", task.error);
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "seul l'orchestrateur est lancé");
+    let (id, system, input, delegates) = &calls[0];
+    assert_eq!(id, ORCHESTRATOR_ID);
+    assert!(system.contains("Point(s) d'entrée détecté(s) : premier.") && system.contains("« premier » puis « second »"), "{system}");
+    assert!(input.contains("TACHE"));
+    assert_eq!(delegates.as_ref().map(Vec::len), Some(2), "il peut déléguer à tout le pipeline");
+    assert_eq!(task.output.unwrap()["outputs"][ORCHESTRATOR_NAME], "tout est fait");
+}
+
 struct FakeTracker(Vec<Issue>);
 #[async_trait]
 impl IssueTracker for FakeTracker {
@@ -394,4 +470,81 @@ async fn map_link_runs_the_agent_once_per_item_and_joins_in_order() {
     let (a, b, c) = (out.find("« Le départ »").unwrap(), out.find("« La forêt »").unwrap(), out.find("« Le retour »").unwrap());
     assert!(a < b && b < c, "résultats assemblés dans l'ordre : {out}");
     assert!(out.contains("## Élément 2 — La forêt"));
+}
+
+async fn link_if(db: &Db, p: &Pipeline, from: &Agent, to: &Agent, kind: EdgeKind, max: i64, condition: &str) {
+    db.add_pipeline_agent(&p.id, &from.id).await.unwrap();
+    db.add_pipeline_agent(&p.id, &to.id).await.unwrap();
+    db.add_edge(&PipelineEdge {
+        id: String::new(), pipeline_id: p.id.clone(), from_agent_id: from.id.clone(),
+        to_agent_id: to.id.clone(), kind, max_iterations: max, condition: Some(condition.into()),
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn loop_edge_repeats_until_the_stop_condition_is_met() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (dev, tester) = (agent(&db, "dev").await, agent(&db, "tester").await);
+    let p = pipeline(&db, json!({})).await;
+    link_if(&db, &p, &dev, &tester, EdgeKind::Loop, 5, "contains:TESTS OK").await;
+
+    // Le testeur ne valide qu'au troisième passage ; le dev reprend avec son retour à chaque fois.
+    let fake = Fake::new(|r, n| match (r.agent.name.as_str(), n) {
+        ("dev", k) => Ok(format!("code v{k}")),
+        ("tester", 3) => Ok("TESTS OK".into()),
+        ("tester", k) => Ok(format!("échec {k}")),
+        _ => unreachable!(),
+    });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("tester").len(), 3);
+    assert_eq!(fake.inputs_of("dev").len(), 3, "le dev reprend après chaque échec, pas après le succès");
+    assert!(fake.inputs_of("dev")[1].contains("échec 1"));
+    assert_eq!(task.output.unwrap()["outputs"]["dev"], "code v3");
+}
+
+#[tokio::test]
+async fn loop_edge_reaching_the_round_limit_keeps_the_last_result_without_failing() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (dev, tester) = (agent(&db, "dev").await, agent(&db, "tester").await);
+    let p = pipeline(&db, json!({})).await;
+    link_if(&db, &p, &dev, &tester, EdgeKind::Loop, 2, "contains:JAMAIS").await;
+
+    let fake = Fake::new(|r, n| Ok(format!("{}-{n}", r.agent.name)));
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(fake.inputs_of("tester").len(), 2);
+    assert_eq!(task.output.unwrap()["outputs"]["dev"], "dev-2");
+}
+
+#[tokio::test]
+async fn dialogue_edge_alternates_both_agents_and_returns_the_conversation() {
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "pro").await, agent(&db, "con").await);
+    let p = pipeline(&db, json!({})).await;
+    link_if(&db, &p, &a, &b, EdgeKind::Dialogue, 2, "contains:ACCORD").await;
+
+    let fake = Fake::new(|r, n| match (r.agent.name.as_str(), n) {
+        ("pro", 1) => Ok("thèse".into()),
+        ("con", 1) => Ok("objection".into()),
+        ("pro", 2) => Ok("réponse".into()),
+        ("con", 2) => Ok("ACCORD trouvé".into()),
+        _ => Ok("de trop".into()),
+    });
+    let orch = Orchestrator::new(db.clone(), fake.clone(), MessageBus::default(), 1);
+    let task = orch.run_pipeline(&p.id, "t", None, "TACHE").await.unwrap();
+
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    let out = task.output.unwrap()["outputs"]["pro"].as_str().unwrap().to_owned();
+    for part in ["thèse", "objection", "réponse", "ACCORD trouvé"] {
+        assert!(out.contains(part), "{out}");
+    }
+    assert!(!out.contains("de trop"), "l'échange s'arrête à la condition : {out}");
+    assert!(out.find("objection").unwrap() < out.find("réponse").unwrap());
 }

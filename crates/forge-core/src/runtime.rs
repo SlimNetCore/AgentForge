@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::llm::{ChatMessage, ChatRequest, LlmClient, ToolSpec};
 
 /// Outil invocable par un agent. `Err(msg)` est une erreur *observable* par le modèle
@@ -80,10 +80,60 @@ pub struct RunOutcome {
 
 const PLAN_PROMPT: &str = "Avant d'agir, rédige un plan court et numéroté pour accomplir la tâche. \
 Ne fais aucun appel d'outil à cette étape.";
-const REFLECT_PROMPT: &str = "Réfléchis aux observations ci-dessus : l'objectif progresse-t-il ? \
-Corrige ton plan si nécessaire, puis appelle un outil ou donne la réponse finale.";
+// Formulation volontairement factuelle : demander au modèle d'exposer sa réflexion déclenche, chez certains
+// fournisseurs, un refus de sécurité (catégorie « reasoning_extraction »).
+const REFLECT_PROMPT: &str = "Tiens compte des résultats ci-dessus. Si l'objectif n'est pas encore atteint, appelle l'outil \
+suivant ; sinon donne la réponse finale.";
+
+/// Consigne neutre utilisée après un refus du fournisseur : on ne redemande pas au modèle de « réfléchir »
+/// (une demande d'exposer son raisonnement peut elle-même déclencher un filtre).
+const RESUME_PROMPT: &str = "Poursuis la tâche : appelle l'outil suivant ou donne la réponse finale.";
 
 const EMPTY_PROMPT: &str = "Ta réponse précédente était vide. Rédige maintenant ta réponse finale complète, en texte, \nsans autre commentaire.";
+
+/// Taille (en caractères) au-delà de laquelle les anciens résultats d'outils sont raccourcis.
+const COMPACT_ABOVE_CHARS: usize = 300_000;
+/// Nombre de messages récents toujours conservés intacts.
+const KEEP_RECENT: usize = 16;
+const OLD_MARK: &str = "
+[… ancien contenu tronqué pour économiser le contexte ; relis le fichier ou relance l'outil si besoin]";
+
+fn shorten(text: &str, max: usize) -> Option<String> {
+    (text.chars().count() > max).then(|| format!("{}{OLD_MARK}", text.chars().take(max).collect::<String>()))
+}
+
+fn shorten_args(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            if let Some(short) = shorten(s, 400) {
+                *s = short;
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(shorten_args),
+        Value::Object(o) => o.values_mut().for_each(shorten_args),
+        _ => {}
+    }
+}
+
+/// Longue exécution (mode harnais : des centaines de tours) : quand l'historique devient énorme, les résultats d'outils
+/// et les arguments d'appels les plus anciens sont raccourcis. Aucun message n'est retiré, donc chaque appel garde son
+/// résultat ; seuls les gros contenus anciens sont coupés, les derniers messages restent entiers.
+pub(crate) fn compact_history(messages: &mut [ChatMessage]) {
+    let size = |m: &ChatMessage| m.content.chars().count() + m.tool_calls.iter().map(|c| c.arguments.to_string().chars().count()).sum::<usize>();
+    if messages.iter().map(size).sum::<usize>() <= COMPACT_ABOVE_CHARS {
+        return;
+    }
+    let old = messages.len().saturating_sub(KEEP_RECENT);
+    // Le premier message système et la consigne initiale restent entiers.
+    for m in messages.iter_mut().take(old).skip(2) {
+        if let Some(short) = shorten(&m.content, 600) {
+            m.content = short;
+        }
+        for c in &mut m.tool_calls {
+            shorten_args(&mut c.arguments);
+        }
+    }
+}
 
 pub struct AgentRunner<'a> {
     pub llm: &'a dyn LlmClient,
@@ -109,15 +159,40 @@ impl AgentRunner<'_> {
 
         // 1. Plan (sans outils)
         messages.push(ChatMessage::user(PLAN_PROMPT));
-        let plan = self.chat(&messages, Vec::new()).await?.content;
-        self.emit(&mut trace, AgentEvent::Plan { text: plan.clone() });
-        messages.push(ChatMessage::assistant(&plan, vec![]));
-        messages.push(ChatMessage::user("Exécute ce plan."));
+        match self.chat(&messages, Vec::new()).await {
+            Ok(resp) => {
+                let plan = resp.content;
+                self.emit(&mut trace, AgentEvent::Plan { text: plan.clone() });
+                messages.push(ChatMessage::assistant(&plan, vec![]));
+                messages.push(ChatMessage::user("Exécute ce plan."));
+            }
+            // Plan refusé par le fournisseur : on s'en passe et on attaque directement la tâche.
+            Err(CoreError::Refused(category)) => {
+                tracing::warn!(%category, "plan step refused by the provider; running without a plan");
+                messages.pop();
+            }
+            Err(e) => return Err(e),
+        }
 
         let specs = self.tools.specs();
         let mut empty_retries = 0;
+        let mut refusals = 0;
         for iteration in 1..=self.config.max_iterations {
-            let resp = self.chat(&messages, specs.clone()).await?;
+            compact_history(&mut messages);
+            let resp = match self.chat(&messages, specs.clone()).await {
+                Ok(resp) => resp,
+                // Refus du fournisseur : une seule relance, avec une consigne neutre à la place de la dernière.
+                Err(CoreError::Refused(category)) if refusals == 0 => {
+                    refusals += 1;
+                    tracing::warn!(iteration, %category, "provider refusal; retrying once with a neutral instruction");
+                    if messages.last().is_some_and(|m| m.role == crate::llm::Role::User && m.content == REFLECT_PROMPT) {
+                        messages.pop();
+                    }
+                    messages.push(ChatMessage::user(RESUME_PROMPT));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
 
             // Réponse vide (certains modèles s'arrêtent après le plan) : on relance en demandant explicitement la réponse.
             if resp.tool_calls.is_empty() && resp.content.trim().is_empty() && empty_retries < 2 {
@@ -129,7 +204,10 @@ impl AgentRunner<'_> {
 
             // Aucun appel d'outil : réponse finale.
             if resp.tool_calls.is_empty() {
-                self.emit(&mut trace, AgentEvent::Final { text: resp.content.clone() });
+                // Une réponse restée vide n'est pas une réponse finale : elle n'est pas inscrite au journal.
+                if !resp.content.trim().is_empty() {
+                    self.emit(&mut trace, AgentEvent::Final { text: resp.content.clone() });
+                }
                 return Ok(RunOutcome { final_answer: resp.content, trace, iterations: iteration, completed: true });
             }
 
@@ -141,7 +219,20 @@ impl AgentRunner<'_> {
             // 2. Tool calls  3. Observe
             for call in &resp.tool_calls {
                 self.emit(&mut trace, AgentEvent::ToolCall { name: call.name.clone(), arguments: call.arguments.clone() });
+                let truncated = call.arguments.get(crate::llm::TRUNCATED_ARGS).and_then(Value::as_u64);
                 let (output, is_error) = match self.tools.get(&call.name) {
+                    // Arguments coupés avant la fin : l'outil n'est pas appelé, le modèle apprend quoi faire.
+                    _ if truncated.is_some() => (
+                        format!(
+                            "Appel NON exécuté : les arguments de `{}` ont été coupés avant la fin ({} caractères reçus), car ta réponse \
+                             dépassait la longueur maximale d'une sortie. Rien n'a été fait. Refais-le en plusieurs appels plus courts : \
+                             pour un fichier, écris la première partie avec `fs_write`, puis ajoute chaque partie suivante avec \
+                             `fs_write` et `append: true` (au plus 200 lignes par appel).",
+                            call.name,
+                            truncated.unwrap_or(0)
+                        ),
+                        true,
+                    ),
                     Some(tool) => match tool.call(call.arguments.clone()).await {
                         Ok(o) => (o, false),
                         Err(e) => (e, true),
@@ -240,6 +331,68 @@ mod tests {
         let out = runner(&llm, 5).run("t").await.unwrap_or_else(|e| panic!("run failed: {e}"));
         assert!(out.completed);
         assert_eq!(out.final_answer, "texte final");
+    }
+
+    /// Refuse les `n` premiers appels (filtre de sécurité du fournisseur), puis répond.
+    struct Refusing(Mutex<usize>);
+
+    #[async_trait::async_trait]
+    impl LlmClient for Refusing {
+        async fn chat(&self, _req: ChatRequest) -> CoreResult<ChatResponse> {
+            let mut left = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *left > 0 {
+                *left -= 1;
+                return Err(CoreError::Refused("cyber".into()));
+            }
+            Ok(resp("done", vec![]))
+        }
+        async fn list_models(&self) -> CoreResult<Vec<String>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn one_refusal_is_retried_then_the_run_completes() {
+        // Plan refusé, puis une itération refusée : l'agent termine quand même.
+        let out = runner(&Refusing(Mutex::new(2)), 5).run("t").await.unwrap_or_else(|e| panic!("run failed: {e}"));
+        assert_eq!(out.final_answer, "done");
+    }
+
+    #[tokio::test]
+    async fn repeated_refusals_fail_with_a_clear_reason() {
+        let res = runner(&Refusing(Mutex::new(9)), 5).run("t").await;
+        assert!(matches!(res, Err(CoreError::Refused(ref c)) if c == "cyber"));
+    }
+
+    #[test]
+    fn old_bulky_results_are_shortened_but_recent_messages_and_pairing_stay() {
+        let big = "x".repeat(50_000);
+        let mut msgs = vec![ChatMessage::system("sys"), ChatMessage::user("tâche")];
+        for i in 0..12 {
+            let call = ToolCall { id: i.to_string(), name: "fs_write".into(), arguments: json!({"content": big}) };
+            msgs.push(ChatMessage::assistant("", vec![call]));
+            msgs.push(ChatMessage::tool_result(i.to_string(), big.clone()));
+        }
+        let n = msgs.len();
+        compact_history(&mut msgs);
+        assert_eq!(msgs.len(), n);
+        assert_eq!(msgs[1].content, "tâche");
+        assert!(msgs[3].content.len() < 1000 && msgs[3].content.contains("tronqué"));
+        assert!(msgs[2].tool_calls[0].arguments.to_string().len() < 1000);
+        assert_eq!(msgs[n - 1].content.len(), 50_000, "les derniers messages restent entiers");
+    }
+
+    #[tokio::test]
+    async fn truncated_tool_call_is_not_executed_and_is_explained() {
+        let cut = ToolCall { id: "1".into(), name: "echo".into(), arguments: json!({ crate::llm::TRUNCATED_ARGS: 42 }) };
+        let llm = Scripted(Mutex::new(vec![resp("plan", vec![]), resp("", vec![cut]), resp("done", vec![])]));
+        let out = runner(&llm, 5).run("t").await.unwrap_or_else(|e| panic!("run failed: {e}"));
+        let seen = out.trace.iter().find_map(|e| match e {
+            AgentEvent::Observation { output, is_error, .. } => Some((output.clone(), *is_error)),
+            _ => None,
+        });
+        // `echo` aurait renvoyé ses arguments : ici c'est l'explication qui revient, en erreur.
+        assert!(matches!(seen, Some((ref text, true)) if text.contains("append: true")));
     }
 
     #[tokio::test]

@@ -168,6 +168,7 @@ fn map_model(raw: Option<String>, tool: &str, file: &str, warnings: &mut Vec<Str
             "anthropic" => (LlmProvider::Anthropic, model),
             "openai" => (LlmProvider::OpenAi, model),
             "ollama" => (LlmProvider::Ollama, model),
+            "google" | "gemini" => (LlmProvider::Gemini, model),
             other => {
                 warnings.push(format!("{file} : fournisseur « {other} » non géré, modèle par défaut utilisé"));
                 default
@@ -181,6 +182,7 @@ fn map_model(raw: Option<String>, tool: &str, file: &str, warnings: &mut Vec<Str
         "haiku" => (LlmProvider::Anthropic, "claude-haiku-5-5".into()),
         "fable" => (LlmProvider::Anthropic, "claude-fable-5-2".into()),
         l if l.starts_with("claude") => (LlmProvider::Anthropic, m),
+        l if l.starts_with("gemini") => (LlmProvider::Gemini, m),
         l if l.starts_with("gpt") || l.starts_with("o1") || l.starts_with("o3") || l.starts_with("o4") => (LlmProvider::OpenAi, m),
         _ => {
             if tool != "Copilot" {

@@ -231,6 +231,26 @@ description: "Du ticket à la MR"
 Tâche : $ARGUMENTS
 ` },
     ]
+    case 'package_preview': return JSON.stringify({ format: 'agentforge-pipeline', version: 1 }, null, 2)
+    case 'assistant_send': {
+      const t: Task = { id: nid('t'), pipeline_id: null, agent_id: null, title: 'Assistant', external_ref: null, status: 'running', input: { input: a.message }, output: null, error: null, created_at: now(), finished_at: null }
+      db.tasks.unshift(t)
+      void (async () => {
+        await sleep(800)
+        const out = 'Voici une réponse de démonstration (mode aperçu).'
+        t.status = 'succeeded'
+        t.output = { outputs: { Assistant: out } }
+        t.finished_at = now()
+        await bus({ type: 'task_finished', task_id: t.id, status: 'succeeded' })
+      })()
+      return t
+    }
+    case 'package_list': return []
+    case 'backup_list': return []
+    case 'backup_now': return 'C:/sauvegardes/manuelle.db'
+    case 'backup_restore': return null
+    case 'system_status': return { disk_free_mb: 50000, agents: 3, pipelines: 1, best_backup: null, restore_pending: false }
+    case 'package_export': return ['C:/export/pipeline.agentforge.json']
     case 'pipeline_import': return { formats: ['Claude Code'], agents_created: ['Ecrivain', 'Correcteur'], agents_reused: [], skills_created: ['narration'], skills_reused: [], pipelines_created: ['Livre'], warnings: [] }
     case 'pipeline_export': return ['C:/projet/.claude/agents/dev-rust.md', 'C:/projet/.claude/commands/jira-mr.md']
     case 'workspace_file': {
@@ -271,7 +291,14 @@ Tâche : $ARGUMENTS
     case 'agent_memory_add': { const m = { id: nid('m'), agent_id: a.agentId as string, content: a.content as string, created_at: now() }; db.memories.push(m); return m }
     case 'agent_memory_update': { const m = db.memories.find((x) => x.id === a.id); if (m) m.content = a.content as string; return null }
     case 'agent_memory_delete': db.memories = db.memories.filter((x) => x.id !== a.id); return null
+    case 'agent_tool_usage': return Object.fromEntries(db.agents.slice(0, 2).map((ag) => [ag.id, { fs_read: 9, fs_write: 2 }]))
+    case 'pipeline_usage': return db.pipelines.map((p, i) => ({ pipeline_id: p.id, runs: 6 + i, succeeded: 4, failed: 1, input_tokens: 52000, output_tokens: 18000, cost_usd: 1.2 + i, runs_last_7d: 3, runs_prev_7d: 2, cost_last_7d: 0.8, cost_prev_7d: 0.5 }))
     case 'agent_stats': return db.agents.slice(0, 3).map((ag, i) => ({ agent_id: ag.id, runs: 4 - i, tool_calls: 6 + i, decisions: 3, errors: i, rejections: i === 1 ? 2 : 0, input_tokens: 18400 * (i + 1), output_tokens: 6200, cost_usd: i === 2 ? null : 0.21 * (i + 1), avg_seconds: 12.4 + i * 40 }))
+    case 'text_condense': {
+      // Simulation : une ligne sur deux, pour montrer un avant / après.
+      const lines = (a.text as string).split('\n').filter((l) => l.trim())
+      return lines.filter((l, i) => l.startsWith('#') || i % 2 === 0).join('\n')
+    }
     case 'eval_judge': return { score: 8, reason: 'Réponse claire et adaptée, une légère imprécision.' }
     case 'agent_connections_get': return db.agentConnections[a.agentId as string] ?? []
     case 'agent_connections_set': db.agentConnections[a.agentId as string] = a.ids as string[]; return null

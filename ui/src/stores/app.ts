@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { api } from '@/lib/api'
 import type { Agent, Pipeline } from '@/lib/types'
 
-export type View = 'studio' | 'dashboard' | 'monitor' | 'knowledge' | 'settings'
+export type View = 'studio' | 'dashboard' | 'monitor' | 'knowledge' | 'assistant' | 'settings'
 
 interface AppState {
   view: View

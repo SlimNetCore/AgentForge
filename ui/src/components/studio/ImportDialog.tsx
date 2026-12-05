@@ -1,5 +1,5 @@
 import { FolderInput } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -19,7 +19,13 @@ const Line = ({ label, items }: { label: string; items: string[] }) =>
 /** Import d'un projet qui contient déjà une pipeline agentique (.claude, .github ou .opencode). */
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { refreshAgents, refreshPipelines } = useAppStore()
-  const [dir, setDir] = useState('')
+  const [dir, setDir] = useState(() => localStorage.getItem('af.importDir') ?? '')
+  const [found, setFound] = useState<{ file: string; pipelines: string[]; agents: number; skills: number; exported_at: string }[]>([])
+  useEffect(() => {
+    if (!open || !dir.trim()) return setFound([])
+    localStorage.setItem('af.importDir', dir)
+    void api.packageList(dir).then(setFound).catch(() => setFound([]))
+  }, [open, dir])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<ImportReport | null>(null)
@@ -44,7 +50,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         <DialogHeader>
           <DialogTitle>Importer une pipeline agentique</DialogTitle>
           <DialogDescription>
-            Choisissez la racine d’un projet (ou directement son dossier <code>.claude</code>, <code>.github</code> ou <code>.opencode</code>). Tout est importé d’un bloc : un pipeline
+            Choisissez un paquet AgentForge (<code>.agentforge.json</code>, ou le dossier qui le contient) : tout est recréé à l’identique (agents, skills, liens, réglages, MCP, espace). Sinon, choisissez la racine d’un projet (ou directement son dossier <code>.claude</code>, <code>.github</code> ou <code>.opencode</code>). Tout est importé d’un bloc : un pipeline
             réunit tous les agents avec leurs skills, et leurs interactions sont déduites des commandes et prompts d’orchestration, des fichiers d’instructions (CLAUDE.md, AGENTS.md) et des agents qui en citent d’autres.
           </DialogDescription>
         </DialogHeader>
@@ -57,6 +63,16 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             </Button>
           </div>
         </div>
+        {found.length > 0 && (
+          <div className="grid gap-1 rounded-md border p-2 text-xs">
+            <span className="text-muted-foreground">Paquets trouvés dans ce dossier (cliquer pour choisir) :</span>
+            {found.map((p) => (
+              <button key={p.file} type="button" onClick={() => setDir(p.file)} className="rounded px-2 py-1 text-left hover:bg-accent/60">
+                <b>{p.pipelines.join(', ') || 'Sans nom'}</b> — {p.agents} agent(s), {p.skills} skill(s) · exporté le {p.exported_at.slice(0, 10)}
+              </button>
+            ))}
+          </div>
+        )}
         {error && <p className="text-sm text-destructive">{error}</p>}
         {report && (
           <div className="grid gap-2 rounded-md border p-3 text-sm">

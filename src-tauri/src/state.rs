@@ -266,6 +266,8 @@ pub struct AppState {
     pub rag: Arc<RagEngine>,
     /// Dossier de travail des agents quand aucun n'est réglé dans les Paramètres.
     pub default_workspace: PathBuf,
+    /// Dossier des données de l'application (base, sauvegardes, espace de travail).
+    pub data_dir: PathBuf,
     /// Constructeur des outils des agents (catalogue pour l'interface).
     pub tools: Arc<ConnectorTools>,
     /// Questions et demandes de confirmation des agents en attente d'une réponse humaine.
@@ -316,6 +318,7 @@ async fn backup_database(db: &Db, data_dir: &Path, has_content: bool) {
 
 impl AppState {
     pub async fn init(data_dir: &Path) -> anyhow::Result<Self> {
+        crate::commands::backup::apply_pending_restore(data_dir);
         let db = Db::open(&data_dir.join("agentforge.db")).await?;
         let (agents, pipelines) = db.content_counts().await?;
         tracing::info!(dir = %data_dir.display(), agents, pipelines, "database ready");
@@ -361,6 +364,6 @@ impl AppState {
             human: Some(human.clone()),
         };
         let orchestrator = Orchestrator::new(db.clone(), Arc::new(executor), bus.clone(), max_concurrent);
-        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), tools, human })
+        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), data_dir: data_dir.to_path_buf(), tools, human })
     }
 }

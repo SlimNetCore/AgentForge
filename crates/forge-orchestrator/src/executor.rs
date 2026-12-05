@@ -23,6 +23,9 @@ pub struct AgentRequest {
     pub agent: Agent,
     /// Consigne complète (tâche + sorties des agents précédents / retours de revue).
     pub input: String,
+    /// Mode harnais : agents auxquels cet agent (le chef d'orchestre) peut déléguer, à la place de ses réglages.
+    /// Il n'a alors pas de délai propre (c'est l'exécution entière) et ses délégués disposent de plus de tours.
+    pub delegates: Option<Vec<String>>,
 }
 
 /// Fournit les outils (fichiers, Git, tickets, MR…) à chaque exécution : la configuration et les jetons
@@ -160,7 +163,15 @@ impl LlmAgentExecutor {
             if let Some(message) = self.budget_exceeded(&req.task_id).await {
                 return Err(OrchestratorError::Agent { agent: agent.name.clone(), message });
             }
-            let opts = if agent.id.is_empty() { AgentOptions::default() } else { self.db.agent_options(&agent.id).await.unwrap_or_default() };
+            let mut opts = if agent.id.is_empty() { AgentOptions::default() } else { self.db.agent_options(&agent.id).await.unwrap_or_default() };
+            if let Some(delegates) = &req.delegates {
+                // Chef d'orchestre d'un pipeline en mode harnais : il délègue à tout le pipeline ; son délai et ses
+                // relances sont ceux de l'exécution entière (réglés par le moteur), pas ceux de l'agent.
+                opts.delegates = delegates.clone();
+                opts.ask_user = true;
+                opts.timeout_secs = 0;
+                opts.retries = 0;
+            }
             let attempts = opts.retries.min(3) + 1;
             let mut last = None;
             for attempt in 1..=attempts {
@@ -216,7 +227,7 @@ impl LlmAgentExecutor {
         let agent = &req.agent;
         let api_key = match self.secrets.get(&llm_key(agent.provider.as_str())).await {
             Ok(k) => Some(k),
-            Err(CoreError::SecretNotFound(_)) if agent.provider == LlmProvider::Ollama => None,
+            Err(CoreError::SecretNotFound(_)) if matches!(agent.provider, LlmProvider::Ollama | LlmProvider::ClaudeCode) => None,
             Err(e) => return Err(e.into()),
         };
         let llm = build_client(agent.provider, api_key, None);
@@ -233,6 +244,11 @@ impl LlmAgentExecutor {
         // Permissions propres à l'agent (réglées dans son éditeur) : s'ajoutent aux restrictions des skills.
         if let Ok(Some(allowed)) = self.db.agent_tools(&agent.id).await {
             tools = tools.restricted_to(&allowed);
+        }
+        // Assistant de la plateforme : il peut construire des pipelines (agents, skills, liens, réglages).
+        if agent.id == crate::builder_tools::ASSISTANT_ID {
+            let known = tools.specs().into_iter().map(|s| s.name).collect();
+            crate::builder_tools::register(&mut tools, self.db.clone(), agent.provider, agent.model.clone(), known);
         }
         // Les décisions autonomes sont toujours disponibles (sauf Ollama : tous ses modèles ne gèrent pas les outils).
         let can_decide = agent.provider != LlmProvider::Ollama;
@@ -256,7 +272,14 @@ impl LlmAgentExecutor {
                     }
                 }
                 if !targets.is_empty() {
-                    tools.register(std::sync::Arc::new(DelegateTool { executor: self.clone(), task_id: req.task_id.clone(), targets, depth }));
+                    let delegate = DelegateTool { executor: self.clone(), task_id: req.task_id.clone(), targets, depth, min_turns: if req.delegates.is_some() { 60 } else { 0 } };
+                    if req.delegates.is_some() {
+                        // Orchestrateur du mode harnais : délégation parallèle, fiches d'agents et liste de tâches en plus.
+                        tools.register(std::sync::Arc::new(crate::agent_tools::ParallelDelegateTool { inner: delegate.clone() }));
+                        tools.register(std::sync::Arc::new(crate::agent_tools::AgentInfoTool { db: self.db.clone(), agent_ids: opts.delegates.clone() }));
+                        tools.register(std::sync::Arc::new(crate::agent_tools::TodoTool::default()));
+                    }
+                    tools.register(std::sync::Arc::new(delegate));
                     extra_prompt.push_str(DELEGATE_PROMPT);
                 }
             }
@@ -431,27 +454,26 @@ impl LlmAgentExecutor {
             });
         }
 
-        // Auto-apprentissage : un échec de distillation ne doit jamais faire échouer la tâche.
-        let learner = SkillLearner { llm: llm.as_ref(), model: agent.model.clone() };
-        match learner.distill(&req.input, &outcome).await {
-            Ok(Some(manifest)) => {
-                if let Err(e) = SkillLearner::persist(
-                    &self.db,
-                    &agent.id,
-                    &manifest,
-                    self.auto_approve_skills,
-                    self.skills_dir.as_deref(),
-                )
-                .await
-                {
-                    tracing::warn!(agent = %agent.name, error = %e, "failed to persist learned skill");
+        // Auto-apprentissage en arrière-plan : c'est un appel au modèle de plus, qui ne doit ni retarder la fin
+        // de l'agent (passage au vert, agent suivant) ni faire échouer la tâche.
+        let final_answer = outcome.final_answer.clone();
+        let (this, agent, task_id, input) = (self.clone(), agent.clone(), req.task_id.clone(), req.input.clone());
+        tokio::spawn(async move {
+            let learner = SkillLearner { llm: llm.as_ref(), model: agent.model.clone() };
+            match learner.distill(&input, &outcome).await {
+                Ok(Some(manifest)) => {
+                    if let Err(e) =
+                        SkillLearner::persist(&this.db, &agent.id, &manifest, this.auto_approve_skills, this.skills_dir.as_deref()).await
+                    {
+                        tracing::warn!(agent = %agent.name, error = %e, "failed to persist learned skill");
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(agent = %agent.name, error = %e, "skill distillation failed"),
             }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(agent = %agent.name, error = %e, "skill distillation failed"),
-        }
-        self.record_usage(&req.task_id, agent, llm.take_usage(), Some("apprentissage de skill")).await;
-        Ok(outcome.final_answer)
+            this.record_usage(&task_id, &agent, llm.take_usage(), Some("apprentissage de skill")).await;
+        });
+        Ok(final_answer)
     }
 }
 

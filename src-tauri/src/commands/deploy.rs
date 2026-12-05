@@ -102,7 +102,9 @@ pub async fn app_export(
         match agent.provider {
             LlmProvider::Anthropic => need("Variable d'environnement ANTHROPIC_API_KEY (clé Anthropic)".into()),
             LlmProvider::OpenAi => need("Variable d'environnement OPENAI_API_KEY (clé OpenAI)".into()),
+            LlmProvider::Gemini => need("Variable d'environnement GEMINI_API_KEY (clé Google Gemini)".into()),
             LlmProvider::Ollama => need(format!("Ollama en marche, avec le modèle « {} »", agent.model)),
+            LlmProvider::ClaudeCode => need("CLI Claude Code installé et connecté (abonnement)".into()),
         }
         for kb in state.db.knowledge_bases_for_agent(id).await? {
             match kb.embedding_model.split_once(':') {

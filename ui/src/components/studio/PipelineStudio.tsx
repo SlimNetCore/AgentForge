@@ -1,7 +1,9 @@
+import { preflight, type PreflightIssue } from '@/lib/preflight'
 import { Download, FolderInput, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Play, Plus } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
+import { AgentConsole } from '@/components/canvas/AgentConsole'
 import { PipelineCanvas, type Selection } from '@/components/canvas/PipelineCanvas'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
@@ -26,7 +28,8 @@ import { DeletePipeline } from './DeletePipeline'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
 import { AdvisorDialog } from './AdvisorDialog'
 import { EvalDialog } from './EvalDialog'
-import { ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
+import { ModelAllDialog } from './ModelAllDialog'
+import { ModeDialog, ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
 import { VersionHistory } from '@/components/VersionHistory'
 import { edgeLabel } from '@/lib/ui'
 import type { PipelineEdge } from '@/lib/types'
@@ -108,7 +111,23 @@ export function PipelineStudio() {
       setValues(Object.fromEntries(ps.map((p) => [p.key, p.default ?? ''])))
     })
   }, [runOpen, pipelineId])
+  const [issues, setIssues] = useState<PreflightIssue[]>([])
+  // Contrôle avant lancement : clés, modèles, outils d'écriture, liens.
+  useEffect(() => {
+    if (!runOpen || !pipelineId) return
+    let cancelled = false
+    void api.settingsGet<{ mode?: 'graph' | 'harness' }>(`pipeline_mode:${pipelineId}`).then(async (m) => {
+      const found = await preflight(inPipeline, edges, m?.mode === 'harness' ? 'harness' : 'graph')
+      if (!cancelled) setIssues(found)
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runOpen, pipelineId])
   const liveSteps = useLiveStore((s) => s.steps)
+  const consoleAgentId = useLiveStore((s) => s.consoleAgent)
+  const openConsole = useLiveStore((s) => s.openConsole)
 
   const reload = useCallback(async () => {
     if (!pipelineId) return setDetail(null)
@@ -139,7 +158,7 @@ export function PipelineStudio() {
   const pipelineAsText = (name: string, description: string, agentIds: string[], es: PipelineEdge[]) => {
     const n = (id: string) => agents.find((a) => a.id === id)?.name ?? '(agent supprimé)'
     const members = [...agentIds].map(n).sort().map((x) => `- ${x}`)
-    const links = es.map((e) => `- ${n(e.from_agent_id)} → ${n(e.to_agent_id)} : ${edgeLabel(e.kind)}${e.kind === 'review' ? ` (max ${e.max_iterations})` : ''}`).sort()
+    const links = es.map((e) => `- ${n(e.from_agent_id)} → ${n(e.to_agent_id)} : ${edgeLabel(e.kind)}${['review', 'loop', 'dialogue'].includes(e.kind) ? ` (max ${e.max_iterations}${e.condition ? `, arrêt : ${e.condition.replace(/^contains:/, '')}` : ''})` : ''}`).sort()
     return `Nom : ${name}\nDescription : ${description}\n\nAgents\n${members.join('\n')}\n\nLiens\n${links.join('\n')}`
   }
 
@@ -203,13 +222,13 @@ export function PipelineStudio() {
   /** Disposition automatique : une colonne par étape (plus long chemin depuis une entrée), les relecteurs sous leur auteur. */
   const autoLayout = () =>
     guard(async () => {
-      const flow = edges.filter((e) => e.kind !== 'review')
+      const flow = edges.filter((e) => !['review', 'loop', 'dialogue'].includes(e.kind))
       const level = new Map<string, number>(inPipeline.map((a) => [a.id, 0]))
       // Relaxation bornée : suffit pour un graphe sans cycle, et ne boucle pas si un cycle s'est glissé.
       for (let pass = 0; pass < inPipeline.length; pass++) {
         for (const e of flow) level.set(e.to_agent_id, Math.max(level.get(e.to_agent_id) ?? 0, (level.get(e.from_agent_id) ?? 0) + 1))
       }
-      for (const e of edges.filter((x) => x.kind === 'review')) {
+      for (const e of edges.filter((x) => ['review', 'loop', 'dialogue'].includes(x.kind))) {
         if (!flow.some((f) => f.to_agent_id === e.to_agent_id || f.from_agent_id === e.to_agent_id)) level.set(e.to_agent_id, level.get(e.from_agent_id) ?? 0)
       }
       const rows = new Map<number, number>()
@@ -269,6 +288,8 @@ export function PipelineStudio() {
               {detail && <AdvisorDialog detail={detail} onChanged={async () => void (await Promise.all([reload(), refreshAgents()]))} />}
               <EvalDialog pipeline={pipeline} />
               <ParamsDialog pipeline={pipeline} onSaved={() => undefined} />
+              <ModelAllDialog pipeline={pipeline} agents={agents.filter((x) => detail?.agent_ids.includes(x.id))} onDone={() => void Promise.all([refreshAgents(), reload()])} />
+              <ModeDialog pipeline={pipeline} agents={agents.filter((x) => detail?.agent_ids.includes(x.id))} />
               <TriggerDialog pipeline={pipeline} onSaved={() => void Promise.all([refreshPipelines(), reload()])} />
               <VersionHistory
                 entityType="pipeline"
@@ -300,8 +321,41 @@ export function PipelineStudio() {
       {error && <p className="border-b bg-destructive/10 px-3 py-1.5 text-sm text-destructive">{error}</p>}
 
       {!pipeline ? (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          Créez un pipeline pour commencer à dessiner votre équipe d’agents.
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="grid w-full max-w-2xl gap-4">
+            <div>
+              <h2 className="text-lg font-semibold">Bienvenue dans AgentForge</h2>
+              <p className="text-sm text-muted-foreground">Trois étapes pour avoir une équipe d’agents qui travaille.</p>
+            </div>
+            <ol className="grid gap-3 text-sm">
+              <li className="grid gap-2 rounded-lg border p-3">
+                <b>1. Connecter un modèle</b>
+                <span className="text-xs text-muted-foreground">Clé API (Gemini, Anthropic, OpenAI), Ollama en local, ou votre abonnement Claude Code.</span>
+                <div>
+                  <Button size="sm" variant="outline" onClick={() => useAppStore.getState().setView('settings')}>
+                    Ouvrir les réglages
+                  </Button>
+                </div>
+              </li>
+              <li className="grid gap-2 rounded-lg border p-3">
+                <b>2. Créer ou importer une équipe</b>
+                <span className="text-xs text-muted-foreground">Partez d’un modèle prêt à l’emploi, d’un paquet AgentForge exporté, ou d’un pipeline vide à dessiner.</span>
+                <div className="flex flex-wrap gap-2">
+                  <TemplatesDialog onCreated={setPipelineId} />
+                  <Button size="sm" variant="outline" onClick={() => setImportOpen(true)}>
+                    <FolderInput className="size-3.5" /> Importer
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setNewPipeline(true)}>
+                    <Plus className="size-3.5" /> Pipeline vide
+                  </Button>
+                </div>
+              </li>
+              <li className="grid gap-1 rounded-lg border p-3">
+                <b>3. Lancer</b>
+                <span className="text-xs text-muted-foreground">Choisissez le pipeline, cliquez sur « Lancer », décrivez la tâche. Le mode « Harnais » laisse la plateforme piloter l’équipe jusqu’au bout.</span>
+              </li>
+            </ol>
+          </div>
         </div>
       ) : (
         <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: `${leftCollapsed ? '2.5rem' : '220px'} minmax(0, 1fr) ${rightCollapsed ? '2.5rem' : '380px'}` }}>
@@ -354,7 +408,11 @@ export function PipelineStudio() {
           </aside>
           )}
 
-          <div className="min-h-0 min-w-0">
+          <div className="relative min-h-0 min-w-0">
+            {(() => {
+              const shown = live ? inPipeline.find((a) => a.id === consoleAgentId) : undefined
+              return shown ? <AgentConsole key={shown.id} agent={shown} onClose={() => openConsole(null)} /> : null
+            })()}
             <PipelineCanvas
               key={`${pipelineId}:${layoutVersion}`}
               agents={inPipeline}
@@ -457,10 +515,20 @@ export function PipelineStudio() {
               <Textarea id="r-input" rows={6} value={runInput} onChange={(e) => setRunInput(e.target.value)} />
             </div>
             <ParamFields params={params} values={values} onChange={setValues} />
+            {issues.length > 0 && (
+              <ul className="grid gap-1 rounded-md border p-2 text-xs">
+                {issues.map((i) => (
+                  <li key={i.text} className={i.level === 'error' ? 'text-red-300' : 'text-amber-200'}>
+                    {i.level === 'error' ? '✖ ' : '⚠ '}
+                    {i.text}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
           <DialogFooter>
             <Button disabled={(!runInput.trim() && params.length === 0) || params.some((p) => p.required && !(values[p.key] ?? '').trim())} onClick={() => void run()}>
-              <Play className="size-4" /> Exécuter
+              <Play className="size-4" /> {issues.some((i) => i.level === 'error') ? 'Exécuter quand même' : 'Exécuter'}
             </Button>
           </DialogFooter>
         </DialogContent>

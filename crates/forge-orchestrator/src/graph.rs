@@ -81,6 +81,20 @@ pub fn condition_holds(condition: &str, output: &str) -> bool {
 pub struct ReviewLink {
     pub reviewer_id: String,
     pub max_iterations: usize,
+    pub mode: LoopMode,
+    /// Condition d'arrêt (boucle et dialogue) : `contains:texte` sur la réponse du partenaire.
+    pub stop: Option<String>,
+}
+
+/// Façon dont un auteur et son partenaire travaillent ensemble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopMode {
+    /// Revue : le partenaire rend APPROVED ou REJECTED ; un refus au dernier tour fait échouer la tâche.
+    Review,
+    /// Boucle : le partenaire travaille sur la production de l'auteur, qui la reprend, jusqu'à la condition ; la limite de tours n'est pas une erreur.
+    Loop,
+    /// Dialogue : les deux agents s'écrivent à tour de rôle ; la sortie est la conversation entière.
+    Dialogue,
 }
 
 #[derive(Debug)]
@@ -119,14 +133,20 @@ impl PipelineGraph {
                 return Err(OrchestratorError::InvalidGraph(format!("self-edge on agent {}", e.from_agent_id)));
             }
             let (from, to) = (g.node(&e.from_agent_id), g.node(&e.to_agent_id));
-            if let Some(c) = e.condition.as_deref().map(str::trim).filter(|c| !c.is_empty() && e.kind != EdgeKind::Review) {
+            if let Some(c) = e.condition.as_deref().map(str::trim).filter(|c| !c.is_empty() && !e.kind.is_loop_like()) {
                 g.conditions.insert((e.from_agent_id.clone(), e.to_agent_id.clone()), c.to_owned());
             }
             match e.kind {
-                EdgeKind::Review => {
+                EdgeKind::Review | EdgeKind::Loop | EdgeKind::Dialogue => {
                     let link = ReviewLink {
                         reviewer_id: e.to_agent_id.clone(),
                         max_iterations: usize::try_from(e.max_iterations).unwrap_or(1).max(1),
+                        mode: match e.kind {
+                            EdgeKind::Loop => LoopMode::Loop,
+                            EdgeKind::Dialogue => LoopMode::Dialogue,
+                            _ => LoopMode::Review,
+                        },
+                        stop: e.condition.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned),
                     };
                     if g.reviews.insert(e.from_agent_id.clone(), link).is_some() {
                         return Err(OrchestratorError::InvalidGraph(format!(

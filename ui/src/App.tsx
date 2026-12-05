@@ -1,12 +1,14 @@
-import { Activity, BookOpen, Command, LayoutDashboard, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Hammer, Command, LayoutDashboard, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, Workflow } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
+import { AssistantView } from '@/components/assistant/AssistantView'
 import { KnowledgeView } from '@/components/chat/KnowledgeView'
 import { MonitorView } from '@/components/dashboard/MonitorView'
 import { DashboardView } from '@/components/dashboard/DashboardView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { StudioView } from '@/components/studio/StudioView'
 import { CommandPalette } from '@/components/CommandPalette'
+import { SystemBanner } from '@/components/SystemBanner'
 import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
 import { usePrefs } from '@/stores/prefs'
@@ -18,6 +20,7 @@ const NAV: { view: View; label: string; icon: typeof Workflow }[] = [
   { view: 'studio', label: 'Studio', icon: Workflow },
   { view: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { view: 'monitor', label: 'Suivi des agents', icon: Activity },
+  { view: 'assistant', label: 'Assistant', icon: Hammer },
   { view: 'knowledge', label: 'Connaissance & Chat', icon: BookOpen },
   { view: 'settings', label: 'Connecteurs & Paramètres', icon: Settings },
 ]
@@ -104,11 +107,13 @@ export default function App() {
       <CommandPalette />
       <Toaster />
       <main className="flex min-w-0 flex-1 flex-col">
+        <SystemBanner />
         {error && <p className="border-b bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
         <div className="min-h-0 flex-1">
           {view === 'studio' && <StudioView />}
           {view === 'dashboard' && <DashboardView />}
           {view === 'monitor' && <MonitorView />}
+          {view === 'assistant' && <AssistantView />}
           {view === 'knowledge' && <KnowledgeView />}
           {view === 'settings' && <SettingsView />}
         </div>

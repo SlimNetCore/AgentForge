@@ -181,7 +181,7 @@ fn workflow(target: ExportTarget, p: &ExportPipeline, names: &HashMap<String, St
     let slug_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| "agent".into());
 
     // Ordre d'exécution : tri topologique sur les arêtes hors revue.
-    let flow: Vec<&PipelineEdge> = p.edges.iter().filter(|e| e.kind != EdgeKind::Review).collect();
+    let flow: Vec<&PipelineEdge> = p.edges.iter().filter(|e| !e.kind.is_loop_like()).collect();
     let mut order: Vec<&str> = Vec::new();
     let mut remaining: Vec<&str> = p.agents.iter().map(|a| a.agent.id.as_str()).collect();
     while !remaining.is_empty() {
@@ -226,6 +226,24 @@ fn workflow(target: ExportTarget, p: &ExportPipeline, names: &HashMap<String, St
             slug_of(&e.to_agent_id),
             slug_of(&e.from_agent_id),
             text.trim()
+        ));
+    }
+    for e in p.edges.iter().filter(|e| e.kind == EdgeKind::Loop) {
+        out.push_str(&format!(
+            "\nBoucle : `{partner}` traite le travail de `{author}` ; si sa réponse ne remplit pas la condition d'arrêt ({stop}), renvoie-la à `{author}` pour qu'il reprenne son travail, puis recommence ; au plus {n} tour(s), puis garde le dernier résultat.\n",
+            partner = slug_of(&e.to_agent_id),
+            author = slug_of(&e.from_agent_id),
+            stop = e.condition.as_deref().filter(|c| !c.trim().is_empty()).unwrap_or("APPROVED en première ligne"),
+            n = e.max_iterations
+        ));
+    }
+    for e in p.edges.iter().filter(|e| e.kind == EdgeKind::Dialogue) {
+        out.push_str(&format!(
+            "\nDialogue : `{a}` et `{b}` échangent à tour de rôle (au plus {n} tour(s){stop}) ; le résultat est la conversation.\n",
+            a = slug_of(&e.from_agent_id),
+            b = slug_of(&e.to_agent_id),
+            n = e.max_iterations,
+            stop = e.condition.as_deref().filter(|c| !c.trim().is_empty()).map(|c| format!(", arrêt dès que la réponse remplit : {c}")).unwrap_or_default()
         ));
     }
     for e in p.edges.iter().filter(|e| e.kind == EdgeKind::Review) {

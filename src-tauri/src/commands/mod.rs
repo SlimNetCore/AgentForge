@@ -1,8 +1,10 @@
 pub mod agents;
+pub mod backup;
 pub mod cleanup;
 pub mod deploy;
 pub mod knowledge;
 pub mod lab;
+pub mod package;
 pub mod pipelines;
 pub mod secrets;
 pub mod settings;

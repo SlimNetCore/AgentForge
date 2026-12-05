@@ -61,7 +61,9 @@ where
 }
 
 pub(crate) fn arg(args: &Value, key: &str) -> Result<String, String> {
-    args.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("missing string argument '{key}'"))
+    args.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| {
+        format!("appel incomplet : l'argument obligatoire `{key}` (texte) manque. Rien n'a été fait ; refais l'appel avec tous ses arguments.")
+    })
 }
 
 pub(crate) fn arg_u32(args: &Value, key: &str) -> Result<u32, String> {
@@ -70,6 +72,17 @@ pub(crate) fn arg_u32(args: &Value, key: &str) -> Result<u32, String> {
 
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// Erreur d'accès à un fichier, avec le chemin demandé : « introuvable » dit quoi vérifier.
+fn fs_err<E: std::fmt::Display>(path: &str, e: E) -> String {
+    let e = e.to_string();
+    let shown = if path.is_empty() { "(racine)" } else { path };
+    if e.contains("os error 2") || e.contains("os error 3") {
+        format!("introuvable : `{shown}` n'existe pas dans le workspace. Les chemins sont relatifs à sa racine ; vérifie les noms avec `fs_list`.")
+    } else {
+        format!("`{shown}` : {e}")
+    }
 }
 
 pub(crate) fn s(desc: &str) -> Value {
@@ -93,6 +106,7 @@ impl ToolKit {
     /// Enregistre tous les outils disponibles dans le registre.
     pub fn register(&self, reg: &mut ToolRegistry) {
         self.register_files(reg);
+        crate::harness_tools::register(&self.workspace, reg);
         // Les outils Git n'ont de sens que si le dossier de travail est un dépôt.
         if self.workspace.root().join(".git").exists() {
             self.register_git(reg);
@@ -114,13 +128,21 @@ impl ToolKit {
             let ws = ws.clone();
             move |a| {
                 let ws = ws.clone();
-                async move { ws.read_file(&arg(&a, "path")?).await.map_err(err) }
+                async move {
+                    let path = arg(&a, "path")?;
+                    ws.read_file(&path).await.map_err(|e| fs_err(&path, e))
+                }
             }
         }));
         reg.register(tool(
             "fs_write",
-            "Écrit (remplace) un fichier du workspace.",
-            json!({"path": s("chemin relatif"), "content": s("contenu complet")}),
+            "Écrit (remplace) un fichier du workspace. Un long fichier s'écrit en plusieurs appels d'au plus 200 lignes : \
+             le premier crée le fichier, les suivants ajoutent la suite avec `append: true`.",
+            json!({
+                "path": s("chemin relatif"),
+                "content": s("contenu à écrire"),
+                "append": {"type": "boolean", "description": "true = ajouter à la fin du fichier au lieu de le remplacer"}
+            }),
             &["path", "content"],
             {
                 let ws = ws.clone();
@@ -128,7 +150,12 @@ impl ToolKit {
                     let ws = ws.clone();
                     async move {
                         let path = arg(&a, "path")?;
-                        ws.write_file(&path, &arg(&a, "content")?).await.map_err(err)?;
+                        let content = arg(&a, "content")?;
+                        if a.get("append").and_then(Value::as_bool).unwrap_or(false) {
+                            ws.append_file(&path, &content).await.map_err(err)?;
+                            return Ok(format!("ajouté à la fin : {path}"));
+                        }
+                        ws.write_file(&path, &content).await.map_err(err)?;
                         Ok(format!("écrit : {path}"))
                     }
                 }
@@ -139,7 +166,7 @@ impl ToolKit {
                 let ws = ws.clone();
                 async move {
                     let path = a.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-                    Ok(ws.list_dir(&path).await.map_err(err)?.join("\n"))
+                    Ok(ws.list_dir(&path).await.map_err(|e| fs_err(&path, e))?.join("\n"))
                 }
             }
         }));

@@ -204,6 +204,22 @@ pub async fn agent_memory_delete(state: State<'_, AppState>, id: String) -> Comm
     Ok(state.db.delete_memory(&id).await?)
 }
 
+/// Par agent : nombre d'appels de chaque outil dans l'historique. Sert à proposer une liste d'outils
+/// fondée sur l'usage réel plutôt que sur une supposition.
+#[tauri::command]
+pub async fn agent_tool_usage(state: State<'_, AppState>) -> CommandResult<std::collections::HashMap<String, std::collections::HashMap<String, i64>>> {
+    let mut out: std::collections::HashMap<String, std::collections::HashMap<String, i64>> = std::collections::HashMap::new();
+    for (agent, tool, calls) in state.db.agent_tool_usage().await? {
+        out.entry(agent).or_default().insert(tool, calls);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn pipeline_usage(state: State<'_, AppState>) -> CommandResult<Vec<forge_db::versions::PipelineUsage>> {
+    Ok(state.db.pipeline_usage().await?)
+}
+
 #[tauri::command]
 pub async fn agent_stats(state: State<'_, AppState>) -> CommandResult<Vec<forge_core::models::AgentStat>> {
     Ok(state.db.agent_stats().await?)
@@ -241,6 +257,36 @@ pub async fn eval_judge(
         serde_json::from_str(json).map_err(|_| CommandError::Invalid(format!("réponse du juge illisible : {}", text.chars().take(200).collect::<String>())))?;
     let score = v["score"].as_f64().ok_or_else(|| CommandError::Invalid("le juge n'a pas donné de note".into()))?.clamp(0.0, 10.0);
     Ok(Judgement { score, reason: v["reason"].as_str().unwrap_or_default().to_owned() })
+}
+
+/// Propose une version plus courte d'un skill (`kind` = « skill ») ou des instructions d'un agent, sans
+/// en retirer de règle. Rien n'est enregistré : le texte est rendu à l'interface, qui le fait valider.
+#[tauri::command]
+pub async fn text_condense(state: State<'_, AppState>, provider: forge_core::models::LlmProvider, model: String, kind: String, text: String) -> CommandResult<String> {
+    use forge_core::llm::{ChatMessage, ChatRequest};
+    if text.trim().is_empty() {
+        return Err(CommandError::Invalid("le texte à raccourcir est vide".into()));
+    }
+    let what = if kind == "skill" { "le contenu d'un skill (une procédure donnée à un agent IA)" } else { "les instructions système d'un agent IA" };
+    let system = format!(
+        "On te donne {what}. Ce texte est renvoyé au modèle à chaque appel : réécris-le en plus court, sans changer ce que l'agent doit faire.\n\
+         À GARDER, sans exception : chaque règle, contrainte, étape, critère de fin et format de sortie ; les noms d'outils, commandes, chemins, \
+         identifiants et valeurs chiffrées, à l'identique ; les blocs de code qui servent de modèle.\n\
+         À RETIRER : répétitions, introductions et conclusions, justifications longues, exemples qui disent deux fois la même chose \
+         (un exemple par cas suffit), formules de politesse, consignes déjà évidentes pour un modèle.\n\
+         FORME : même langue que l'original, Markdown, mêmes titres de sections, listes plutôt que paragraphes. Vise la moitié de la longueur ; \
+         si le texte est déjà dense, raccourcis moins plutôt que de perdre une règle.\n\
+         Réponds UNIQUEMENT par le texte réécrit : pas de commentaire, pas de frontmatter, pas de bloc de code qui l'entoure."
+    );
+    let client = forge_core::llm::client_for(provider, &state.secrets).await?;
+    let resp = client.chat(ChatRequest { model, temperature: 0.0, messages: vec![ChatMessage::system(system), ChatMessage::user(text)], tools: vec![] }).await?;
+    let out = resp.content.trim();
+    // Certains modèles entourent malgré tout leur réponse d'un bloc de code.
+    let out = out.strip_prefix("```markdown").or_else(|| out.strip_prefix("```md")).and_then(|s| s.strip_suffix("```")).map(str::trim).unwrap_or(out);
+    if out.is_empty() {
+        return Err(CommandError::Invalid("le modèle n'a rien proposé".into()));
+    }
+    Ok(out.to_owned())
 }
 
 // ---------------------------------------------------------------- connexions par agent
@@ -355,4 +401,61 @@ pub async fn daily_stats(state: State<'_, AppState>, days: Option<i64>) -> Comma
 #[tauri::command]
 pub async fn agent_badges(state: State<'_, AppState>) -> CommandResult<Vec<forge_core::models::AgentBadges>> {
     Ok(state.db.agent_badges().await?)
+}
+
+// ---------------------------------------------------------------- assistant
+
+#[derive(serde::Deserialize)]
+pub struct ChatTurn {
+    pub role: String,
+    pub content: String,
+}
+
+/// Envoie un message à l'Assistant (agent virtuel, outils de la plateforme + construction de pipelines).
+/// `history` contient les échanges précédents ; l'exécution tourne en arrière-plan, suivie par son identifiant de tâche.
+#[tauri::command]
+pub async fn assistant_send(
+    state: State<'_, AppState>,
+    provider: forge_core::models::LlmProvider,
+    model: String,
+    history: Vec<ChatTurn>,
+    message: String,
+) -> CommandResult<Task> {
+    if message.trim().is_empty() {
+        return Err(CommandError::Invalid("le message est vide".into()));
+    }
+    if model.trim().is_empty() {
+        return Err(CommandError::Invalid("choisissez un modèle".into()));
+    }
+    let mut input = String::new();
+    if !history.is_empty() {
+        input.push_str("# Conversation jusqu'ici\n");
+        for t in history.iter().rev().take(24).collect::<Vec<_>>().into_iter().rev() {
+            input.push_str(&format!("[{}]\n{}\n\n", if t.role == "user" { "Utilisateur" } else { "Assistant" }, t.content.chars().take(12_000).collect::<String>()));
+        }
+        input.push_str("# Nouveau message de l'utilisateur\n");
+    }
+    input.push_str(message.trim());
+    let agent = Agent {
+        id: forge_orchestrator::ASSISTANT_ID.into(),
+        name: forge_orchestrator::ASSISTANT_NAME.into(),
+        role: "Assistant de la plateforme".into(),
+        system_prompt: forge_orchestrator::ASSISTANT_PROMPT.into(),
+        provider,
+        model: model.trim().to_owned(),
+        temperature: 0.2,
+        max_iterations: 150,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    let task = state.orchestrator.create_agent_task(&agent, "Assistant", &input).await?;
+    let (orch, to_run) = (state.orchestrator.clone(), task.clone());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = orch.execute_agent_task(&to_run, agent).await {
+            tracing::error!(task = %to_run.id, error = %e, "assistant error");
+        }
+    });
+    Ok(task)
 }

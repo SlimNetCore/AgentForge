@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { FolderInput } from '@/components/FolderInput'
 import { McpCard } from './McpCard'
+import { BackupCard } from './BackupCard'
 import { FilesCard } from './FilesCard'
 import { ConnectionsCard } from './ConnectionsCard'
 import { usePrefs } from '@/stores/prefs'
@@ -392,6 +393,18 @@ export function SettingsView() {
               <LlmTest provider="anthropic" />
             </div>
             <div className="grid gap-2">
+              <SecretField label="Clé API Google Gemini" secretKey="llm:gemini" placeholder="AIza…" />
+              <LlmTest provider="gemini" />
+            </div>
+            <div className="grid gap-2">
+              <Label>Claude Code (abonnement Max / Pro)</Label>
+              <p className="text-xs text-muted-foreground">
+                Utilise le CLI <code>claude</code> installé sur cette machine, donc votre abonnement au lieu du crédit API. Connectez-le d’abord (<code>claude</code> puis <code>/login</code>). Modèles : <code>claude-sonnet-5-5</code>, <code>claude-opus-5-5</code>…
+                Les outils de la plateforme restent disponibles (appelés via le texte) ; c’est plus lent qu’une API directe et soumis aux limites de votre abonnement.
+              </p>
+              <LlmTest provider="claude_code" />
+            </div>
+            <div className="grid gap-2">
               <Label>Ollama (local, http://localhost:11434)</Label>
               <LlmTest provider="ollama" />
             </div>
@@ -449,6 +462,7 @@ export function SettingsView() {
         <PricingCard />
         <QuotasCard />
         <FilesCard />
+        <BackupCard />
         <DisplayCard />
         <NotificationsCard />
       </div>

@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
+import { PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentStep, LlmProvider, Task } from '@/lib/types'
 import { TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
@@ -19,11 +20,6 @@ import { useLiveStore } from '@/stores/live'
 
 import { ModelPicker } from './ModelPicker'
 
-const PROVIDERS = [
-  { value: 'ollama' as const, label: 'Ollama (local)' },
-  { value: 'openai' as const, label: 'OpenAI' },
-  { value: 'anthropic' as const, label: 'Anthropic' },
-]
 
 const STEP_LABEL: Record<string, string> = {
   input: 'Lecture de la consigne…',
@@ -107,10 +103,19 @@ export function AgentBench({ agent }: { agent: Agent }) {
   const [ids, setIds] = useState<{ a: string | null; b: string | null }>({ a: null, b: null })
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Jeux d'entrées enregistrés pour cet agent : on rejoue les mêmes consignes après chaque modification.
+  const setsKey = `bench_inputs:${agent.id}`
+  const [sets, setSets] = useState<{ name: string; input: string }[]>([])
+  const [setName, setSetName] = useState('')
+  const saveSets = (next: { name: string; input: string }[]) => {
+    setSets(next)
+    void api.settingsSet(setsKey, { items: next })
+  }
 
   // À l'ouverture, la variante part de la configuration actuelle (brouillon compris).
   useEffect(() => {
     if (open) {
+      void api.settingsGet<{ items?: { name: string; input: string }[] }>(setsKey).then((v) => setSets(v?.items ?? []))
       setBPrompt(agent.system_prompt)
       setBProvider(agent.provider)
       setBModel(agent.model)
@@ -153,6 +158,35 @@ export function AgentBench({ agent }: { agent: Agent }) {
           <div className="grid gap-1.5">
             <Label htmlFor="bench-input">Consigne d’essai</Label>
             <Textarea id="bench-input" rows={3} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ex. : Écris une histoire de 10 lignes sur un lapin curieux." />
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {sets.map((s) => (
+                <span key={s.name} className="flex items-center overflow-hidden rounded border">
+                  <button type="button" className="px-2 py-1 hover:bg-accent/60" title={s.input} onClick={() => setInput(s.input)}>
+                    {s.name}
+                  </button>
+                  <button type="button" className="border-l px-1.5 py-1 text-muted-foreground hover:bg-destructive/20" title="Supprimer ce jeu" onClick={() => saveSets(sets.filter((x) => x.name !== s.name))}>
+                    ×
+                  </button>
+                </span>
+              ))}
+              <input
+                className="h-7 w-40 rounded border bg-transparent px-2"
+                placeholder="Nom du jeu d’entrée"
+                value={setName}
+                onChange={(e) => setSetName(e.target.value)}
+              />
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!setName.trim() || !input.trim()}
+                onClick={() => {
+                  saveSets([...sets.filter((x) => x.name !== setName.trim()), { name: setName.trim(), input }])
+                  setSetName('')
+                }}
+              >
+                Enregistrer cette consigne
+              </Button>
+            </div>
           </div>
 
           <label className="flex items-center gap-2 text-sm">

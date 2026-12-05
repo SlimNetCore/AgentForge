@@ -1,0 +1,77 @@
+name: Paquets
+
+# Construit les installeurs Windows, Linux et macOS.
+#  - tag `v*`        : crée un brouillon de release GitHub contenant les paquets
+#  - lancement manuel : les paquets sont disponibles comme artefacts du run
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paquets-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paquets:
+    name: ${{ matrix.nom }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nom: Windows
+            platform: windows-latest
+            args: ''
+          - nom: Linux
+            platform: ubuntu-22.04
+            args: ''
+          - nom: macOS (Apple Silicon)
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+          - nom: macOS (Intel)
+            platform: macos-latest
+            args: '--target x86_64-apple-darwin'
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances système (Linux)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: ${{ matrix.args }}
+
+      - name: Dépendances de l'interface
+        run: npm ci
+        working-directory: ui
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npm --prefix ui exec -- tauri
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: 'AgentForge ${{ github.ref_name }}'
+          releaseBody: 'Installeurs Windows, Linux et macOS. Voir le guide de la plateforme pour la prise en main.'
+          releaseDraft: true
+          prerelease: false
+          uploadWorkflowArtifacts: true
+          args: ${{ matrix.args }}

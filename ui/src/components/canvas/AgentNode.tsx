@@ -1,8 +1,9 @@
+import { useEffect, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { Bot, Brain, HelpCircle, Plug, ShieldAlert, Sparkles, Users, Wrench } from 'lucide-react'
+import { Bot, Brain, HelpCircle, Plug, ShieldAlert, Sparkles, SquareTerminal, Users, Wrench } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
-import type { NodeStatus } from '@/stores/live'
+import { useLiveStore, type NodeStatus } from '@/stores/live'
 import type { Agent, AgentBadges } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -17,6 +18,19 @@ const STATUS_RING: Record<NodeStatus, string> = {
 
 export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   const { agent, status, activity, badges } = data
+  // Durée écoulée depuis que l'agent est passé « en cours » (compteur local, une mise à jour par seconde).
+  const [since, setSince] = useState<number | null>(null)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (status !== 'running') return setSince(null)
+    setSince((s) => s ?? Date.now())
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [status])
+  void tick
+  const elapsed = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0
+  const consoleOpen = useLiveStore((s) => s.consoleAgent === agent.id)
+  const openConsole = useLiveStore((s) => s.openConsole)
   // Pastilles : ce qui distingue cet agent (connexions, outils limités, skills, mémoire, délégation, garde-fous).
   const pills = badges
     ? [
@@ -32,7 +46,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   return (
     <div
       className={cn(
-        'w-52 rounded-xl border bg-card px-3 py-2.5 shadow-sm transition',
+        'relative w-52 rounded-xl border bg-card px-3 py-2.5 shadow-sm transition',
         selected && 'border-primary',
         status && STATUS_RING[status],
       )}
@@ -51,7 +65,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         <Badge variant="outline" className="max-w-32 truncate text-[10px]">
           {agent.provider} · {agent.model}
         </Badge>
-        {status === 'running' && <span className="text-[10px] text-amber-400">en cours…</span>}
+        {status === 'running' && <span className="text-[10px] text-amber-400 tabular-nums">en cours · {elapsed >= 60 ? `${Math.floor(elapsed / 60)} min ${elapsed % 60} s` : `${elapsed} s`}</span>}
         {status === 'done' && <span className="text-[10px] text-emerald-400">terminé</span>}
         {status === 'error' && <span className="text-[10px] text-red-400">erreur</span>}
       </div>
@@ -77,6 +91,25 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         </div>
       )}
       <Handle type="source" position={Position.Right} className="!size-2.5 !bg-muted-foreground" />
+      {(status === 'running' || status === 'error') && (
+        <button
+          type="button"
+          // `nodrag nopan` : le clic ouvre la console au lieu de déplacer le nœud ou le canevas.
+          className={cn(
+            'nodrag nopan absolute top-full left-1/2 mt-2 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-card px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shadow-sm hover:bg-accent',
+            status === 'error' ? 'border-red-500/60 text-red-300' : 'border-amber-400/60 text-amber-300',
+            consoleOpen && 'bg-accent',
+          )}
+          title={status === 'error' ? 'Voir l’erreur, reprendre ou arrêter' : 'Voir ce que fait cet agent en ce moment'}
+          data-testid="console-button"
+          onClick={(e) => {
+            e.stopPropagation()
+            openConsole(consoleOpen ? null : agent.id)
+          }}
+        >
+          <SquareTerminal className="size-3" /> {status === 'error' ? 'Erreur : voir' : 'Console'}
+        </button>
+      )}
     </div>
   )
 }

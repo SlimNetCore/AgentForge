@@ -14,3 +14,6 @@ src-tauri/gen
 
 # Résultats des essais de bout en bout
 e2e-resultat/
+
+# Documentation construite (mdBook)
+docs/book/

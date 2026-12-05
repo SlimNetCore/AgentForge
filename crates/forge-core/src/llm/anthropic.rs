@@ -67,12 +67,17 @@ impl AnthropicClient {
         let (system, messages) = encode(req);
         let mut body = json!({
             "model": req.model,
-            "max_tokens": 16000,
+            // En flux, pas de délai d'attente à craindre : on laisse de la place aux longs fichiers.
+            "max_tokens": if stream { 32000 } else { 16000 },
             "temperature": req.temperature,
             "messages": messages,
         });
         if stream {
             body["stream"] = json!(true);
+        }
+        if supports_fallbacks(&req.model) {
+            // Un refus des filtres de sécurité est rejoué côté serveur sur un autre modèle.
+            body["fallbacks"] = json!("default");
         }
         if !system.is_empty() {
             body["system"] = json!(system);
@@ -88,15 +93,44 @@ impl AnthropicClient {
     }
 
     async fn send(&self, body: &Value) -> CoreResult<reqwest::Response> {
-        super::send_dropping_temperature(body, |b| {
-            self.http
+        let post = |b: &Value| {
+            let req = self
+                .http
                 .post(format!("{}/v1/messages", self.base_url))
                 .header("x-api-key", &self.api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(b)
-        })
-        .await
+                .header("anthropic-version", "2023-06-01");
+            let req = if b.get("fallbacks").is_some() { req.header("anthropic-beta", FALLBACK_BETA) } else { req };
+            req.json(b)
+        };
+        match super::send_dropping_temperature(body, post).await {
+            // Le repli n'est pas accepté (modèle, compte ou passerelle) : on refait l'appel sans lui.
+            Err(CoreError::Llm(e)) if body.get("fallbacks").is_some() && e.contains("fallback") => {
+                tracing::warn!(error = %e, "`fallbacks` rejected; retrying without it");
+                let mut plain = body.clone();
+                if let Some(o) = plain.as_object_mut() {
+                    o.remove("fallbacks");
+                }
+                super::send_dropping_temperature(&plain, post).await
+            }
+            other => other,
+        }
     }
+}
+
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+
+/// Modèles pour lesquels l'API sait rejouer un refus sur un autre modèle (`fallbacks: "default"`).
+fn supports_fallbacks(model: &str) -> bool {
+    ["fable-5", "mythos-5", "opus-5", "sonnet-5-5"].iter().any(|m| model.contains(m))
+}
+
+/// Résultat d'un appel à l'API.
+struct Call {
+    content: String,
+    tool_calls: Vec<ToolCall>,
+    stop: Option<String>,
+    /// Catégorie du refus (`stop_details.category`), si le fournisseur la donne.
+    category: Option<String>,
 }
 
 type Deltas<'a> = Option<&'a tokio::sync::mpsc::UnboundedSender<String>>;
@@ -104,7 +138,7 @@ type Deltas<'a> = Option<&'a tokio::sync::mpsc::UnboundedSender<String>>;
 impl AnthropicClient {
     /// Un appel à l'API : (texte, appels d'outils, raison d'arrêt). Avec `tx`, la réponse est lue en
     /// flux (SSE) et chaque fragment de texte est transmis au fil de l'eau, outils compris.
-    async fn call_once(&self, req: &ChatRequest, tx: Deltas<'_>) -> CoreResult<(String, Vec<ToolCall>, Option<String>)> {
+    async fn call_once(&self, req: &ChatRequest, tx: Deltas<'_>) -> CoreResult<Call> {
         let Some(tx) = tx else {
             let v: Value = self
                 .send(&Self::body(req, false))
@@ -123,10 +157,20 @@ impl AnthropicClient {
                         name: block["name"].as_str().unwrap_or_default().to_owned(),
                         arguments: block["input"].clone(),
                     }),
+                    // Bascule sur le modèle de repli : ce qui précède vient de la tentative refusée.
+                    Some("fallback") => {
+                        content.clear();
+                        tool_calls.clear();
+                    }
                     _ => {}
                 }
             }
-            return Ok((content, tool_calls, v["stop_reason"].as_str().map(str::to_owned)));
+            return Ok(Call {
+                content,
+                tool_calls,
+                stop: v["stop_reason"].as_str().map(str::to_owned),
+                category: v["stop_details"]["category"].as_str().map(str::to_owned),
+            });
         };
 
         let resp = self.send(&Self::body(req, true)).await?;
@@ -135,12 +179,19 @@ impl AnthropicClient {
         let mut tools: Vec<(String, String, String)> = Vec::new();
         let mut in_tool = false;
         let mut stop: Option<String> = None;
+        let mut category: Option<String> = None;
         let (mut tokens_in, mut tokens_out) = (None, None);
         super::for_each_sse_data(resp, |data| {
             let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(()) };
             match v["type"].as_str() {
                 Some("message_start") => tokens_in = v["message"]["usage"]["input_tokens"].as_u64(),
                 Some("content_block_start") => {
+                    if v["content_block"]["type"] == "fallback" {
+                        // Bascule sur le modèle de repli : ce qui précède vient de la tentative refusée.
+                        tracing::info!("provider safety refusal; the answer continues on the fallback model");
+                        content.clear();
+                        tools.clear();
+                    }
                     in_tool = v["content_block"]["type"] == "tool_use";
                     if in_tool {
                         tools.push((
@@ -169,6 +220,9 @@ impl AnthropicClient {
                     if let Some(r) = v["delta"]["stop_reason"].as_str() {
                         stop = Some(r.to_owned());
                     }
+                    if let Some(c) = v["delta"]["stop_details"]["category"].as_str() {
+                        category = Some(c.to_owned());
+                    }
                     if let Some(n) = v["usage"]["output_tokens"].as_u64() {
                         tokens_out = Some(n);
                     }
@@ -182,22 +236,38 @@ impl AnthropicClient {
         })
         .await?;
         self.usage.add(tokens_in, tokens_out);
+        // Réponse coupée par la limite de sortie au milieu d'un appel d'outil : ses arguments sont
+        // incomplets (parfois encore vides). On le marque, pour qu'il ne soit pas exécuté tel quel.
+        let cut_last = in_tool && stop.as_deref() == Some("max_tokens");
+        let last = tools.len().saturating_sub(1);
         let tool_calls = tools
             .into_iter()
-            .map(|(id, name, args)| ToolCall {
-                id,
-                name,
-                arguments: if args.trim().is_empty() { json!({}) } else { serde_json::from_str(&args).unwrap_or_else(|_| json!({})) },
+            .enumerate()
+            .map(|(i, (id, name, args))| {
+                let arguments = match super::parse_tool_args(&args) {
+                    v if cut_last && i == last && v.as_object().is_some_and(serde_json::Map::is_empty) => {
+                        json!({ super::TRUNCATED_ARGS: args.chars().count() })
+                    }
+                    v => v,
+                };
+                ToolCall { id, name, arguments }
             })
             .collect();
-        Ok((content, tool_calls, stop))
+        Ok(Call { content, tool_calls, stop, category })
     }
 
     /// Boucle commune : relance quand la réponse est coupée par `max_tokens` et recolle les morceaux.
     async fn run(&self, mut req: ChatRequest, tx: Deltas<'_>) -> CoreResult<ChatResponse> {
         let mut full = String::new();
         for _ in 0..=super::MAX_CONTINUATIONS {
-            let (content, tool_calls, stop) = self.call_once(&req, tx).await?;
+            let Call { content, tool_calls, stop, category } = self.call_once(&req, tx).await?;
+            // Refus des filtres de sécurité : le texte ou les appels d'outil déjà reçus sont partiels et
+            // ne doivent pas être utilisés. On le dit tel quel au lieu de rendre une « réponse vide ».
+            if stop.as_deref() == Some("refusal") {
+                let category = category.unwrap_or_else(|| "non précisée".to_owned());
+                tracing::warn!(%category, model = %req.model, "anthropic refused to answer (safety classifier)");
+                return Err(CoreError::Refused(category));
+            }
             full.push_str(&content);
             if full.trim().is_empty() && tool_calls.is_empty() {
                 tracing::warn!(stop_reason = ?stop, "anthropic returned no text");

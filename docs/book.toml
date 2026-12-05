@@ -1,0 +1,15 @@
+[book]
+title = "AgentForge — Guide de la plateforme"
+description = "Créer, paramétrer et suivre des équipes d'agents IA : concepts, tutoriels et exemples."
+authors = ["L'équipe AgentForge"]
+language = "fr"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/"
+no-section-label = false

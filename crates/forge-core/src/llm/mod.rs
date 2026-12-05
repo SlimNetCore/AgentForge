@@ -1,6 +1,7 @@
 //! Abstraction multi-LLM : OpenAI, Ollama (API compatible OpenAI) et Anthropic.
 
 mod anthropic;
+mod claude_code;
 mod openai;
 
 use async_trait::async_trait;
@@ -11,6 +12,7 @@ use crate::error::CoreResult;
 use crate::models::LlmProvider;
 
 pub use anthropic::AnthropicClient;
+pub use claude_code::ClaudeCodeClient;
 pub use openai::OpenAiClient;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,20 @@ pub struct ChatRequest {
 pub struct ChatResponse {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
+}
+
+/// Clé posée dans les arguments d'un appel d'outil dont le JSON est arrivé incomplet (réponse coupée par
+/// la limite de sortie du modèle). Sa valeur est le nombre de caractères reçus. La boucle de l'agent
+/// n'exécute pas un tel appel : elle explique au modèle comment le refaire en plus court.
+pub const TRUNCATED_ARGS: &str = "_arguments_tronques";
+
+/// Arguments d'un appel d'outil reçus sous forme de texte JSON. Un texte illisible n'est plus remplacé par
+/// un objet vide (l'outil échouait alors sur « argument manquant », sans que le modèle sache pourquoi).
+pub(crate) fn parse_tool_args(raw: &str) -> serde_json::Value {
+    if raw.trim().is_empty() {
+        return serde_json::json!({});
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({ TRUNCATED_ARGS: raw.chars().count() }))
 }
 
 /// Nombre maximal de relances quand une réponse est coupée par la limite de sortie.
@@ -170,7 +186,7 @@ pub async fn client_for(
     use crate::error::CoreError;
     let api_key = match secrets.get(&crate::secrets::llm_key(provider.as_str())).await {
         Ok(k) => Some(k),
-        Err(CoreError::SecretNotFound(_)) if provider == LlmProvider::Ollama => None,
+        Err(CoreError::SecretNotFound(_)) if matches!(provider, LlmProvider::Ollama | LlmProvider::ClaudeCode) => None,
         Err(e) => return Err(e),
     };
     Ok(build_client(provider, api_key, None))
@@ -191,6 +207,12 @@ pub fn build_client(
             base_url.unwrap_or_else(|| "http://localhost:11434/v1".into()),
             api_key,
         )),
+        // Google expose Gemini derrière une API compatible OpenAI (même format, clé en « Bearer »).
+        LlmProvider::Gemini => Box::new(OpenAiClient::new(
+            base_url.unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta/openai".into()),
+            api_key,
+        )),
+        LlmProvider::ClaudeCode => Box::new(ClaudeCodeClient::new()),
         LlmProvider::Anthropic => Box::new(AnthropicClient::new(
             base_url.unwrap_or_else(|| "https://api.anthropic.com".into()),
             api_key.unwrap_or_default(),
@@ -226,7 +248,7 @@ where
     F: Fn(&serde_json::Value) -> reqwest::RequestBuilder,
 {
     use crate::error::CoreError;
-    let resp = build(body).send().await.map_err(|e| CoreError::Llm(e.to_string()))?;
+    let resp = send_retrying(&build, body).await?;
     if resp.status() != reqwest::StatusCode::BAD_REQUEST || body.get("temperature").is_none() {
         return check_status(resp).await;
     }
@@ -239,6 +261,29 @@ where
     if let Some(o) = retry.as_object_mut() {
         o.remove("temperature");
     }
-    let resp = build(&retry).send().await.map_err(|e| CoreError::Llm(e.to_string()))?;
+    let resp = send_retrying(&build, &retry).await?;
     check_status(resp).await
+}
+
+/// Envoie la requête ; une surcharge passagère du fournisseur (429, 500, 502, 503, 504, 529) ou une coupure
+/// réseau est retentée après une attente croissante (2, 5, 10 puis 20 s) avant d'être signalée.
+async fn send_retrying<F>(build: &F, body: &serde_json::Value) -> crate::error::CoreResult<reqwest::Response>
+where
+    F: Fn(&serde_json::Value) -> reqwest::RequestBuilder,
+{
+    const WAITS: [u64; 4] = [2, 5, 10, 20];
+    let mut attempt = 0;
+    loop {
+        let res = build(body).send().await;
+        let retryable = match &res {
+            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 504 | 529),
+            Err(e) => e.is_connect() || e.is_timeout(),
+        };
+        if !retryable || attempt >= WAITS.len() {
+            return res.map_err(|e| crate::error::CoreError::Llm(e.to_string()));
+        }
+        tracing::warn!(attempt = attempt + 1, "provider busy or unreachable; retrying in {}s", WAITS[attempt]);
+        tokio::time::sleep(std::time::Duration::from_secs(WAITS[attempt])).await;
+        attempt += 1;
+    }
 }

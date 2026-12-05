@@ -1,4 +1,5 @@
-import { AlertTriangle, Brain, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Wrench } from 'lucide-react'
+import { BudgetMeter } from './BudgetMeter'
+import { AlertTriangle, Brain, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { DiffView, diffStats } from '@/components/DiffView'
@@ -9,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { ApprovalPanel, RunControls } from './RunControls'
 import { HumanPanel } from './HumanPanel'
 import { RunTimeline } from './RunTimeline'
+import { TaskReport } from './TaskReport'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -189,7 +191,7 @@ function StepRow({ step, agentLabel }: { step: AgentStep; agentLabel?: { name: s
 
 function TurnDetail({ turn, turns, agents, colorOf, onRestart }: { turn: Turn; turns: Turn[]; agents: Agent[]; colorOf: (id: string) => (typeof AGENT_COLORS)[number]; onRestart?: () => void }) {
   const agent = agents.find((a) => a.id === turn.agentId)
-  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent'
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
   const prev = turns.find((t) => t.n === turn.n - 1)
   const [base, setBase] = useState<string>(prev && prev.output ? `out:${prev.key}` : 'input')
   useEffect(() => {
@@ -311,6 +313,10 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   const [steps, setSteps] = useState<AgentStep[]>([])
   const [messages, setMessages] = useState<AgentMessage[]>([])
   const [output, setOutput] = useState<unknown>(task.output)
+  const [pipelineName, setPipelineName] = useState('')
+  useEffect(() => {
+    void api.pipelineList().then((l) => setPipelineName(l.find((p) => p.id === task.pipeline_id)?.name ?? ''))
+  }, [task.pipeline_id])
   const [error, setError] = useState<string | null>(task.error)
   const [selected, setSelected] = useState<string | null>(null)
   const [tab, setTab] = useState('agents')
@@ -354,7 +360,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   const active = status === 'running' || status === 'pending'
   const turns = useMemo(() => buildTurns(rawSteps, active), [rawSteps, active])
   const colorOf = useCallback((id: string) => AGENT_COLORS[Math.max(0, agents.findIndex((a) => a.id === id)) % AGENT_COLORS.length], [agents])
-  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent'
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
 
   const current = turns.find((t) => t.key === selected) ?? turns[turns.length - 1]
   const toolCalls = allSteps.filter((s) => s.kind === 'tool_call').length
@@ -375,10 +381,28 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           {turns.length} tour(s) d’agent · {toolCalls} appel(s) d’outil · {decisions} décision(s) · {errors} erreur(s) · {allMessages.length} échange(s) · {fmtDuration(total)}
           {(usage.tokensIn > 0 || usage.tokensOut > 0) && <> · {fmtUsage(usage)}</>}
         </span>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          {status === 'succeeded' && (
+            <Button size="sm" variant="outline" onClick={() => window.print()} title="Rapport global : synthèse, fichiers, résultat et travaux de chaque agent. La fenêtre d’impression permet aussi d’enregistrer en PDF.">
+              <Printer className="size-3.5" /> Imprimer le rapport
+            </Button>
+          )}
           <RunControls task={task} status={status} />
         </div>
+        {status === 'succeeded' && (
+          <TaskReport
+            task={task}
+            pipeline={pipelineName}
+            turns={turns}
+            files={files}
+            result={outputs ? Object.entries(outputs).map(([k, v]) => `### ${k}\n\n${v}`).join('\n\n') : pretty(output) || last?.output || ''}
+            nameOf={nameOf}
+            summary={`${turns.length} passage(s) d’agent · ${toolCalls} appel(s) d’outil · ${errors} erreur(s) · ${fmtDuration(total)}${usage.tokensIn + usage.tokensOut > 0 ? ` · ${fmtUsage(usage)}` : ''}`}
+          />
+        )}
       </div>
+
+      <BudgetMeter tokens={usage.tokensIn + usage.tokensOut} cost={usage.cost} active={active} />
 
       <LiveStreams agents={agents} taskId={task.id} />
 
@@ -413,7 +437,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           ) : (
             <div className="grid gap-4 md:grid-cols-[250px_1fr]">
               <ol className="grid content-start gap-2">
-                {turns.map((t) => {
+                {[...turns].reverse().map((t) => {
                   const prev = turns.find((x) => x.n === t.n - 1)
                   const stat = prev?.output && t.output ? diffStats(prev.output, t.output) : null
                   return (
@@ -425,6 +449,9 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                           'w-full rounded-lg border border-l-4 bg-card/50 p-2 text-left text-sm hover:bg-accent/50',
                           colorOf(t.agentId).bar,
                           current?.key === t.key && 'bg-accent ring-1 ring-primary/40',
+                          // L'agent au travail se repère d'un coup d'œil ; ceux qui ont fini s'effacent.
+                          t.status === 'running' && 'border-amber-400/70 bg-amber-500/10 ring-1 ring-amber-400/50',
+                          active && t.status === 'done' && current?.key !== t.key && 'opacity-60',
                         )}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -441,6 +468,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                           />
                         </div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          {t.status === 'running' && <span className="font-medium text-amber-300">au travail · </span>}
                           {fmtDuration(t.end - t.start)} · {t.toolCalls} outil(s){t.decisions > 0 && <span className="text-fuchsia-300"> · {t.decisions} décision(s)</span>}{t.errors > 0 && <span className="text-red-400"> · {t.errors} erreur(s)</span>}
                         </div>
                         {stat && (
@@ -477,7 +505,8 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
             <p className="p-2 text-sm text-muted-foreground">Journal vide.</p>
           ) : (
             <ul className="grid gap-1.5">
-              {allSteps.map((s) => (
+              {/* Le plus récent en haut : la dernière étape se lit sans faire défiler. */}
+              {[...allSteps].reverse().map((s) => (
                 <StepRow key={s.id} step={s} agentLabel={{ name: nameOf(s.agent_id), chip: colorOf(s.agent_id).chip }} />
               ))}
             </ul>

@@ -1,4 +1,4 @@
-import { Clock, Copy, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Bot, Clock, Copy, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { FolderInput } from '@/components/FolderInput'
@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
-import type { Pipeline } from '@/lib/types'
+import type { Agent, Pipeline } from '@/lib/types'
 
 // ---------------------------------------------------------------- paramètres d'entrée
 
@@ -136,6 +136,104 @@ export function ParamsDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSave
             </Button>
             <Button onClick={() => void save()}>Enregistrer</Button>
           </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- mode d'exécution
+
+interface PipelineMode {
+  mode: 'graph' | 'harness'
+  /** Agent dont l'orchestrateur reprend le modèle ; vide = celui du point d'entrée. */
+  model_from: string | null
+  max_turns: number
+  max_minutes: number
+}
+
+/**
+ * Mode d'exécution : « graphe fixe » déroule les agents dans l'ordre des liens, une fois chacun ; « harnais » : la
+ * plateforme elle-même pilote le pipeline comme Claude Code ou OpenCode. Elle lit le pipeline, trouve son point d'entrée,
+ * délègue aux agents, vérifie le travail réel et continue jusqu'à avoir fini. Les objectifs viennent des skills.
+ */
+export function ModeDialog({ pipeline, agents }: { pipeline: Pipeline; agents: Agent[] }) {
+  const [open, setOpen] = useState(false)
+  const [cfg, setCfg] = useState<PipelineMode>({ mode: 'graph', model_from: null, max_turns: 200, max_minutes: 180 })
+  const [error, setError] = useState<string | null>(null)
+  const key = `pipeline_mode:${pipeline.id}`
+  useEffect(() => {
+    void api.settingsGet<Partial<PipelineMode>>(key).then((v) =>
+      setCfg({ mode: v?.mode === 'harness' ? 'harness' : 'graph', model_from: v?.model_from ?? null, max_turns: v?.max_turns ?? 200, max_minutes: v?.max_minutes ?? 180 }),
+    )
+  }, [key, open])
+
+  const save = async () => {
+    setError(null)
+    try {
+      await api.settingsSet(key, {
+        ...cfg,
+        max_turns: Math.min(1000, Math.max(10, Math.round(cfg.max_turns) || 200)),
+        max_minutes: Math.min(1440, Math.max(5, Math.round(cfg.max_minutes) || 180)),
+      })
+      setOpen(false)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)} title="Mode d’exécution : graphe fixe ou harnais autonome">
+        <Bot className="size-3.5" /> {cfg.mode === 'harness' ? 'Mode harnais ✓' : 'Mode'}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Mode d’exécution — {pipeline.name}</DialogTitle>
+            <DialogDescription>Choisissez comment ce pipeline est exécuté au lancement.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <SimpleSelect
+              value={cfg.mode}
+              onChange={(mode) => setCfg({ ...cfg, mode })}
+              options={[
+                { value: 'graph' as const, label: 'Graphe fixe — chaque agent une fois, dans l’ordre des liens' },
+                { value: 'harness' as const, label: 'Harnais — la plateforme pilote le pipeline jusqu’à ce que tout soit fait' },
+              ]}
+            />
+            {cfg.mode === 'harness' && (
+              <>
+                <p className="rounded-md border p-2 text-xs text-muted-foreground">
+                  La plateforme lit le pipeline (agents, rôles, skills, liens), repère son point d’entrée et pilote le travail : elle délègue aux agents (en parallèle quand c’est possible),
+                  vérifie elle-même l’état réel (fichiers, recherche, compilation, tests), renvoie en correction ce qu’un relecteur refuse, et ne s’arrête que lorsque tout est fait. Les
+                  objectifs sont ceux de vos skills. Elle utilise tous les outils (fichiers, recherche, commandes, git, web, serveurs MCP) ; les agents délégués gardent leurs propres outils :
+                  vérifiez que ceux qui doivent écrire ont <code>fs_write</code> ou <code>fs_edit</code>.
+                </p>
+                <div className="grid gap-1.5">
+                  <Label>Modèle de l’orchestrateur</Label>
+                  <SimpleSelect
+                    value={cfg.model_from ?? ''}
+                    onChange={(v) => setCfg({ ...cfg, model_from: v || null })}
+                    options={[{ value: '', label: 'Celui du point d’entrée détecté' }, ...agents.map((a) => ({ value: a.id, label: `Celui de ${a.name} (${a.model})` }))]}
+                  />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="mode-turns">Tours maximum de l’orchestrateur</Label>
+                    <Input id="mode-turns" type="number" min={10} max={1000} value={cfg.max_turns} onChange={(e) => setCfg({ ...cfg, max_turns: Number(e.target.value) })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="mode-min">Durée maximale (minutes)</Label>
+                    <Input id="mode-min" type="number" min={5} max={1440} value={cfg.max_minutes} onChange={(e) => setCfg({ ...cfg, max_minutes: Number(e.target.value) })} />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">Ces plafonds, et le budget de la tâche s’il est défini, protègent contre une boucle sans fin et contre un coût imprévu.</p>
+              </>
+            )}
+          </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <Button onClick={() => void save()}>Enregistrer</Button>
         </DialogContent>
       </Dialog>
     </>
