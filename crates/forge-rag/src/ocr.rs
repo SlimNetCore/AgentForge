@@ -60,6 +60,46 @@ pub fn ocr_pdf(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Lit le texte d'une image (capture d'écran, scan, photo d'un document).
+#[cfg(windows)]
+pub fn ocr_image(path: &Path) -> Result<String, String> {
+    use windows::core::HSTRING;
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::{FileAccessMode, StorageFile};
+
+    let run = || -> windows::core::Result<String> {
+        let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let text_path = absolute.to_string_lossy().trim_start_matches(r"\\?\").replace('/', "\\");
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(text_path))?.join()?;
+        let stream = file.OpenAsync(FileAccessMode::Read)?.join()?;
+        let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+        let max = OcrEngine::MaxImageDimension().unwrap_or(4000);
+        if decoder.PixelWidth()? > max || decoder.PixelHeight()? > max {
+            return Ok(String::new()); // trop grande pour le moteur : seule la fiche est indexée
+        }
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+        let bitmap = decoder.GetSoftwareBitmapAsync()?.join()?;
+        let result = engine.RecognizeAsync(&bitmap)?.join()?;
+        let mut out = String::new();
+        for line in result.Lines()? {
+            out.push_str(&line.Text()?.to_string());
+            out.push('\n');
+        }
+        Ok(out)
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(e)) => Err(format!("OCR Windows indisponible ({})", e.message())),
+        Err(_) => Err("l'OCR a échoué de façon inattendue".into()),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ocr_image(_path: &Path) -> Result<String, String> {
+    Err("la reconnaissance de texte (OCR) n'est disponible que sous Windows".into())
+}
+
 #[cfg(not(windows))]
 pub fn ocr_pdf(_path: &Path) -> Result<String, String> {
     Err("la reconnaissance de texte (OCR) n'est disponible que sous Windows".into())

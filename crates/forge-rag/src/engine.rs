@@ -238,6 +238,17 @@ impl RagEngine {
         self.cancelled.lock().unwrap_or_else(PoisonError::into_inner).contains(kb_id)
     }
 
+    /// Service de transcription audio/vidéo d'après les réglages (`transcription`) et la clé (`transcription_api_key`).
+    async fn configure_media(&self) {
+        let cfg = self.db.get_setting("transcription").await.ok().flatten();
+        let field = |k: &str| cfg.as_ref().and_then(|c| c.get(k)).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let media = match (field("base_url"), field("model")) {
+            (Some(base_url), Some(model)) => Some(crate::media::MediaConfig { base_url, model, api_key: self.secrets.get("transcription_api_key").await.ok().filter(|k| !k.is_empty()) }),
+            _ => None,
+        };
+        crate::media::set_config(media);
+    }
+
     /// Indexation incrémentale, sans suivi de progression.
     pub async fn index(&self, kb_id: &str) -> RagResult<IndexReport> {
         self.index_with(kb_id, None).await
@@ -260,6 +271,7 @@ impl RagEngine {
         let embedder = self.factory.build(&kb.embedding_model).await?;
         let pool = self.db.pool();
         let mut report = IndexReport::default();
+        self.configure_media().await;
         let (mut skipped_more, mut ocr_more) = (0usize, 0usize);
         let emit = |phase: &str, total: usize, done: usize, report: &IndexReport| {
             if let Some(tx) = progress {

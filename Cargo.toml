@@ -48,7 +48,7 @@ ts-rs = { version = "12", features = ["serde-json-impl", "chrono-impl"] }
 petgraph = "0.8"
 
 # LLM HTTP + utilitaires
-reqwest = { version = "0.13", features = ["json", "query", "stream"] }
+reqwest = { version = "0.13", features = ["json", "query", "stream", "multipart"] }
 async-trait = "0.1"
 serde_yaml_ng = "0.10"
 git2 = { version = "0.21", default-features = false, features = ["https"] }
@@ -56,6 +56,8 @@ bollard = "0.22"
 futures-util = "0.3"
 wiremock = "0.6"
 tempfile = "3"
+tar = "0.4"
+flate2 = "1"
 
 # RAG
 sqlite-vec = "0.1"

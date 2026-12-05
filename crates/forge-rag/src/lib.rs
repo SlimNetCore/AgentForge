@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 pub mod export;
 pub mod ingest;
+pub mod media;
 pub mod ocr;
 pub mod office;
 pub mod store;

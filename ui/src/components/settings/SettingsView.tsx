@@ -328,6 +328,75 @@ function BackgroundCard() {
   )
 }
 
+/**
+ * Transcription des fichiers audio et vidéo de la base de connaissance : service compatible OpenAI
+ * (`/audio/transcriptions`). Sans ce réglage, ces fichiers sont signalés comme non indexés.
+ */
+function TranscriptionCard() {
+  const [cfg, setCfg] = useState({ base_url: '', model: 'whisper-1' })
+  const [key, setKey] = useState('')
+  const [hasKey, setHasKey] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void api.settingsGet<{ base_url?: string; model?: string }>('transcription').then((v) => v && setCfg({ base_url: v.base_url ?? '', model: v.model ?? 'whisper-1' }))
+    void api.secretExists('transcription_api_key').then(setHasKey).catch(() => undefined)
+  }, [])
+  const save = async () => {
+    setError(null)
+    try {
+      await api.settingsSet('transcription', { base_url: cfg.base_url.trim(), model: cfg.model.trim() })
+      if (key.trim()) {
+        await api.secretSet('transcription_api_key', key.trim())
+        setHasKey(true)
+        setKey('')
+      }
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+  const preset = (base_url: string, model: string) => setCfg({ base_url, model })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Transcription audio et vidéo</CardTitle>
+        <CardDescription>
+          Pour indexer les voix, enregistrements et vidéos d’une base de connaissance : AgentForge envoie l’audio à un service de transcription compatible OpenAI et indexe le texte, horodaté par tranches de dix minutes. Avec ffmpeg installé, la piste audio est extraite
+          et découpée (vidéos et longs fichiers) ; sans lui, seuls les fichiers de moins de 24 Mo dans un format courant (mp3, wav, m4a, mp4, webm…) passent. Le fichier est envoyé au service que vous indiquez : choisissez un service local si le contenu est confidentiel.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => preset('https://api.openai.com/v1', 'whisper-1')}>OpenAI</Button>
+          <Button size="sm" variant="outline" onClick={() => preset('https://api.groq.com/openai/v1', 'whisper-large-v3-turbo')}>Groq</Button>
+          <Button size="sm" variant="outline" onClick={() => preset('http://localhost:8000/v1', 'Systran/faster-whisper-small')}>Local (faster-whisper-server)</Button>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1.5">
+            <Label htmlFor="tr-url">Adresse du service</Label>
+            <Input id="tr-url" placeholder="https://api.openai.com/v1" value={cfg.base_url} onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })} />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="tr-model">Modèle</Label>
+            <Input id="tr-model" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
+          </div>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="tr-key">Clé d’API {hasKey && <span className="text-xs text-muted-foreground">(enregistrée — laissez vide pour la conserver)</span>}</Label>
+          <Input id="tr-key" type="password" placeholder="Inutile pour un service local" value={key} onChange={(e) => setKey(e.target.value)} />
+        </div>
+        <div className="flex items-center gap-3">
+          <Button onClick={() => void save()}>Enregistrer</Button>
+          {saved && <span className="text-sm text-emerald-400">Enregistré</span>}
+          {error && <span className="text-sm text-destructive">{error}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 /** Notifications système : fin d'exécution et validation requise, quand la fenêtre n'est pas au premier plan. */
 function NotificationsCard() {
   const [on, setOn] = useState(notificationsEnabled())
@@ -500,6 +569,7 @@ export function SettingsView() {
         <BackupCard />
         <DisplayCard />
         <NotificationsCard />
+        <TranscriptionCard />
         <BackgroundCard />
       </div>
     </div>

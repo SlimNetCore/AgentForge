@@ -126,9 +126,10 @@ pub fn list_files(root: &Path) -> RagResult<Listing> {
             let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
             let meta = entry.metadata().ok();
             let size = meta.as_ref().map_or(u64::MAX, std::fs::Metadata::len);
-            let item = if is_media(path) {
-                return ignore::WalkState::Continue; // vidéo, audio, image : jamais du texte, inutile de le signaler
-            } else if size > if is_pdf || crate::office::is_office(path) { MAX_PDF_BYTES } else { MAX_FILE_BYTES } {
+            let kind = crate::media::kind(path);
+            // Les fichiers « autres » trop gros ne sont écartés qu'après lecture de leur début : un binaire reçoit une fiche, un texte énorme est refusé.
+            let limit = if is_pdf || crate::office::is_office(path) { MAX_PDF_BYTES } else { crate::media::max_bytes(kind) };
+            let item = if size > limit && (kind != crate::media::Kind::Other || size > MAX_PDF_BYTES * 20) {
                 Err(format!("{rel} : trop volumineux ({} Mo)", size / 1_048_576))
             } else {
                 let mtime = meta
@@ -184,13 +185,78 @@ impl Drop for PdfSlot {
     }
 }
 
-fn is_media(path: &Path) -> bool {
-    const EXT: &[&str] = &["mp4", "webm", "mkv", "avi", "mov", "mp3", "wav", "flac", "ogg", "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "zip", "7z", "rar", "iso", "exe", "dll"];
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+/// Archives imbriquées lues au plus sur ce nombre de niveaux.
+const MAX_NESTED_ARCHIVES: u8 = 2;
+/// Texte maximal repris d'une archive (le reste est signalé).
+const MAX_ARCHIVE_TEXT: usize = 20 * 1024 * 1024;
+
+/// Lit un fichier : texte tel quel, PDF par sa couche de texte ou par OCR, Office, archive, image, audio/vidéo,
+/// et pour tout autre binaire une fiche (nom, type, taille) qui le rend au moins cherchable par son nom.
+pub fn read_file(entry: &FileEntry) -> Read {
+    read_at(entry, 0)
 }
 
-/// Lit un fichier : texte tel quel, PDF par sa couche de texte ou par OCR.
-pub fn read_file(entry: &FileEntry) -> Read {
+fn read_archive(entry: &FileEntry, depth: u8) -> Read {
+    if depth >= MAX_NESTED_ARCHIVES {
+        return Read::Skip(Some(format!("{} : archive imbriquée trop profondément", entry.rel)));
+    }
+    let Ok(dir) = tempfile::tempdir() else { return Read::Skip(Some(format!("{} : dossier temporaire indisponible", entry.rel))) };
+    let count = match crate::media::extract_archive(&entry.abs, dir.path()) {
+        Ok(n) => n,
+        Err(reason) => return Read::Skip(Some(format!("{} : {reason}", entry.rel))),
+    };
+    let listing = match list_files(dir.path()) {
+        Ok(l) => l,
+        Err(e) => return Read::Skip(Some(format!("{} : {e}", entry.rel))),
+    };
+    let (mut text, mut ocr, mut read) = (format!("Archive : {} ({count} fichiers)
+
+", entry.rel), false, 0_usize);
+    for inner in &listing.entries {
+        if text.len() > MAX_ARCHIVE_TEXT {
+            text.push_str("
+[… le reste de l'archive n'est pas repris]
+");
+            break;
+        }
+        if let Read::Text { content, ocr: by_ocr } = read_at(inner, depth + 1) {
+            text.push_str(&format!("=== {} ===
+{content}
+
+", inner.rel));
+            ocr |= by_ocr;
+            read += 1;
+        }
+    }
+    if read == 0 {
+        return Read::Skip(Some(format!("{} : archive sans contenu lisible", entry.rel)));
+    }
+    Read::Text { content: text, ocr }
+}
+
+fn read_at(entry: &FileEntry, depth: u8) -> Read {
+    use crate::media::Kind;
+    let kind = crate::media::kind(&entry.abs);
+    match kind {
+        Kind::Archive => return read_archive(entry, depth),
+        Kind::Audio | Kind::Video => {
+            let what = if kind == Kind::Audio { "Enregistrement audio" } else { "Vidéo" };
+            return match crate::media::transcribe(&entry.abs, entry.size) {
+                Ok(text) => Read::Text { content: format!("{}Transcription :
+{text}", crate::media::stub(&entry.rel, entry.size, what)), ocr: false },
+                Err(reason) => Read::Skip(Some(format!("{} : {reason}", entry.rel))),
+            };
+        }
+        Kind::Image => {
+            let head = crate::media::stub(&entry.rel, entry.size, "Image");
+            return match crate::ocr::ocr_image(&entry.abs) {
+                Ok(text) if !text.trim().is_empty() => Read::Text { content: format!("{head}Texte reconnu dans l'image :
+{text}"), ocr: true },
+                _ => Read::Text { content: head, ocr: false },
+            };
+        }
+        Kind::Other => {}
+    }
     if entry.is_pdf {
         let _slot = PdfSlot::take();
         return match extract_pdf(&entry.abs) {
@@ -204,9 +270,17 @@ pub fn read_file(entry: &FileEntry) -> Read {
             Err(reason) => Read::Skip(Some(format!("{} : {reason}", entry.rel))),
         };
     }
+    if entry.size > MAX_FILE_BYTES {
+        return if crate::media::looks_binary(&entry.abs) {
+            Read::Text { content: crate::media::stub(&entry.rel, entry.size, "Fichier binaire"), ocr: false }
+        } else {
+            Read::Skip(Some(format!("{} : trop volumineux ({} Mo)", entry.rel, entry.size / 1_048_576)))
+        };
+    }
     match std::fs::read(&entry.abs).ok().and_then(|b| String::from_utf8(b).ok()) {
         Some(t) if !t.contains('\0') => Read::Text { content: t, ocr: false },
-        _ => Read::Skip(None), // binaire ou illisible
+        _ if std::fs::metadata(&entry.abs).is_ok() => Read::Text { content: crate::media::stub(&entry.rel, entry.size, "Fichier binaire"), ocr: false },
+        _ => Read::Skip(None), // illisible
     }
 }
 
@@ -308,8 +382,28 @@ mod tests {
         w("secret.txt", b"token")?;
         let docs = walk(dir.path())?;
         let paths: Vec<_> = docs.iter().map(|d| d.path.as_str()).collect();
-        assert_eq!(paths, vec!["README.md", "src/main.rs"]);
+        // Le binaire n'est pas ignoré : il reçoit une fiche (nom, type, taille) qui le rend cherchable.
+        assert_eq!(paths, vec!["README.md", "logo.png", "src/main.rs"]);
         Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn archives_are_read_as_folders_and_binaries_get_a_card() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("procedures.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("guide/deploiement.md", opts).unwrap();
+        z.write_all("Lancer kubectl apply sur le cluster".as_bytes()).unwrap();
+        z.start_file("image.bin", opts).unwrap();
+        z.write_all(&[0, 1, 2, 3]).unwrap();
+        z.finish().unwrap();
+        let docs = walk(dir.path()).unwrap();
+        let doc = docs.iter().find(|d| d.path == "procedures.zip").unwrap();
+        assert!(doc.content.contains("=== guide/deploiement.md ===") && doc.content.contains("kubectl apply"));
+        assert!(doc.content.contains("Fichier binaire : image.bin"));
     }
 
     #[test]
