@@ -1,5 +1,5 @@
 import { BudgetMeter } from './BudgetMeter'
-import { AlertTriangle, Brain, FoldVertical, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Wrench } from 'lucide-react'
+import { AlertTriangle, Brain, FoldVertical, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Rewind, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { DiffView, diffStats } from '@/components/DiffView'
@@ -20,7 +20,9 @@ import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Tas
 import { MESSAGE_COLORS, MESSAGE_LABELS, TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { fmtStamp } from '@/lib/time'
+import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
+import { useReplayStore } from '@/stores/replay'
 
 // ---------------------------------------------------------------- utilitaires
 
@@ -474,6 +476,21 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           {status === 'succeeded' && (
             <Button size="sm" variant="outline" onClick={() => window.print()} title="Rapport global : synthèse, fichiers, résultat et travaux de chaque agent. La fenêtre d’impression permet aussi d’enregistrer en PDF.">
               <Printer className="size-3.5" /> Imprimer le rapport
+            </Button>
+          )}
+          {!active && task.pipeline_id && allSteps.length > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="replay-open"
+              title="Revoir cette exécution sur le canevas du Studio : les agents s’animent comme en direct, avec une barre de temps."
+              onClick={() => {
+                useAppStore.getState().setPipelineId(task.pipeline_id)
+                useReplayStore.getState().start(task.id)
+                useAppStore.getState().setView('studio')
+              }}
+            >
+              <Rewind className="size-3.5" /> Rejouer sur le canevas
             </Button>
           )}
           <RunControls task={task} status={status} />

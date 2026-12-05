@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { api } from '@/lib/api'
 import { notify } from '@/lib/notify'
 import { useAppStore } from '@/stores/app'
+import { useReplayStore } from '@/stores/replay'
 import { toast } from '@/stores/prefs'
 import type { AgentMessage, AgentStep, BusEvent, MessageKind, TaskStatus } from '@/lib/types'
 
@@ -78,6 +79,11 @@ export const useLiveStore = create<LiveState>((set) => ({
   raiseConsole: (id) => set((s) => (s.consoles[s.consoles.length - 1] === id ? s : { consoles: [...s.consoles.filter((x) => x !== id), id] })),
   handle: (e) =>
     set((s) => {
+      // Pendant un rejeu, le canevas montre une exécution passée : le direct ne doit pas s'y mêler.
+      if (useReplayStore.getState().active) {
+        if (e.type === 'task_finished') return { taskStatus: { ...s.taskStatus, [e.task_id]: e.status }, finishedCount: s.finishedCount + 1, approvalTick: s.approvalTick + 1 }
+        return e.type === 'approval' || e.type === 'human' ? { approvalTick: s.approvalTick + 1 } : {}
+      }
       switch (e.type) {
         case 'message': {
           const m = e.message

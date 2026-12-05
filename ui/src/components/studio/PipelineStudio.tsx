@@ -1,5 +1,5 @@
 import { preflight, type PreflightIssue } from '@/lib/preflight'
-import { Download, FolderInput, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Play, Plus } from 'lucide-react'
+import { Download, FolderInput, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Play, Plus, Rewind } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
@@ -21,10 +21,12 @@ import { ApprovalPanel } from '@/components/dashboard/RunControls'
 import { useAppStore } from '@/stores/app'
 import { useDebugStore } from '@/stores/debug'
 import { useLiveStore } from '@/stores/live'
+import { useReplayStore } from '@/stores/replay'
 import { usePrefs } from '@/stores/prefs'
 
 import { AgentEditor } from './AgentEditor'
 import { ActivityFeed } from './ActivityFeed'
+import { ReplayBar } from './ReplayBar'
 import { ExportDialog } from './ExportDialog'
 import { ImportDialog } from './ImportDialog'
 import { TemplatesDialog } from './TemplatesDialog'
@@ -85,6 +87,12 @@ export function PipelineStudio() {
   const [detail, setDetail] = useState<PipelineDetail | null>(null)
   const [selection, setSelection] = useState<Selection>(null)
   const [live, setLive] = useState(true)
+  // Rejeu d'une exécution passée sur le canevas : il emprunte l'affichage du direct.
+  const replaying = useReplayStore((st) => st.active)
+  const startReplay = useReplayStore((st) => st.start)
+  const stopReplay = useReplayStore((st) => st.stop)
+  const replayHasOrchestrator = useLiveStore((st) => replaying && st.nodeStatus[ORCHESTRATOR_ID] !== undefined)
+  const showLive = live || replaying
   const [error, setError] = useState<string | null>(null)
   const [newPipeline, setNewPipeline] = useState(false)
   const [pName, setPName] = useState('')
@@ -245,6 +253,7 @@ export function PipelineStudio() {
   const run = () =>
     guard(async () => {
       if (!pipelineId) return
+      stopReplay()
       resetLive()
       if (stepMode) await api.debugArm(pipelineId)
       await api.pipelineRun(pipelineId, runTitle.trim() || 'Exécution manuelle', composeInput(runInput, params, values))
@@ -333,6 +342,14 @@ export function PipelineStudio() {
                 onSnapshot={(label) => api.pipelineSnapshot(pipeline.id, label)}
                 onRestored={() => void Promise.all([refreshPipelines(), refreshAgents(), reload()])}
               />
+              <Button
+                size="sm"
+                variant={replaying ? 'default' : 'outline'}
+                title="Rejouer une exécution passée sur le canevas : les agents s’animent comme en direct, avec une barre de temps."
+                onClick={() => (replaying ? stopReplay() : startReplay())}
+              >
+                <Rewind className="size-3.5" /> Rejouer
+              </Button>
               <Button size="sm" variant="outline" onClick={() => setExportOpen(true)}>
                 <Download className="size-3.5" /> Exporter
               </Button>
@@ -440,7 +457,7 @@ export function PipelineStudio() {
           )}
 
           <div className="relative min-h-0 min-w-0">
-            {live && (waitingHuman.length > 0 || waitingApprovals.length > 0) && (
+            {live && !replaying && (waitingHuman.length > 0 || waitingApprovals.length > 0) && (
               <div className="absolute inset-x-3 top-3 z-30 grid max-h-[60%] gap-2 overflow-auto" data-testid="studio-waiting">
                 {waitingApprovals.map((a) => (
                   <ApprovalPanel key={`${a.task_id}:${a.from_agent_id}:${a.to_agent_id}`} approval={a} agents={inPipeline} onDone={loadWaiting} />
@@ -450,9 +467,9 @@ export function PipelineStudio() {
                 ))}
               </div>
             )}
-            {live &&
+            {showLive &&
               consoles.map((id, i) => {
-                const shown = id === ORCHESTRATOR_ID ? (orchestratorActive ? orchestratorAgent(inPipeline[0]) : undefined) : inPipeline.find((a) => a.id === id)
+                const shown = id === ORCHESTRATOR_ID ? (orchestratorActive || replayHasOrchestrator ? orchestratorAgent(inPipeline[0]) : undefined) : inPipeline.find((a) => a.id === id)
                 return shown ? <AgentConsole key={shown.id} agent={shown} index={i} onClose={() => closeConsole(id)} onRaise={() => raiseConsole(id)} /> : null
               })}
             <PipelineCanvas
@@ -463,9 +480,10 @@ export function PipelineStudio() {
               onSelect={setSelection}
               onConnect={(f, t) => void connect(f, t)}
               onMove={move}
-              live={live}
-              orchestratorActive={orchestratorActive}
+              live={showLive}
+              orchestratorActive={orchestratorActive || replayHasOrchestrator}
             />
+            {replaying && pipelineId && <ReplayBar key={pipelineId} pipelineId={pipelineId} agents={inPipeline} />}
           </div>
 
           {rightCollapsed ? (
