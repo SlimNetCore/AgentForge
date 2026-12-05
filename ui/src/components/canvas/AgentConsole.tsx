@@ -57,6 +57,7 @@ const STEP_LINE: Record<string, { tag: string; color: string }> = {
   input: { tag: 'entrée', color: 'text-blue-300' },
   plan: { tag: 'plan', color: 'text-sky-300' },
   reflection: { tag: 'réflexion', color: 'text-violet-300' },
+  compaction: { tag: 'compaction', color: 'text-emerald-300' },
   decision: { tag: 'décision', color: 'text-fuchsia-300' },
   tool_call: { tag: 'outil', color: 'text-amber-300' },
   observation: { tag: 'résultat', color: 'text-slate-300' },

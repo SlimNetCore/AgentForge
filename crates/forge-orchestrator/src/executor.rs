@@ -439,6 +439,7 @@ impl LlmAgentExecutor {
                         }
                         AgentEvent::Plan { text } => ("plan", None, text, false),
                         AgentEvent::Reflection { text } => ("reflection", None, text, false),
+                        AgentEvent::Compaction { text } => ("compaction", None, text, false),
                         AgentEvent::ToolCall { name, arguments } => (
                             "tool_call",
                             Some(name),

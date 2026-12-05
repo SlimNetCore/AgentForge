@@ -1,5 +1,5 @@
 import { BudgetMeter } from './BudgetMeter'
-import { AlertTriangle, Brain, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Wrench } from 'lucide-react'
+import { AlertTriangle, Brain, FoldVertical, Gavel, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { DiffView, diffStats } from '@/components/DiffView'
@@ -54,6 +54,7 @@ const STEP_META: Record<string, { label: string; icon: typeof Brain; color: stri
   retry: { label: 'Nouvelle tentative', icon: RotateCw, color: 'text-orange-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
+  compaction: { label: 'Compaction', icon: FoldVertical, color: 'text-emerald-300' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },
   observation: { label: 'Résultat d’outil', icon: CircleDot, color: 'text-slate-300' },
   final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-emerald-300' },

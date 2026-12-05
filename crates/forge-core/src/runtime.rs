@@ -56,6 +56,8 @@ impl ToolRegistry {
 pub enum AgentEvent {
     Plan { text: String },
     Reflection { text: String },
+    /// L'historique a été résumé pour économiser des jetons.
+    Compaction { text: String },
     ToolCall { name: String, arguments: Value },
     Observation { name: String, output: String, is_error: bool },
     Final { text: String },
@@ -261,8 +263,21 @@ impl AgentRunner<'_> {
         let mut summary_failed = false;
         for iteration in 1..=self.config.max_iterations {
             // Résumé quand l'historique grossit ; à défaut (échec du résumé), troncature des plus anciens contenus.
-            if !summary_failed && !self.summarize_history(&mut messages).await {
-                summary_failed = messages.iter().map(message_size).sum::<usize>() > SUMMARIZE_ABOVE_CHARS;
+            if !summary_failed {
+                let before: usize = messages.iter().map(message_size).sum();
+                match self.summarize_history(&mut messages).await {
+                    Some(replaced) => {
+                        let after: usize = messages.iter().map(message_size).sum();
+                        let text = format!(
+                            "Historique compacté : {replaced} anciens messages remplacés par un résumé ({} → {} jetons environ, soit {} % de moins).",
+                            before / 4,
+                            after / 4,
+                            100 - (after * 100 / before.max(1)).min(100)
+                        );
+                        self.emit(&mut trace, AgentEvent::Compaction { text });
+                    }
+                    None => summary_failed = messages.iter().map(message_size).sum::<usize>() > SUMMARIZE_ABOVE_CHARS,
+                }
             }
             compact_history(&mut messages);
             let resp = match self.chat(&messages, specs.clone()).await {
@@ -349,12 +364,12 @@ impl AgentRunner<'_> {
     }
 
     /// Historique trop long : les anciens tours sont remplacés par un résumé rédigé par le modèle. Le début de la
-    /// conversation change une fois, puis reste stable (le cache de contexte repart de là). `false` si rien n'a été fait.
-    async fn summarize_history(&self, messages: &mut Vec<ChatMessage>) -> bool {
+    /// conversation change une fois, puis reste stable (le cache de contexte repart de là). `None` si rien n'a été fait, sinon le nombre de messages remplacés.
+    async fn summarize_history(&self, messages: &mut Vec<ChatMessage>) -> Option<usize> {
         if messages.iter().map(message_size).sum::<usize>() <= SUMMARIZE_ABOVE_CHARS {
-            return false;
+            return None;
         }
-        let Some(cut) = summary_cut(messages) else { return false };
+        let cut = summary_cut(messages)?;
         let prompt = transcript(&messages[2..cut]);
         let request = [ChatMessage::system(SUMMARY_SYSTEM), ChatMessage::user(&prompt)];
         // Pas d'outils ni de flux : le résumé n'est pas affiché comme une réponse de l'agent.
@@ -364,12 +379,12 @@ impl AgentRunner<'_> {
                 tracing::info!(replaced = cut - 2, "agent history summarized");
                 let summary = ChatMessage::user(format!("# Résumé de ce qui a été fait jusqu'ici (historique compacté)\n{}\n\nPoursuis à partir de là sans refaire ce qui est déjà fait.", resp.content.trim()));
                 messages.splice(2..cut, [summary]);
-                true
+                Some(cut - 2)
             }
-            Ok(_) => false,
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!(error = %e, "history summary failed; falling back to truncation");
-                false
+                None
             }
         }
     }
@@ -458,14 +473,14 @@ mod tests {
             msgs.push(ChatMessage::tool_result(i.to_string(), big.clone()));
         }
         let before = msgs.len();
-        assert!(runner(&llm, 5).summarize_history(&mut msgs).await);
+        assert!(runner(&llm, 5).summarize_history(&mut msgs).await.is_some());
         assert!(msgs.len() < before);
         assert!(msgs[2].content.contains("Résumé de ce qui a été fait") && msgs[2].content.contains("Objectif : X"));
         // Le premier message gardé après le résumé n'est jamais un résultat d'outil orphelin.
         assert_ne!(msgs[3].role, crate::llm::Role::Tool);
         // Historique court : rien n'est résumé (le script serait épuisé s'il l'était).
         let mut short = vec![ChatMessage::system("sys"), ChatMessage::user("t")];
-        assert!(!runner(&llm, 5).summarize_history(&mut short).await);
+        assert!(runner(&llm, 5).summarize_history(&mut short).await.is_none());
     }
 
     #[tokio::test]
