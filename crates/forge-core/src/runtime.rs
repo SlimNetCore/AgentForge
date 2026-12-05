@@ -159,6 +159,54 @@ pub(crate) fn compact_history(messages: &mut [ChatMessage]) {
     }
 }
 
+/// Taille de l'historique (en caractères, environ 37 000 jetons) à partir de laquelle les anciens tours sont résumés.
+const SUMMARIZE_ABOVE_CHARS: usize = 150_000;
+/// Nombre de messages récents gardés tels quels après un résumé.
+const SUMMARY_KEEP_RECENT: usize = 10;
+/// Taille maximale du texte soumis au modèle qui rédige le résumé.
+const SUMMARY_INPUT_CHARS: usize = 60_000;
+
+const SUMMARY_SYSTEM: &str = "Tu condenses l'historique d'un agent autonome pour qu'il puisse continuer son travail sans relire les échanges. \
+Rédige un résumé factuel, en français, de 600 mots au plus, avec ces rubriques : Objectif ; Déjà fait (fichiers créés ou modifiés, \
+commandes lancées et leur résultat) ; Décisions prises ; Erreurs rencontrées et comment elles ont été résolues ; Reste à faire. \
+Conserve tel quel les chemins, noms, identifiants, URL et valeurs dont la suite dépend. N'invente rien.";
+
+fn message_size(m: &ChatMessage) -> usize {
+    m.content.chars().count() + m.tool_calls.iter().map(|c| c.arguments.to_string().chars().count()).sum::<usize>()
+}
+
+/// Indice à partir duquel les messages sont gardés tels quels : jamais au milieu d'un appel d'outil et de ses
+/// résultats. `None` si l'historique est trop court pour valoir un résumé.
+fn summary_cut(messages: &[ChatMessage]) -> Option<usize> {
+    let mut cut = messages.len().checked_sub(SUMMARY_KEEP_RECENT)?;
+    while cut > 2 && messages[cut].role == crate::llm::Role::Tool {
+        cut -= 1;
+    }
+    (cut > 4).then_some(cut)
+}
+
+/// Texte des messages à résumer, borné : chaque contenu est raccourci, l'ensemble aussi.
+fn transcript(old: &[ChatMessage]) -> String {
+    let clip = |s: &str, n: usize| -> String { if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_owned() } };
+    let per = (SUMMARY_INPUT_CHARS / old.len().max(1)).clamp(200, 2_000);
+    let mut out = String::new();
+    for m in old {
+        let who = match m.role {
+            crate::llm::Role::User => "Consigne",
+            crate::llm::Role::Assistant => "Agent",
+            crate::llm::Role::Tool => "Résultat d'outil",
+            crate::llm::Role::System => "Système",
+        };
+        if !m.content.trim().is_empty() {
+            out.push_str(&format!("[{who}] {}\n", clip(&m.content, per)));
+        }
+        for c in &m.tool_calls {
+            out.push_str(&format!("[Appel] {} {}\n", c.name, clip(&c.arguments.to_string(), per.min(500))));
+        }
+    }
+    clip(&out, SUMMARY_INPUT_CHARS)
+}
+
 pub struct AgentRunner<'a> {
     pub llm: &'a dyn LlmClient,
     pub config: AgentConfig,
@@ -203,7 +251,12 @@ impl AgentRunner<'_> {
         let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut empty_retries = 0;
         let mut refusals = 0;
+        let mut summary_failed = false;
         for iteration in 1..=self.config.max_iterations {
+            // Résumé quand l'historique grossit ; à défaut (échec du résumé), troncature des plus anciens contenus.
+            if !summary_failed && !self.summarize_history(&mut messages).await {
+                summary_failed = messages.iter().map(message_size).sum::<usize>() > SUMMARIZE_ABOVE_CHARS;
+            }
             compact_history(&mut messages);
             let resp = match self.chat(&messages, specs.clone()).await {
                 Ok(resp) => resp,
@@ -288,6 +341,32 @@ impl AgentRunner<'_> {
         Ok(RunOutcome { final_answer: text, trace, iterations: self.config.max_iterations, completed: false })
     }
 
+    /// Historique trop long : les anciens tours sont remplacés par un résumé rédigé par le modèle. Le début de la
+    /// conversation change une fois, puis reste stable (le cache de contexte repart de là). `false` si rien n'a été fait.
+    async fn summarize_history(&self, messages: &mut Vec<ChatMessage>) -> bool {
+        if messages.iter().map(message_size).sum::<usize>() <= SUMMARIZE_ABOVE_CHARS {
+            return false;
+        }
+        let Some(cut) = summary_cut(messages) else { return false };
+        let prompt = transcript(&messages[2..cut]);
+        let request = [ChatMessage::system(SUMMARY_SYSTEM), ChatMessage::user(&prompt)];
+        // Pas d'outils ni de flux : le résumé n'est pas affiché comme une réponse de l'agent.
+        let req = ChatRequest { model: self.config.model.clone(), temperature: 0.0, messages: request.to_vec(), tools: Vec::new() };
+        match self.llm.chat(req).await {
+            Ok(resp) if !resp.content.trim().is_empty() => {
+                tracing::info!(replaced = cut - 2, "agent history summarized");
+                let summary = ChatMessage::user(format!("# Résumé de ce qui a été fait jusqu'ici (historique compacté)\n{}\n\nPoursuis à partir de là sans refaire ce qui est déjà fait.", resp.content.trim()));
+                messages.splice(2..cut, [summary]);
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::warn!(error = %e, "history summary failed; falling back to truncation");
+                false
+            }
+        }
+    }
+
     async fn chat(&self, messages: &[ChatMessage], tools: Vec<ToolSpec>) -> CoreResult<crate::llm::ChatResponse> {
         let req = ChatRequest { model: self.config.model.clone(), temperature: self.config.temperature, messages: messages.to_vec(), tools };
         match &self.deltas {
@@ -356,6 +435,26 @@ mod tests {
             events: None,
             deltas: None,
         }
+    }
+
+    #[tokio::test]
+    async fn long_history_is_summarized_without_splitting_tool_calls() {
+        let llm = Scripted(Mutex::new(vec![resp("Objectif : X. Déjà fait : Y.", vec![])]));
+        let big = "z".repeat(20_000);
+        let mut msgs = vec![ChatMessage::system("sys"), ChatMessage::user("tâche")];
+        for i in 0..12 {
+            msgs.push(ChatMessage::assistant("", vec![ToolCall { id: i.to_string(), name: "echo".into(), arguments: json!({"i": i}) }]));
+            msgs.push(ChatMessage::tool_result(i.to_string(), big.clone()));
+        }
+        let before = msgs.len();
+        assert!(runner(&llm, 5).summarize_history(&mut msgs).await);
+        assert!(msgs.len() < before);
+        assert!(msgs[2].content.contains("Résumé de ce qui a été fait") && msgs[2].content.contains("Objectif : X"));
+        // Le premier message gardé après le résumé n'est jamais un résultat d'outil orphelin.
+        assert_ne!(msgs[3].role, crate::llm::Role::Tool);
+        // Historique court : rien n'est résumé (le script serait épuisé s'il l'était).
+        let mut short = vec![ChatMessage::system("sys"), ChatMessage::user("t")];
+        assert!(!runner(&llm, 5).summarize_history(&mut short).await);
     }
 
     #[tokio::test]
