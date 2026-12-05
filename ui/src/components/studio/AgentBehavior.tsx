@@ -8,7 +8,7 @@ import { api, errorMessage } from '@/lib/api'
 import type { Agent, AgentOptions } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0 }
+const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null }
 
 /** Outils qui agissent hors de l'application ou de façon difficile à annuler : proposés en premier pour la confirmation. */
 const RISKY = ['shell_run', 'git_push', 'pr_create', 'pr_comment', 'pr_line_comment', 'issue_comment', 'issue_transition', 'issue_create_subtask', 'git_commit', 'run_tests', 'fs_write']
@@ -24,6 +24,14 @@ const RETRIES = [
 export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; agents: Agent[]; toolsVersion: number }) {
   const [opts, setOpts] = useState<AgentOptions>(DEFAULTS)
   const [catalog, setCatalog] = useState<string[]>([])
+  const [models, setModels] = useState<string[]>([])
+  useEffect(() => {
+    let cancelled = false
+    void api.llmModels(agent.provider).then((m) => !cancelled && setModels(m)).catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [agent.provider])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -123,6 +131,15 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
           </label>
           <Input id="agent-timeout" type="number" min={0} step={30} key={opts.timeout_secs} defaultValue={opts.timeout_secs} onBlur={(e) => save({ timeout_secs: Math.max(0, Number(e.target.value)) })} />
         </div>
+      </div>
+      <div className="grid gap-1.5">
+        <span className="text-xs font-medium text-muted-foreground">Modèle léger (plan et résumés d’historique)</span>
+        <SimpleSelect
+          value={opts.light_model ?? ''}
+          onChange={(v) => save({ light_model: v || null })}
+          options={[{ value: '', label: `Le même que l’agent (${agent.model})` }, ...models.filter((m) => m !== agent.model).map((m) => ({ value: m, label: m }))]}
+        />
+        <p className="text-xs text-muted-foreground">Le plan initial et les résumés qui compactent un long historique sont des appels courts, sans outils : un modèle plus léger du même fournisseur les fait pour une fraction du prix. Le travail de l’agent, lui, reste sur son modèle.</p>
       </div>
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>

@@ -27,6 +27,7 @@ export type AdviceAction =
   | { type: 'set_tools'; agentId: string; tools: string[]; label: string }
   | { type: 'reject_skills'; skills: { id: string; name: string }[]; label: string }
   | { type: 'set_model'; agentId: string; model: string; label: string }
+  | { type: 'set_light_model'; agentId: string; model: string; label: string }
   | { type: 'batch'; actions: AdviceAction[]; summary: string; label: string }
 
 /** Texte dont la plateforme peut proposer une version plus courte, à valider avant enregistrement. */
@@ -336,6 +337,23 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
           detail: `Il utilise « ${a.model} » mais n’appelle en moyenne que ${nf(s.tool_calls / s.runs)} outil(s) par passage (${s.runs} passages) : son travail se résume surtout à rédiger. Un modèle plus léger du même fournisseur est plusieurs fois moins cher et plus rapide. Proposition : « ${lighter} ». Le banc d’essai de l’agent permet de comparer les deux avant de décider.`,
           gain: 'coût et durée de cet agent divisés par plusieurs',
           action: { type: 'set_model', agentId: a.id, model: lighter, label: `Passer à ${lighter}` },
+        })
+      }
+    }
+    // Modèle haut de gamme avec beaucoup d'outils : le travail reste sur le grand modèle, mais le plan et les
+    // résumés d'historique (appels courts, sans outils) peuvent passer par un modèle léger.
+    if (s && s.runs >= 2 && !input.options[a.id]?.light_model && !advice.some((x) => x.id === `model-${a.id}`) && /opus|fable|mythos|gpt-5(?!.*(mini|nano))|o3(?!-mini)/.test(a.model.toLowerCase()) && s.tool_calls / s.runs > 4) {
+      const lighter = lighterModel(a.model, input.models[a.provider] ?? [])
+      if (lighter) {
+        advice.push({
+          id: `light-${a.id}`,
+          category: 'tokens',
+          level: 'medium',
+          agentId: a.id,
+          title: `${a.name} : modèle léger possible pour le plan et les résumés`,
+          detail: `Il travaille avec « ${a.model} » (${nf(s.tool_calls / s.runs)} appels d’outil par passage). Le travail doit rester sur ce modèle, mais le plan initial et les résumés qui compactent un long historique sont des appels courts sans outils : « ${lighter} » les fait pour une fraction du prix.`,
+          gain: 'les appels de plan et de résumé coûtent plusieurs fois moins',
+          action: { type: 'set_light_model', agentId: a.id, model: lighter, label: `Utiliser ${lighter}` },
         })
       }
     }

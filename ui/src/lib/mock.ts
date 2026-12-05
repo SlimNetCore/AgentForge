@@ -303,7 +303,7 @@ Tâche : $ARGUMENTS
     case 'agent_connections_get': return db.agentConnections[a.agentId as string] ?? []
     case 'agent_connections_set': db.agentConnections[a.agentId as string] = a.ids as string[]; return null
     case 'connection_test': return (a.connection as { kind: string }).kind === 'github' ? 'Dépôt accessible : acme/site' : 'Dossier accessible : 12 élément(s)'
-    case 'agent_options_get': return db.agentOptions[a.agentId as string] ?? { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0 }
+    case 'agent_options_get': return db.agentOptions[a.agentId as string] ?? { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null }
     case 'agent_options_set': db.agentOptions[a.agentId as string] = a.options as AgentOptions; return null
     case 'human_pending': return db.human
     case 'human_answer': db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true

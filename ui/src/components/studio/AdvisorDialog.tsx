@@ -81,6 +81,10 @@ async function apply(action: AdviceAction, pipelineId: string): Promise<void> {
       if (agent) await api.agentUpdate({ ...agent, model: action.model })
       return
     }
+    case 'set_light_model': {
+      const options = await api.agentOptionsGet(action.agentId)
+      return api.agentOptionsSet(action.agentId, { ...options, light_model: action.model })
+    }
     case 'remove_edge':
       return api.edgeDelete(action.edgeId)
     case 'set_review_iterations': {
@@ -140,6 +144,8 @@ function describe(action: AdviceAction, name: (id: string) => string): string {
       return `Désactive ${action.skills.length} skill${action.skills.length > 1 ? 's' : ''} appris (${action.skills.map((s) => s.name).join(', ')}). Ils restent dans l’onglet Skills, où vous pouvez les réapprouver.`
     case 'set_model':
       return `${name(action.agentId)} utilisera « ${action.model} ». L’ancien réglage reste dans l’historique des versions de l’agent.`
+    case 'set_light_model':
+      return `Le plan et les résumés d’historique de ${name(action.agentId)} utiliseront « ${action.model} » ; son travail reste sur son modèle. Se rétablit dans son onglet Comportement.`
     case 'remove_edge':
       return 'Supprime ce lien du schéma.'
     case 'set_review_iterations':

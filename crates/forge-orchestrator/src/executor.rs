@@ -503,6 +503,7 @@ impl LlmAgentExecutor {
                     &skills,
                 ),
                 max_iterations: usize::try_from(agent.max_iterations).unwrap_or(10),
+                light_model: opts.light_model.clone(),
             },
             tools,
             events: Some(tx),

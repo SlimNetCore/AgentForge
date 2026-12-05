@@ -270,7 +270,7 @@ async fn real_supervisor_asks_delegates_and_waits_for_confirmation() {
     db.set_agent_tools(&boss.id, Some(&["fs_write".to_owned()])).await.unwrap();
     db.set_agent_options(
         &boss.id,
-        &AgentOptions { delegates: vec![writer.id.clone()], ask_user: true, confirm_tools: vec!["fs_write".into()], retries: 0, timeout_secs: 300 },
+        &AgentOptions { delegates: vec![writer.id.clone()], ask_user: true, confirm_tools: vec!["fs_write".into()], retries: 0, timeout_secs: 300, light_model: None },
     )
     .await
     .unwrap();

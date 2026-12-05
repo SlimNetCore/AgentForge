@@ -23,4 +23,9 @@ retries: number,
 /**
  * Durée maximale d'une tentative, en secondes (0 = sans limite).
  */
-timeout_secs: number, };
+timeout_secs: number, 
+/**
+ * Modèle plus léger (même fournisseur) pour le plan et les résumés d'historique : des appels courts
+ * qui n'ont pas besoin du grand modèle. Vide = le modèle de l'agent.
+ */
+light_model: string | null, };

@@ -104,7 +104,7 @@ async fn jira_ticket_to_gitlab_merge_request() {
     ]));
     let runner = AgentRunner {
         llm: &llm,
-        config: AgentConfig { model: "m".into(), temperature: 0.0, system_prompt: "dev".into(), max_iterations: 5 },
+        config: AgentConfig { model: "m".into(), temperature: 0.0, system_prompt: "dev".into(), max_iterations: 5, light_model: None },
         tools,
         events: None,
         deltas: None,

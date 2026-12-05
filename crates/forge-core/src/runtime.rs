@@ -67,6 +67,8 @@ pub struct AgentConfig {
     pub temperature: f64,
     pub system_prompt: String,
     pub max_iterations: usize,
+    /// Modèle léger pour le plan et les résumés d'historique ; `None` = `model`.
+    pub light_model: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +219,11 @@ pub struct AgentRunner<'a> {
 }
 
 impl AgentRunner<'_> {
+    /// Modèle des appels courts et sans outils (plan, résumés) : le modèle léger s'il est réglé.
+    fn light(&self) -> &str {
+        self.config.light_model.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.config.model)
+    }
+
     fn emit(&self, trace: &mut Vec<AgentEvent>, ev: AgentEvent) {
         if let Some(tx) = &self.events {
             // Récepteur fermé = personne n'écoute ; sans conséquence.
@@ -231,7 +238,7 @@ impl AgentRunner<'_> {
 
         // 1. Plan (sans outils)
         messages.push(ChatMessage::user(PLAN_PROMPT));
-        match self.chat(&messages, Vec::new()).await {
+        match self.chat_as(self.light(), &messages, Vec::new()).await {
             Ok(resp) => {
                 let plan = resp.content;
                 self.emit(&mut trace, AgentEvent::Plan { text: plan.clone() });
@@ -351,7 +358,7 @@ impl AgentRunner<'_> {
         let prompt = transcript(&messages[2..cut]);
         let request = [ChatMessage::system(SUMMARY_SYSTEM), ChatMessage::user(&prompt)];
         // Pas d'outils ni de flux : le résumé n'est pas affiché comme une réponse de l'agent.
-        let req = ChatRequest { model: self.config.model.clone(), temperature: 0.0, messages: request.to_vec(), tools: Vec::new() };
+        let req = ChatRequest { model: self.light().to_owned(), temperature: 0.0, messages: request.to_vec(), tools: Vec::new() };
         match self.llm.chat(req).await {
             Ok(resp) if !resp.content.trim().is_empty() => {
                 tracing::info!(replaced = cut - 2, "agent history summarized");
@@ -368,7 +375,11 @@ impl AgentRunner<'_> {
     }
 
     async fn chat(&self, messages: &[ChatMessage], tools: Vec<ToolSpec>) -> CoreResult<crate::llm::ChatResponse> {
-        let req = ChatRequest { model: self.config.model.clone(), temperature: self.config.temperature, messages: messages.to_vec(), tools };
+        self.chat_as(&self.config.model, messages, tools).await
+    }
+
+    async fn chat_as(&self, model: &str, messages: &[ChatMessage], tools: Vec<ToolSpec>) -> CoreResult<crate::llm::ChatResponse> {
+        let req = ChatRequest { model: model.to_owned(), temperature: self.config.temperature, messages: messages.to_vec(), tools };
         match &self.deltas {
             Some(tx) => self.llm.chat_stream(req, tx).await,
             None => self.llm.chat(req).await,
@@ -430,7 +441,7 @@ mod tests {
         tools.register(Arc::new(Echo));
         AgentRunner {
             llm,
-            config: AgentConfig { model: "m".into(), temperature: 0.0, system_prompt: "sys".into(), max_iterations: max },
+            config: AgentConfig { model: "m".into(), temperature: 0.0, system_prompt: "sys".into(), max_iterations: max, light_model: None },
             tools,
             events: None,
             deltas: None,

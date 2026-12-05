@@ -278,6 +278,10 @@ pub struct AgentOptions {
     #[serde(default)]
     #[ts(type = "number")]
     pub timeout_secs: u64,
+    /// Modèle plus léger (même fournisseur) pour le plan et les résumés d'historique : des appels courts
+    /// qui n'ont pas besoin du grand modèle. Vide = le modèle de l'agent.
+    #[serde(default)]
+    pub light_model: Option<String>,
 }
 
 /// Activité d'une journée (date UTC) : exécutions par état et consommation.
