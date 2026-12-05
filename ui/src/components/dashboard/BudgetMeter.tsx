@@ -9,12 +9,22 @@ interface Quotas {
   max_cost_per_run?: number
 }
 
+interface OwnBudget {
+  budget_tokens?: number
+  budget_cost?: number
+}
+
 /** Consommation de l'exécution face aux plafonds des Réglages (jetons, coût) ; alerte dès 80 %, rouge au-delà de 100 %. */
-export function BudgetMeter({ tokens, cost, active }: { tokens: number; cost: number | null; active: boolean }) {
+export function BudgetMeter({ tokens, cost, active, pipelineId }: { tokens: number; cost: number | null; active: boolean; pipelineId?: string | null }) {
   const [q, setQ] = useState<Quotas>({})
   useEffect(() => {
-    void api.settingsGet<Quotas>('quotas').then((v) => setQ(v ?? {}))
-  }, [active])
+    void Promise.all([api.settingsGet<Quotas>('quotas'), pipelineId ? api.settingsGet<OwnBudget>(`pipeline_mode:${pipelineId}`) : Promise.resolve(null)]).then(([g, own]) =>
+      setQ({
+        max_tokens_per_run: own?.budget_tokens || g?.max_tokens_per_run,
+        max_cost_per_run: own?.budget_cost || g?.max_cost_per_run,
+      }),
+    )
+  }, [active, pipelineId])
 
   const bars = [
     q.max_tokens_per_run ? { label: 'Jetons', ratio: tokens / q.max_tokens_per_run, text: `${tokens.toLocaleString('fr-FR')} / ${q.max_tokens_per_run.toLocaleString('fr-FR')}` } : null,

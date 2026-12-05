@@ -478,7 +478,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
         )}
       </div>
 
-      <BudgetMeter tokens={usage.tokensIn + usage.tokensOut} cost={usage.cost} active={active} />
+      <BudgetMeter tokens={usage.tokensIn + usage.tokensOut} cost={usage.cost} active={active} pipelineId={task.pipeline_id} />
 
       <LiveStreams agents={agents} taskId={task.id} />
 

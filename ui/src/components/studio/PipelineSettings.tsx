@@ -150,6 +150,9 @@ interface PipelineMode {
   model_from: string | null
   max_turns: number
   max_minutes: number
+  /** Budget propre au pipeline (0 = celui des Réglages). */
+  budget_tokens: number
+  budget_cost: number
 }
 
 /**
@@ -159,12 +162,12 @@ interface PipelineMode {
  */
 export function ModeDialog({ pipeline, agents }: { pipeline: Pipeline; agents: Agent[] }) {
   const [open, setOpen] = useState(false)
-  const [cfg, setCfg] = useState<PipelineMode>({ mode: 'graph', model_from: null, max_turns: 200, max_minutes: 180 })
+  const [cfg, setCfg] = useState<PipelineMode>({ mode: 'graph', model_from: null, max_turns: 200, max_minutes: 180, budget_tokens: 0, budget_cost: 0 })
   const [error, setError] = useState<string | null>(null)
   const key = `pipeline_mode:${pipeline.id}`
   useEffect(() => {
     void api.settingsGet<Partial<PipelineMode>>(key).then((v) =>
-      setCfg({ mode: v?.mode === 'harness' ? 'harness' : 'graph', model_from: v?.model_from ?? null, max_turns: v?.max_turns ?? 200, max_minutes: v?.max_minutes ?? 180 }),
+      setCfg({ mode: v?.mode === 'harness' ? 'harness' : 'graph', model_from: v?.model_from ?? null, max_turns: v?.max_turns ?? 200, max_minutes: v?.max_minutes ?? 180, budget_tokens: v?.budget_tokens ?? 0, budget_cost: v?.budget_cost ?? 0 }),
     )
   }, [key, open])
 
@@ -175,6 +178,8 @@ export function ModeDialog({ pipeline, agents }: { pipeline: Pipeline; agents: A
         ...cfg,
         max_turns: Math.min(1000, Math.max(10, Math.round(cfg.max_turns) || 200)),
         max_minutes: Math.min(1440, Math.max(5, Math.round(cfg.max_minutes) || 180)),
+        budget_tokens: Math.max(0, Math.round(cfg.budget_tokens) || 0),
+        budget_cost: Math.max(0, Number(cfg.budget_cost) || 0),
       })
       setOpen(false)
     } catch (e) {
@@ -231,6 +236,20 @@ export function ModeDialog({ pipeline, agents }: { pipeline: Pipeline; agents: A
                 <p className="text-xs text-muted-foreground">Ces plafonds, et le budget de la tâche s’il est défini, protègent contre une boucle sans fin et contre un coût imprévu.</p>
               </>
             )}
+            <div className="grid gap-1.5 rounded-md border p-2">
+              <Label>Budget de ce pipeline par exécution (0 = celui des Réglages)</Label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="mode-btok" className="text-xs text-muted-foreground">Jetons maximum</Label>
+                  <Input id="mode-btok" type="number" min={0} step={10000} value={cfg.budget_tokens} onChange={(e) => setCfg({ ...cfg, budget_tokens: Number(e.target.value) })} />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="mode-bcost" className="text-xs text-muted-foreground">Coût maximum ($)</Label>
+                  <Input id="mode-bcost" type="number" min={0} step={0.5} value={cfg.budget_cost} onChange={(e) => setCfg({ ...cfg, budget_cost: Number(e.target.value) })} />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">Une alerte apparaît dans le suivi dès 80 % ; l’exécution s’arrête avant l’agent suivant au-delà de 100 % (reprise possible).</p>
+            </div>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <Button onClick={() => void save()}>Enregistrer</Button>

@@ -619,9 +619,16 @@ impl LlmAgentExecutor {
 
     /// Message d'erreur si le budget de l'exécution (réglage `quotas`) est déjà dépassé.
     async fn budget_exceeded(&self, task_id: &str) -> Option<String> {
-        let quotas = self.db.get_setting("quotas").await.ok().flatten()?;
-        let max_tokens = quotas.get("max_tokens_per_run").and_then(serde_json::Value::as_u64).filter(|n| *n > 0);
-        let max_cost = quotas.get("max_cost_per_run").and_then(serde_json::Value::as_f64).filter(|n| *n > 0.0);
+        let quotas = self.db.get_setting("quotas").await.ok().flatten().unwrap_or_default();
+        // Le budget propre au pipeline (réglage `pipeline_mode:<id>`) remplace celui des Réglages quand il est défini.
+        let own = match self.db.get_task(task_id).await.ok().and_then(|t| t.pipeline_id) {
+            Some(pid) => self.db.get_setting(&format!("pipeline_mode:{pid}")).await.ok().flatten().unwrap_or_default(),
+            None => serde_json::Value::Null,
+        };
+        let tokens_of = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).filter(|n| *n > 0);
+        let cost_of = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_f64).filter(|n| *n > 0.0);
+        let max_tokens = tokens_of(&own, "budget_tokens").or_else(|| tokens_of(&quotas, "max_tokens_per_run"));
+        let max_cost = cost_of(&own, "budget_cost").or_else(|| cost_of(&quotas, "max_cost_per_run"));
         if max_tokens.is_none() && max_cost.is_none() {
             return None;
         }
