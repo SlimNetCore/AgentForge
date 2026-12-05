@@ -112,8 +112,10 @@ impl LlmClient for ClaudeCodeClient {
         let mut cmd = tokio::process::Command::new("claude");
         cmd.args(["-p", "--output-format", "json", "--no-session-persistence", "--tools", "", "--disable-slash-commands"])
             .args(["--model", &req.model])
+            // Le vrai prompt système (long : outils, consignes) passe par l'entrée standard : en argument,
+            // il dépasserait la limite de ligne de commande de Windows (erreur 206).
             .arg("--system-prompt")
-            .arg(&system)
+            .arg("Tu es un assistant. Les instructions système complètes figurent au début du message : applique-les à la lettre.")
             .current_dir(&dir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -128,7 +130,11 @@ impl LlmClient for ClaudeCodeClient {
             CoreError::Llm(format!("impossible de lancer le CLI `claude` ({e}). Installez Claude Code et connectez-vous avec votre abonnement (`claude` puis /login)."))
         })?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(prompt.as_bytes()).await.map_err(|e| CoreError::Llm(e.to_string()))?;
+            stdin.write_all(format!("# Instructions système
+{system}
+
+# Conversation
+{prompt}").as_bytes()).await.map_err(|e| CoreError::Llm(e.to_string()))?;
         }
         let out = tokio::time::timeout(std::time::Duration::from_secs(CALL_TIMEOUT_SECS), child.wait_with_output())
             .await
