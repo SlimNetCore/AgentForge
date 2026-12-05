@@ -111,6 +111,9 @@ impl LlmClient for ClaudeCodeClient {
         let _ = tokio::fs::create_dir_all(&dir).await;
         let mut cmd = tokio::process::Command::new("claude");
         cmd.args(["-p", "--output-format", "json", "--no-session-persistence", "--tools", "", "--disable-slash-commands"])
+            // Ignore les serveurs MCP de la config du CLI (ex. IDE) : leurs outils sont refusés en mode non
+            // interactif ; les outils de la plateforme passent par le protocole texte.
+            .arg("--strict-mcp-config")
             .args(["--model", &req.model])
             // Le vrai prompt système (long : outils, consignes) passe par l'entrée standard : en argument,
             // il dépasserait la limite de ligne de commande de Windows (erreur 206).

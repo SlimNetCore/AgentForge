@@ -14,6 +14,7 @@ import '@xyflow/react/dist/style.css'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { Agent, PipelineEdge } from '@/lib/types'
+import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
 import { edgeColor } from '@/lib/ui'
 import { pairKey, useLiveStore } from '@/stores/live'
 
@@ -89,25 +90,44 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
     return () => clearInterval(t)
   }, [live])
 
+  const openConsole = useLiveStore((s) => s.openConsole)
+  const consoleAgent = useLiveStore((s) => s.consoleAgent)
+  // En mode harnais, l'orchestrateur travaille entre deux délégations : son nœud rend ce travail visible.
+  const showOrchestrator = live && nodeStatus[ORCHESTRATOR_ID] !== undefined
+  const shown = useMemo(() => (showOrchestrator ? [...agents, orchestratorAgent(agents[0])] : agents), [agents, showOrchestrator])
   const [nodes, setNodes, onNodesChange] = useNodesState<AgentFlowNode>([])
   useEffect(() => {
     setNodes((prev) =>
-      agents.map((a) => {
+      shown.map((a) => {
         const existing = prev.find((n) => n.id === a.id)
+        const home = a.id === ORCHESTRATOR_ID ? { x: Math.min(...agents.map((x) => x.pos_x)) - 280, y: Math.min(...agents.map((x) => x.pos_y)) } : { x: a.pos_x, y: a.pos_y }
         return {
           id: a.id,
           type: 'agent' as const,
-          position: existing?.position ?? { x: a.pos_x, y: a.pos_y },
+          position: existing?.position ?? home,
           selected: selection?.type === 'agent' && selection.id === a.id,
           data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined, badges: badges[a.id] },
         }
       }),
     )
-  }, [agents, nodeStatus, activity, live, selection, setNodes, badges])
+  }, [shown, agents, nodeStatus, activity, live, selection, setNodes, badges])
 
   const flowEdges = useMemo<LiveFlowEdge[]>(
-    () =>
-      edges.map((e) => {
+    () => [
+      // Lien discret entre l'orchestrateur et l'agent qu'il fait travailler en ce moment.
+      ...(showOrchestrator
+        ? agents
+            .filter((a) => nodeStatus[a.id] === 'running')
+            .map((a) => ({
+              id: `orch-${a.id}`,
+              source: ORCHESTRATOR_ID,
+              target: a.id,
+              animated: true,
+              style: { stroke: '#fbbf24', strokeDasharray: '4 4' },
+              markerEnd: { type: MarkerType.ArrowClosed, color: '#fbbf24' },
+            }))
+        : []) as unknown as LiveFlowEdge[],
+      ...edges.map((e) => {
         const activity = live ? pairs[pairKey(e.from_agent_id, e.to_agent_id)] : undefined
         const recent = !!activity && now - activity.at < RECENT_MS
         return {
@@ -121,13 +141,17 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
           data: { kind: e.kind, condition: e.condition ?? undefined, activity, recent, onSelect: (id: string) => onSelect({ type: 'edge', id }) },
         }
       }),
-    [edges, pairs, live, now, selection, onSelect],
+    ],
+    [edges, agents, nodeStatus, showOrchestrator, pairs, live, now, selection, onSelect],
   )
 
   const handleConnect = (c: Connection) => {
     if (c.source && c.target && c.source !== c.target) onConnect(c.source, c.target)
   }
-  const handleNodeClick: NodeMouseHandler = (_, node) => onSelect({ type: 'agent', id: node.id })
+  const handleNodeClick: NodeMouseHandler = (_, node) => {
+    if (node.id === ORCHESTRATOR_ID) return openConsole(consoleAgent === ORCHESTRATOR_ID ? null : ORCHESTRATOR_ID)
+    onSelect({ type: 'agent', id: node.id })
+  }
 
   return (
     <ReactFlow
@@ -140,7 +164,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       onNodeClick={handleNodeClick}
       onEdgeClick={(_, edge) => onSelect({ type: 'edge', id: edge.id })}
       onPaneClick={() => onSelect(null)}
-      onNodeDragStop={(_, node) => onMove(node.id, node.position.x, node.position.y)}
+      onNodeDragStop={(_, node) => node.id !== ORCHESTRATOR_ID && onMove(node.id, node.position.x, node.position.y)}
       fitView
       fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
       deleteKeyCode={null}

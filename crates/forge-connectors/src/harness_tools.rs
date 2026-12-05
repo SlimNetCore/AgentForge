@@ -18,10 +18,20 @@ const MAX_OUTPUT_CHARS: usize = 12_000;
 /// Programmes lancés sans demander : compilation, tests, gestionnaires de paquets, lecture git. Tout le reste est refusé.
 const ALLOWED_PROGRAMS: &[&str] = &[
     "cargo", "rustc", "npm", "npx", "pnpm", "yarn", "node", "tsc", "mvn", "mvnw", "mvnw.cmd", "gradle", "gradlew", "gradlew.bat", "java", "javac", "python",
-    "python3", "pip", "pytest", "go", "dotnet", "make", "git", "ls", "dir", "cat", "type", "echo", "pwd",
+    "python3", "pip", "pytest", "go", "dotnet", "make", "git", "gh", "ls", "dir", "cat", "type", "echo", "pwd",
 ];
-/// Sous-commandes git autorisées (pas de push, reset, clean… : ce sont des outils dédiés ou à la main).
-const ALLOWED_GIT: &[&str] = &["status", "diff", "log", "show", "branch", "add", "commit", "checkout", "switch", "stash", "ls-files", "rev-parse"];
+/// Lanceurs Windows de build, acceptés seulement par chemin relatif (ex. `.tools/maven/bin/mvn.cmd` téléchargé dans le workspace).
+const RELATIVE_ONLY: &[&str] = &["mvn.cmd", "gradle.bat"];
+/// Sous-commandes `gh` autorisées : tout ce qu'il faut pour une pull request, rien qui administre un compte ou un dépôt.
+const ALLOWED_GH: &[(&str, &[&str])] = &[
+    ("pr", &["create", "view", "list", "status", "checks", "diff", "comment", "review", "merge", "checkout", "ready"]),
+    ("issue", &["view", "list", "comment"]),
+    ("repo", &["view", "list"]),
+    ("auth", &["status"]),
+];
+/// Sous-commandes git autorisées. `push` est permis (sans option destructrice) ; pas de reset, clean, rebase…
+const ALLOWED_GIT: &[&str] =
+    &["status", "diff", "log", "show", "branch", "add", "commit", "checkout", "switch", "stash", "ls-files", "rev-parse", "init", "remote", "push", "fetch", "pull", "merge", "tag"];
 
 /// Refuse tout ce qui chaînerait ou redirigerait des commandes ; renvoie le programme et la ligne si elle est permise.
 pub(crate) fn check_command(command: &str) -> Result<(), String> {
@@ -38,16 +48,30 @@ pub(crate) fn check_command(command: &str) -> Result<(), String> {
     let mut words = command.split_whitespace();
     let program = words.next().unwrap_or_default();
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
-    if !ALLOWED_PROGRAMS.contains(&name.as_str()) {
+    let relative = !program.starts_with(['/', '\\']) && !program.contains(':') && !program.contains("..");
+    let local_launcher = RELATIVE_ONLY.contains(&name.as_str()) && relative;
+    if !local_launcher && !ALLOWED_PROGRAMS.contains(&name.as_str()) {
         return Err(format!(
             "programme `{program}` non autorisé. Autorisés : {}. Pour autre chose, demande à l'utilisateur.",
             ALLOWED_PROGRAMS.join(", ")
         ));
     }
     if name == "git" {
-        let sub = words.find(|w| !w.starts_with('-')).unwrap_or_default();
+        let rest: Vec<&str> = words.clone().collect();
+        let sub = rest.iter().copied().find(|w| !w.starts_with('-')).unwrap_or_default();
         if !ALLOWED_GIT.contains(&sub) {
             return Err(format!("sous-commande git `{sub}` non autorisée. Autorisées : {}.", ALLOWED_GIT.join(", ")));
+        }
+        if sub == "push" && rest.iter().any(|a| matches!(*a, "-f" | "-d" | "--delete" | "--mirror" | "--prune") || a.starts_with("--force") || a.starts_with(':') || a.starts_with('+')) {
+            return Err("`git push` : options destructrices (--force, --delete, suppression de branche) refusées.".into());
+        }
+    }
+    if name == "gh" {
+        let rest: Vec<&str> = words.filter(|w| !w.starts_with('-')).collect();
+        let (group, action) = (rest.first().copied().unwrap_or_default(), rest.get(1).copied().unwrap_or_default());
+        if !ALLOWED_GH.iter().any(|(g, actions)| *g == group && actions.contains(&action)) {
+            let list: Vec<String> = ALLOWED_GH.iter().map(|(g, a)| format!("{g} {{{}}}", a.join("|"))).collect();
+            return Err(format!("commande `gh {group} {action}` non autorisée. Autorisées : {}.", list.join(", ")));
         }
     }
     Ok(())
@@ -317,12 +341,21 @@ mod tests {
     fn allows_builds_and_refuses_chaining_and_unknown_programs() {
         assert!(check_command("mvn -q test").is_ok());
         assert!(check_command("git status").is_ok());
-        assert!(check_command("C:\\tools\\Maven\\mvn.cmd test").is_err(), "mvn.cmd absent de la liste");
+        assert!(check_command("C:\\tools\\Maven\\mvn.cmd test").is_err(), "chemin absolu refusé");
+        assert!(check_command(".tools/maven/bin/mvn.cmd test").is_ok(), "lanceur local accepté");
+        assert!(check_command("../x/mvn.cmd test").is_err());
         assert!(check_command("npm test && rm -rf /").is_err());
         assert!(check_command("cat a.txt | sh").is_err());
         assert!(check_command("echo $(whoami)").is_err());
         assert!(check_command("rm -rf node_modules").is_err());
-        assert!(check_command("git push origin main").is_err());
+        assert!(check_command("git push -u origin feature/x").is_ok());
+        assert!(check_command("git push --force origin main").is_err());
+        assert!(check_command("git push origin :main").is_err());
+        assert!(check_command("git reset --hard").is_err());
+        assert!(check_command("gh pr create --title t --body b").is_ok());
+        assert!(check_command("gh pr merge 3 --squash").is_ok());
+        assert!(check_command("gh repo delete x").is_err());
+        assert!(check_command("gh api -X DELETE /repos/x/y").is_err());
         assert!(check_command("git -C . status").is_err(), "option avec valeur : refusée par prudence");
     }
 

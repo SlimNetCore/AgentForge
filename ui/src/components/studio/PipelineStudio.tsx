@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
 import { AgentConsole } from '@/components/canvas/AgentConsole'
+import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
 import { PipelineCanvas, type Selection } from '@/components/canvas/PipelineCanvas'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
@@ -410,7 +411,7 @@ export function PipelineStudio() {
 
           <div className="relative min-h-0 min-w-0">
             {(() => {
-              const shown = live ? inPipeline.find((a) => a.id === consoleAgentId) : undefined
+              const shown = live ? (consoleAgentId === ORCHESTRATOR_ID ? orchestratorAgent(inPipeline[0]) : inPipeline.find((a) => a.id === consoleAgentId)) : undefined
               return shown ? <AgentConsole key={shown.id} agent={shown} onClose={() => openConsole(null)} /> : null
             })()}
             <PipelineCanvas

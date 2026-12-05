@@ -85,6 +85,28 @@ export function AgentConsole({ agent, onClose }: { agent: Agent; onClose: () => 
   const streamAt = useLiveStore((s) => (taskId ? s.streamAt[`${taskId}|${agent.id}`] : undefined))
 
   const [large, setLarge] = useState(false)
+  // Position choisie par glisser-déposer sur l'en-tête (null : coin par défaut) ; la taille se règle à la poignée.
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
+  const box = useRef<HTMLElement>(null)
+  const startDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (large || (e.target as HTMLElement).closest('button')) return
+    const el = box.current
+    const parent = el?.offsetParent as HTMLElement | null
+    if (!el || !parent) return
+    const [dx, dy] = [e.clientX - el.offsetLeft, e.clientY - el.offsetTop]
+    const move = (ev: PointerEvent) =>
+      setPos({
+        x: Math.min(Math.max(0, ev.clientX - dx), Math.max(0, parent.clientWidth - 80)),
+        y: Math.min(Math.max(0, ev.clientY - dy), Math.max(0, parent.clientHeight - 40)),
+      })
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    e.preventDefault()
+  }
   const [stored, setStored] = useState<AgentStep[]>([])
   const [task, setTask] = useState<Task | null>(null)
   const [stat, setStat] = useState<AgentStat | null>(null)
@@ -201,9 +223,13 @@ export function AgentConsole({ agent, onClose }: { agent: Agent; onClose: () => 
 
   const tone = running ? 'border-amber-400/70' : stopped ? 'border-border' : stuck ? 'border-red-500/70' : status === 'done' ? 'border-emerald-500/60' : 'border-border'
   return (
-    <section className={cn('absolute z-20 flex flex-col overflow-hidden rounded-xl border-2 bg-card shadow-2xl', tone, large ? 'inset-3' : // Décalée à droite des boutons de zoom du canevas.
-        'bottom-3 left-14 h-[22rem] w-[30rem] max-w-[calc(100%-4.25rem)]')} data-testid="agent-console">
-      <header className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5">
+    <section
+      ref={box}
+      className={cn('absolute z-20 flex flex-col overflow-hidden rounded-xl border-2 bg-card shadow-2xl', tone, large ? 'inset-3' : cn('min-h-48 min-w-80 resize', !pos && 'bottom-3 left-14 h-[22rem] w-[30rem] max-w-[calc(100%-4.25rem)]', pos && 'h-[22rem] w-[30rem] max-h-full max-w-full'))}
+      style={!large && pos ? { left: pos.x, top: pos.y } : undefined}
+      data-testid="agent-console"
+    >
+      <header className={cn('flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5', !large && 'cursor-move select-none touch-none')} title={large ? undefined : 'Glissez l’en-tête pour déplacer la console ; tirez le coin pour la redimensionner'} onPointerDown={startDrag} onDoubleClick={() => setPos(null)}>
         <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-sm font-medium">{agent.name}</span>
         <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', running ? 'bg-amber-500/15 text-amber-300' : stopped ? 'bg-muted text-foreground' : stuck ? 'bg-red-500/15 text-red-300' : status === 'done' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-muted text-muted-foreground')}>
