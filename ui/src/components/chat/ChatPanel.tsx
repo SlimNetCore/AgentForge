@@ -1,7 +1,8 @@
-import { Bot, Send, User } from 'lucide-react'
+import { Bot, Filter, Send, User, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import type { Citation } from '@/lib/types'
@@ -23,9 +24,20 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   const [focus, setFocus] = useState<{ msg: number; n: number } | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
 
+  const [files, setFiles] = useState<string[]>([])
+  const [selected, setSelected] = useState<string[]>([])
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [fileQuery, setFileQuery] = useState('')
   useEffect(() => {
     setMsgs([])
     setFocus(null)
+    setSelected([])
+    setPickerOpen(false)
+    let cancelled = false
+    void api.chatFiles(agentId).then((f) => !cancelled && setFiles(f)).catch(() => !cancelled && setFiles([]))
+    return () => {
+      cancelled = true
+    }
   }, [agentId])
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
@@ -62,7 +74,7 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
         if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
         else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
         else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
-      })
+      }, selected)
     } catch (e) {
       patchLast((m) => ({ ...m, error: errorMessage(e) }))
     } finally {
@@ -140,6 +152,47 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
       </div>
       <div className="border-t p-3">
         {openError && <p className="mx-auto mb-2 max-w-3xl text-xs text-destructive">{openError}</p>}
+        {files.length > 0 && (
+          <div className="mx-auto mb-2 max-w-3xl text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button type="button" size="sm" variant={selected.length > 0 ? 'secondary' : 'outline'} onClick={() => setPickerOpen((o) => !o)} title="Limiter la recherche à certains fichiers indexés">
+                <Filter className="size-3.5" /> {selected.length > 0 ? `${selected.length} fichier${selected.length > 1 ? 's' : ''}` : 'Tous les fichiers'}
+              </Button>
+              {selected.map((f) => (
+                <span key={f} className="inline-flex max-w-xs items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px]">
+                  <span className="truncate">{f}</span>
+                  <button type="button" aria-label={`Retirer ${f}`} onClick={() => setSelected((s) => s.filter((x) => x !== f))}>
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
+              {selected.length > 0 && (
+                <button type="button" className="text-muted-foreground hover:underline" onClick={() => setSelected([])}>
+                  Tout effacer
+                </button>
+              )}
+            </div>
+            {pickerOpen && (
+              <div className="mt-1.5 rounded-md border bg-card p-2">
+                <Input placeholder="Filtrer la liste…" value={fileQuery} onChange={(e) => setFileQuery(e.target.value)} />
+                <ul className="mt-1.5 max-h-48 overflow-y-auto">
+                  {files
+                    .filter((f) => f.toLowerCase().includes(fileQuery.trim().toLowerCase()))
+                    .slice(0, 200)
+                    .map((f) => (
+                      <li key={f}>
+                        <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 font-mono text-[11px] hover:bg-accent">
+                          <input type="checkbox" checked={selected.includes(f)} onChange={() => setSelected((s) => (s.includes(f) ? s.filter((x) => x !== f) : [...s, f]))} />
+                          <span className="truncate">{f}</span>
+                        </label>
+                      </li>
+                    ))}
+                </ul>
+                {files.length > 200 && <p className="mt-1 text-muted-foreground">Seuls les 200 premiers fichiers sont listés : affinez avec le filtre.</p>}
+              </div>
+            )}
+          </div>
+        )}
         <div className="mx-auto flex max-w-3xl items-end gap-2">
           <Textarea
             rows={2}

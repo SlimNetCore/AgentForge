@@ -91,9 +91,10 @@ impl RagEngine {
         llm: &dyn LlmClient,
         history: Vec<ChatMessage>,
         question: &str,
+        files: &[String],
         events: &UnboundedSender<ChatEvent>,
     ) -> RagResult<String> {
-        match self.chat_inner(agent, llm, history, question, events).await {
+        match self.chat_inner(agent, llm, history, question, files, events).await {
             Ok(answer) => {
                 let _ = events.send(ChatEvent::Done {});
                 Ok(answer)
@@ -111,11 +112,12 @@ impl RagEngine {
         llm: &dyn LlmClient,
         history: Vec<ChatMessage>,
         question: &str,
+        files: &[String],
         events: &UnboundedSender<ChatEvent>,
     ) -> RagResult<String> {
         let kb_ids: Vec<String> =
             self.db.knowledge_bases_for_agent(&agent.id).await?.into_iter().map(|kb| kb.id).collect();
-        let hits = self.search(&kb_ids, question, TOP_K).await?;
+        let hits = self.search_in(&kb_ids, question, TOP_K, files).await?;
         let _ = events.send(ChatEvent::Sources { citations: citations(&hits) });
 
         let mut messages = vec![ChatMessage::system(system_prompt(agent, &hits))];

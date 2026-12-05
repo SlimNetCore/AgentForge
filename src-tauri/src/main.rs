@@ -148,6 +148,7 @@ fn main() -> anyhow::Result<()> {
             commands::deploy::app_export_start,
             commands::knowledge::kb_agents_set,
             commands::knowledge::chat_send,
+            commands::knowledge::chat_files,
             commands::skills::skill_list,
             commands::skills::skill_list_for_agent,
             commands::skills::skill_create,

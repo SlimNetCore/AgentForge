@@ -179,11 +179,13 @@ export const api = {
   kbAgentsAll: () => invoke<Record<string, string[]>>('kb_agents_all'),
   kbAgentsSet: (kbId: string, agentIds: string[]) => invoke<void>('kb_agents_set', { kbId, agentIds }),
   /** Streame les événements sur `onEvent` ; renvoie la réponse complète. */
-  chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void) => {
+  chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void, files: string[] = []) => {
     const channel = new Channel<ChatEvent>()
     channel.onmessage = onEvent
-    return invoke<string>('chat_send', { agentId, history, question, onEvent: channel })
+    return invoke<string>('chat_send', { agentId, history, question, files, onEvent: channel })
   },
+  /** Fichiers indexés interrogeables par l'agent (filtre du chat). */
+  chatFiles: (agentId: string) => invoke<string[]>('chat_files', { agentId }),
 
   // Paramètres, secrets, connecteurs
   settingsGet: <T = unknown>(key: string) => invoke<T | null>('settings_get', { key }),

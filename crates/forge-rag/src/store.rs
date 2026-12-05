@@ -352,10 +352,21 @@ const RRF_K: f64 = 60.0;
 /// (sens) et du classement plein texte (mots exacts, noms, citations). Les embeddings seuls
 /// ratent les passages précis ; la voie lexicale les retrouve, et la phrase exacte pèse double.
 /// Grande base : le classement vectoriel ne porte que sur les candidats présélectionnés par mots-clés.
-pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k: usize) -> RagResult<Vec<Hit>> {
+/// Recherche hybride dans une base. `files` (chemins exacts) restreint les résultats à ces fichiers ; vide = toute la base.
+pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k: usize, files: &[String]) -> RagResult<Vec<Hit>> {
     let table = vec_table(kb_id)?;
     let encoded = encode(query);
-    let pool_size = (k * 6).max(30);
+    // Avec un filtre, on élargit le lot de candidats : sinon les premiers de la base entière peuvent tous venir d'autres fichiers.
+    let pool_size = if files.is_empty() { (k * 6).max(30) } else { 1000 };
+    let allowed: Option<std::collections::HashSet<i64>> = if files.is_empty() {
+        None
+    } else {
+        let mut ids = std::collections::HashSet::new();
+        for f in files {
+            ids.extend(sqlx::query_scalar::<_, i64>("SELECT id FROM chunks WHERE kb_id = ? AND path = ?").bind(kb_id).bind(f).fetch_all(pool).await?);
+        }
+        Some(ids)
+    };
     let vector: Vec<i64> = if is_large(pool, kb_id).await? {
         let r = search_hybrid(pool, &table, kb_id, &encoded, text, pool_size).await?;
         if r.len() < k { search_exact(pool, &table, &encoded, pool_size).await? } else { r }
@@ -368,6 +379,8 @@ pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k
     let lexical = search_lexical(pool, kb_id, text, pool_size).await.unwrap_or_default();
     let phrase = search_phrase(pool, kb_id, text, 5).await.unwrap_or_default();
     let by_path = search_paths(pool, kb_id, text).await.unwrap_or_default();
+    let keep = |v: Vec<i64>| -> Vec<i64> { allowed.as_ref().map_or(v.clone(), |a| v.iter().copied().filter(|id| a.contains(id)).collect()) };
+    let (vector, lexical, phrase, by_path) = (keep(vector), keep(lexical), keep(phrase), keep(by_path));
 
     let mut scores: HashMap<i64, f64> = HashMap::new();
     for (list, weight) in [(&vector, 1.0), (&lexical, 1.0), (&phrase, 2.0), (&by_path, 2.0)] {
@@ -382,6 +395,11 @@ pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k
     let best = 4.0 / (RRF_K + 1.0);
     let ranked = fused.into_iter().map(|(id, score)| (id, (1.0 - score / best).max(0.0))).collect();
     load_hits(pool, kb_id, ranked).await
+}
+
+/// Fichiers distincts indexés dans une base.
+pub async fn list_paths(pool: &SqlitePool, kb_id: &str) -> RagResult<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT DISTINCT path FROM chunks WHERE kb_id = ? ORDER BY path").bind(kb_id).fetch_all(pool).await?)
 }
 
 /// Copie les vecteurs d'une base depuis une base SQLite attachée sous le nom `schema` (export).

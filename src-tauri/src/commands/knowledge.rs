@@ -131,6 +131,13 @@ pub async fn kb_delete(state: State<'_, AppState>, kb_id: String) -> CommandResu
     Ok(state.rag.delete_knowledge_base(&kb_id).await?)
 }
 
+/// Fichiers indexés que l'agent peut interroger (pour le filtre du chat).
+#[tauri::command]
+pub async fn chat_files(state: State<'_, AppState>, agent_id: String) -> CommandResult<Vec<String>> {
+    let ids: Vec<String> = state.db.knowledge_bases_for_agent(&agent_id).await?.into_iter().map(|kb| kb.id).collect();
+    Ok(state.rag.list_files(&ids).await?)
+}
+
 /// Interroge un agent sur sa base de connaissance. Les sources, fragments de réponse et la fin
 /// arrivent sur `on_event` ; la commande renvoie la réponse complète.
 #[tauri::command]
@@ -139,6 +146,7 @@ pub async fn chat_send(
     agent_id: String,
     history: Vec<ChatMessage>,
     question: String,
+    files: Option<Vec<String>>,
     on_event: Channel<ChatEvent>,
 ) -> CommandResult<String> {
     let agent = state.db.get_agent(&agent_id).await?;
@@ -153,7 +161,7 @@ pub async fn chat_send(
             }
         }
     });
-    let result = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, &tx).await;
+    let result = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, &files.unwrap_or_default(), &tx).await;
     drop(tx);
     if let Err(e) = relay.await {
         tracing::warn!(error = %e, "chat relay task failed");

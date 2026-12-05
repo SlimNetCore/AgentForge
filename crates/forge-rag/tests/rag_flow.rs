@@ -66,6 +66,12 @@ async fn index_search_incremental_and_chat_with_citations() {
     assert_eq!(hits[0].path, "docs/auth.md");
     assert_eq!((hits[0].start_line, hits[0].end_line), (1, 2));
 
+    // Filtre par fichier : seuls les fichiers choisis sont interrogés, même si un autre correspond mieux.
+    let only = ["docs/deploiement.md".to_owned()];
+    let hits = engine.search_in(std::slice::from_ref(&kb.id), "expiration des jetons JWT et refresh token", 3, &only).await.unwrap();
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.path == "docs/deploiement.md"));
+    assert_eq!(engine.list_files(std::slice::from_ref(&kb.id)).await.unwrap(), vec!["docs/auth.md", "docs/deploiement.md", "src/billing.rs"]);
+
     // Incrémental : rien ne change -> rien n'est ré-indexé.
     let r2 = engine.index(&kb.id).await.unwrap();
     assert_eq!((r2.files_indexed, r2.files_unchanged), (0, 3));
@@ -83,7 +89,7 @@ async fn index_search_incremental_and_chat_with_citations() {
     // Chat : sources d'abord, puis deltas, puis Done ; le prompt contient les extraits numérotés.
     let llm = Streaming(Default::default());
     let (tx, mut rx) = unbounded_channel();
-    let answer = engine.chat_stream(&agent, &llm, vec![], "Comment déployer en production ?", &tx).await.unwrap();
+    let answer = engine.chat_stream(&agent, &llm, vec![], "Comment déployer en production ?", &[], &tx).await.unwrap();
     drop(tx);
     assert_eq!(answer, "Voir [1].");
     let mut events = Vec::new();

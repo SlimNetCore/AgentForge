@@ -440,6 +440,20 @@ impl RagEngine {
 
     /// Recherche sur plusieurs bases ; chaque base est interrogée avec son propre modèle d'embedding.
     pub async fn search(&self, kb_ids: &[String], query: &str, k: usize) -> RagResult<Vec<Hit>> {
+        self.search_in(kb_ids, query, k, &[]).await
+    }
+
+    /// Fichiers indexés dans les bases données (chemins distincts, triés).
+    pub async fn list_files(&self, kb_ids: &[String]) -> RagResult<Vec<String>> {
+        let mut all = std::collections::BTreeSet::new();
+        for id in kb_ids {
+            all.extend(store::list_paths(self.db.pool(), id).await?);
+        }
+        Ok(all.into_iter().collect())
+    }
+
+    /// Comme `search`, mais restreint aux fichiers `files` (chemins exacts ; vide = pas de restriction).
+    pub async fn search_in(&self, kb_ids: &[String], query: &str, k: usize, files: &[String]) -> RagResult<Vec<Hit>> {
         let mut hits = Vec::new();
         // Un seul appel d'embedding par modèle, même si plusieurs bases le partagent.
         let mut vectors: HashMap<String, Arc<Vec<f32>>> = HashMap::new();
@@ -455,7 +469,7 @@ impl RagEngine {
                     v
                 }
             };
-            hits.extend(store::search(self.db.pool(), &kb.id, &vector, query, k).await?);
+            hits.extend(store::search(self.db.pool(), &kb.id, &vector, query, k, files).await?);
         }
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         hits.truncate(k);
