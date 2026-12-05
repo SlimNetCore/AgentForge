@@ -19,6 +19,8 @@ const TOP_K: usize = 10;
 pub struct Citation {
     /// Numéro [n] utilisé dans la réponse.
     pub index: u32,
+    /// Base d'où vient l'extrait (pour ouvrir le fichier source).
+    pub kb_id: String,
     pub path: String,
     pub start_line: u32,
     pub end_line: u32,
@@ -42,6 +44,7 @@ fn citations(hits: &[Hit]) -> Vec<Citation> {
         .enumerate()
         .map(|(i, h)| Citation {
             index: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            kb_id: h.kb_id.clone(),
             path: h.path.clone(),
             start_line: u32::try_from(h.start_line).unwrap_or(0),
             end_line: u32::try_from(h.end_line).unwrap_or(0),

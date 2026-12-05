@@ -162,6 +162,7 @@ export const api = {
   }) => invoke<KnowledgeBase>('kb_create', p),
   backgroundStatus: () => invoke<boolean>('background_status'),
   backgroundSet: (enabled: boolean) => invoke<void>('background_set', { enabled }),
+  kbOpenSource: (kbId: string, path: string, reveal = false) => invoke<void>('kb_open_source', { kbId, path, reveal }),
   kbUpdate: (p: { kbId: string; name: string; source: KbSource; embeddingSpec: string }) => invoke<KnowledgeBase>('kb_update', p),
   /** Indexe la base ; `onProgress` reçoit l'avancement (fichiers traités, débit). */
   kbIndex: (kbId: string, onProgress?: (p: IndexProgress) => void) => {

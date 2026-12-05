@@ -138,6 +138,7 @@ fn main() -> anyhow::Result<()> {
             commands::knowledge::kb_list_for_agent,
             commands::knowledge::kb_create,
             commands::knowledge::kb_update,
+            commands::knowledge::kb_open_source,
             commands::knowledge::kb_index,
             commands::knowledge::kb_delete,
             commands::knowledge::kb_agents_all,

@@ -4,4 +4,8 @@ export type Citation = {
 /**
  * Numéro [n] utilisé dans la réponse.
  */
-index: number, path: string, start_line: number, end_line: number, snippet: string, };
+index: number, 
+/**
+ * Base d'où vient l'extrait (pour ouvrir le fichier source).
+ */
+kb_id: string, path: string, start_line: number, end_line: number, snippet: string, };

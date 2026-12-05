@@ -33,6 +33,16 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
 
   const patchLast = (fn: (m: Msg) => Msg) => setMsgs((prev) => prev.map((m, i) => (i === prev.length - 1 ? fn(m) : m)))
 
+  const [openError, setOpenError] = useState<string | null>(null)
+  const openSource = async (c: Citation, reveal: boolean) => {
+    setOpenError(null)
+    try {
+      await api.kbOpenSource(c.kb_id, c.path, reveal)
+    } catch (e) {
+      setOpenError(errorMessage(e))
+    }
+  }
+
   const send = async () => {
     const question = input.trim()
     if (!question || busy) return
@@ -80,8 +90,20 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                         <ul className="mt-1 flex flex-col gap-1.5">
                           {m.citations.map((c) => (
                             <li key={c.index} className={cn('rounded border p-1.5', focus?.msg === i && focus.n === c.index && 'border-primary bg-primary/10')}>
-                              <div className="font-mono text-[11px]">
-                                [{c.index}] {c.path}:{c.start_line}-{c.end_line}
+                              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                                <span className="shrink-0">[{c.index}]</span>
+                                {c.path.startsWith('confluence:') ? (
+                                  <span className="min-w-0 truncate">{c.path}</span>
+                                ) : (
+                                  <button type="button" className="min-w-0 truncate text-left text-primary underline-offset-2 hover:underline" title="Ouvrir le fichier avec l’application par défaut" onClick={() => void openSource(c, false)}>
+                                    {c.path}:{c.start_line}-{c.end_line}
+                                  </button>
+                                )}
+                                {!c.path.startsWith('confluence:') && (
+                                  <button type="button" className="ml-auto shrink-0 rounded px-1 font-sans text-muted-foreground hover:bg-accent hover:text-foreground" title="Afficher dans le dossier" onClick={() => void openSource(c, true)}>
+                                    Afficher dans le dossier
+                                  </button>
+                                )}
                               </div>
                               <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">{c.snippet}</pre>
                             </li>
@@ -98,6 +120,7 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
         </div>
       </div>
       <div className="border-t p-3">
+        {openError && <p className="mx-auto mb-2 max-w-3xl text-xs text-destructive">{openError}</p>}
         <div className="mx-auto flex max-w-3xl items-end gap-2">
           <Textarea
             rows={2}

@@ -31,6 +31,46 @@ pub async fn kb_create(
     Ok(state.rag.create_knowledge_base(&name, scope, owner_id, &source, &embedding_spec).await?)
 }
 
+/// Ouvre le fichier source d'une citation avec l'application par défaut (ou l'affiche dans son dossier).
+/// Le chemin doit rester dans la racine de la base : aucune sortie par `..` ni lien symbolique.
+#[tauri::command]
+pub async fn kb_open_source(state: State<'_, AppState>, kb_id: String, path: String, reveal: bool) -> CommandResult<()> {
+    use crate::error::CommandError;
+    let kb = state.db.get_knowledge_base(&kb_id).await?;
+    let root = match serde_json::from_value::<KbSource>(kb.source.clone()) {
+        Ok(KbSource::Folder { path } | KbSource::Git { path }) => std::path::PathBuf::from(path),
+        _ => return Err(CommandError::Invalid("cette source n'a pas de fichier local à ouvrir".into())),
+    };
+    let root = root.canonicalize().map_err(|e| CommandError::Invalid(format!("dossier source introuvable : {e}")))?;
+    let file = root.join(&path).canonicalize().map_err(|e| CommandError::Invalid(format!("fichier introuvable ({path}) : {e}")))?;
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err(CommandError::Invalid("chemin hors de la base".into()));
+    }
+    // `canonicalize` donne un chemin `\\?\C:\…` sous Windows, que l'explorateur n'accepte pas toujours.
+    let shown = file.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let mut cmd;
+    if cfg!(target_os = "windows") {
+        cmd = std::process::Command::new("explorer.exe");
+        if reveal {
+            cmd.arg(format!("/select,{shown}"));
+        } else {
+            cmd.arg(&shown);
+        }
+    } else if cfg!(target_os = "macos") {
+        cmd = std::process::Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(&shown);
+    } else {
+        cmd = std::process::Command::new("xdg-open");
+        let target = if reveal { file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(shown.clone()) } else { shown.clone() };
+        cmd.arg(target);
+    }
+    cmd.spawn().map_err(|e| CommandError::Invalid(format!("ouverture impossible : {e}")))?;
+    Ok(())
+}
+
 /// Modifie une base de connaissance (nom, source, modèle d'embedding). Un changement de modèle vide l'index.
 #[tauri::command]
 pub async fn kb_update(state: State<'_, AppState>, kb_id: String, name: String, source: KbSource, embedding_spec: String) -> CommandResult<KnowledgeBase> {

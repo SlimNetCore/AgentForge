@@ -163,8 +163,8 @@ async function simulateIndex(ch: Channel<IndexProgress> | undefined) {
 async function simulateChat(question: string, channel: Channel<ChatEvent>): Promise<string> {
   const send = (e: ChatEvent) => channel.onmessage(e)
   send({ type: 'sources', citations: [
-    { index: 1, path: 'docs/deploiement.md', start_line: 1, end_line: 12, snippet: '# Déploiement\nPour déployer, lancer la commande kubectl apply sur le cluster production.' },
-    { index: 2, path: 'src/deploy.rs', start_line: 40, end_line: 58, snippet: 'pub async fn deploy(cluster: &str) -> Result<()> {\n    kubectl_apply(cluster).await' },
+    { kb_id: 'kb-1', index: 1, path: 'docs/deploiement.md', start_line: 1, end_line: 12, snippet: '# Déploiement\nPour déployer, lancer la commande kubectl apply sur le cluster production.' },
+    { kb_id: 'kb-1', index: 2, path: 'src/deploy.rs', start_line: 40, end_line: 58, snippet: 'pub async fn deploy(cluster: &str) -> Result<()> {\n    kubectl_apply(cluster).await' },
   ] })
   const answer = `Pour répondre à « ${question} » :\n\n1. Lancez \`kubectl apply -f deploy.yaml\` sur le cluster de production [1].\n2. La fonction \`deploy\` automatise ces étapes [2].\n\n\`\`\`bash\nkubectl apply -f deploy.yaml\n\`\`\``
   for (const part of answer.match(/.{1,12}/gs) ?? []) {
@@ -355,6 +355,7 @@ Tâche : $ARGUMENTS
     case 'kb_stats_all': return Object.fromEntries(db.kbs.map((k) => [k.id, [12, 87]]))
     case 'app_export': return { dir: `${a.dest as string}\\${(a.name as string).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, agents: (a.agentIds as string[]).length, knowledge_bases: 1, files: 12, chunks: 87, port: a.port as number, requirements: ['Variable d\'environnement ANTHROPIC_API_KEY (clé Anthropic)', 'Ollama en marche, avec le modèle d\'embedding « nomic-embed-text »'] }
     case 'app_export_start': return null
+    case 'kb_open_source': return null
     case 'kb_update': { const k = db.kbs.find((x) => x.id === a.kbId); if (k) { k.name = a.name as string; k.source = a.source; k.embedding_model = a.embeddingSpec as string } return k }
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
