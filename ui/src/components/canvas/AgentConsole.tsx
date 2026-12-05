@@ -65,6 +65,7 @@ const STEP_LINE: Record<string, { tag: string; color: string }> = {
   question: { tag: 'question', color: 'text-sky-300' },
   answer: { tag: 'réponse', color: 'text-sky-200' },
   retry: { tag: 'nouvel essai', color: 'text-orange-300' },
+  fallback: { tag: 'repli de modèle', color: 'text-orange-300' },
   memory: { tag: 'mémoire', color: 'text-teal-300' },
   final: { tag: 'terminé', color: 'text-emerald-300' },
 }

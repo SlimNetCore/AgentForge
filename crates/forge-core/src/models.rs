@@ -286,6 +286,12 @@ pub struct AgentOptions {
     /// qui n'ont pas besoin du grand modèle. Vide = le modèle de l'agent.
     #[serde(default)]
     pub light_model: Option<String>,
+    /// Modèle de secours : si le fournisseur de l'agent est en panne (erreur, délai dépassé, refus), l'agent
+    /// est relancé une fois sur ce fournisseur et ce modèle. Les deux doivent être renseignés.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_provider: Option<LlmProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
 }
 
 /// Activité d'une journée (date UTC) : exécutions par état et consommation.

@@ -70,6 +70,8 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
             ? `Délègue à ${s.name ?? 'un agent'}…`
           : s.kind === 'retry'
             ? 'Nouvelle tentative…'
+          : s.kind === 'fallback'
+            ? 'Repli sur le modèle de secours…'
           : s.kind === 'decision'
             ? `Décision : ${first}`
             : s.kind === 'plan'

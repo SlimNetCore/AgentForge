@@ -107,6 +107,8 @@ export function describeEvent(e: ReplayEvent, agentName: (id: string) => string)
                       ? `pose une question : ${first}`
                       : s.kind === 'compaction'
                         ? 'résume son historique'
+                        : s.kind === 'fallback'
+                          ? 'bascule sur son modèle de secours'
                         : s.kind === 'retry'
                           ? 'fait une nouvelle tentative'
                           : `${s.kind} ${first}`

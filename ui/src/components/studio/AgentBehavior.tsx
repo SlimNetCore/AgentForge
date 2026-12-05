@@ -5,10 +5,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, errorMessage } from '@/lib/api'
-import type { Agent, AgentOptions } from '@/lib/types'
+import { PROVIDERS } from '@/lib/providers'
+import type { Agent, AgentOptions, LlmProvider } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null }
+const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null, fallback_provider: null, fallback_model: null }
 
 /** Outils qui agissent hors de l'application ou de façon difficile à annuler : proposés en premier pour la confirmation. */
 const RISKY = ['shell_run', 'git_push', 'pr_create', 'pr_comment', 'pr_line_comment', 'issue_comment', 'issue_transition', 'issue_create_subtask', 'git_commit', 'run_tests', 'fs_write']
@@ -32,6 +33,16 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
       cancelled = true
     }
   }, [agent.provider])
+  // Modèles du fournisseur de secours.
+  const [fallbackModels, setFallbackModels] = useState<string[]>([])
+  useEffect(() => {
+    if (!opts.fallback_provider) return setFallbackModels([])
+    let cancelled = false
+    void api.llmModels(opts.fallback_provider).then((m) => !cancelled && setFallbackModels(m)).catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [opts.fallback_provider])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -140,6 +151,29 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
           options={[{ value: '', label: `Le même que l’agent (${agent.model})` }, ...models.filter((m) => m !== agent.model).map((m) => ({ value: m, label: m }))]}
         />
         <p className="text-xs text-muted-foreground">Le plan initial et les résumés qui compactent un long historique sont des appels courts, sans outils : un modèle plus léger du même fournisseur les fait pour une fraction du prix. Le travail de l’agent, lui, reste sur son modèle.</p>
+      </div>
+      <div className="grid gap-1.5" data-testid="fallback-model">
+        <span className="text-xs font-medium text-muted-foreground">Modèle de secours (si le fournisseur est en panne)</span>
+        <div className="grid grid-cols-2 gap-2">
+          <SimpleSelect
+            value={opts.fallback_provider ?? ''}
+            onChange={(v) => save({ fallback_provider: (v || null) as LlmProvider | null, fallback_model: null })}
+            options={[{ value: '', label: 'Aucun' }, ...PROVIDERS.map((p) => ({ value: p.value as string, label: p.label }))]}
+          />
+          {opts.fallback_provider && (
+            <SimpleSelect
+              value={opts.fallback_model ?? ''}
+              onChange={(v) => save({ fallback_model: v || null })}
+              placeholder="Choisir un modèle…"
+              options={fallbackModels.filter((m) => !(opts.fallback_provider === agent.provider && m === agent.model)).map((m) => ({ value: m, label: m }))}
+            />
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {opts.fallback_provider && !opts.fallback_model
+            ? 'Choisissez le modèle : sans lui, le repli reste inactif.'
+            : 'Si le fournisseur de l’agent échoue (erreur, clé absente, délai dépassé, refus de répondre), l’agent est relancé une fois sur ce modèle, après ses nouvelles tentatives. Le repli apparaît dans le suivi de l’exécution.'}
+        </p>
       </div>
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>

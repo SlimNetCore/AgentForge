@@ -14,6 +14,7 @@ const META: Record<string, { label: string; icon: typeof Brain; color: string }>
   answer: { label: 'Réponse de l’humain', icon: MessageCircleQuestion, color: 'text-sky-200' },
   delegation: { label: 'Délégation à', icon: Users, color: 'text-indigo-300' },
   retry: { label: 'Nouvelle tentative', icon: RotateCw, color: 'text-orange-300' },
+  fallback: { label: 'Repli de modèle', icon: RotateCw, color: 'text-orange-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },

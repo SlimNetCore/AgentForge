@@ -17,6 +17,25 @@ use forge_skills::{allowed_tools, compose_system_prompt, SkillLearner};
 use crate::error::{OrchestratorError, OrchestratorResult};
 use crate::events::{BusEvent, MessageBus};
 
+const TIMEOUT_MESSAGE: &str = "délai maximal dépassé";
+
+/// Modèle de secours de l'agent, s'il est complet et différent du modèle principal.
+fn fallback_of(opts: &AgentOptions, agent: &Agent) -> Option<(LlmProvider, String)> {
+    let provider = opts.fallback_provider?;
+    let model = opts.fallback_model.as_deref().map(str::trim).filter(|m| !m.is_empty())?;
+    (provider != agent.provider || model != agent.model).then(|| (provider, model.to_owned()))
+}
+
+/// L'échec vient-il du fournisseur (panne, clé, refus, délai, réponse vide) plutôt que du travail de l'agent ?
+/// Une limite d'itérations ou un arrêt par l'utilisateur ne justifient pas de changer de modèle.
+fn provider_failure(e: &OrchestratorError) -> bool {
+    match e {
+        OrchestratorError::Core(CoreError::Llm(_) | CoreError::Refused(_) | CoreError::Secret(_) | CoreError::SecretNotFound(_)) => true,
+        OrchestratorError::Agent { message, .. } => message.starts_with(TIMEOUT_MESSAGE) || message.contains("empty answer"),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentRequest {
     pub task_id: String,
@@ -259,19 +278,7 @@ impl LlmAgentExecutor {
             let attempts = opts.retries.min(3) + 1;
             let mut last = None;
             for attempt in 1..=attempts {
-                let run = self.run_once(&req, depth, &opts);
-                let result = if opts.timeout_secs > 0 {
-                    match tokio::time::timeout(std::time::Duration::from_secs(opts.timeout_secs), run).await {
-                        Ok(r) => r,
-                        Err(_) => Err(OrchestratorError::Agent {
-                            agent: agent.name.clone(),
-                            message: format!("délai maximal dépassé ({} s)", opts.timeout_secs),
-                        }),
-                    }
-                } else {
-                    run.await
-                };
-                match result {
+                match self.run_timed(&req, depth, &opts).await {
                     Ok(out) => return Ok(out),
                     Err(e) => {
                         if attempt < attempts {
@@ -281,8 +288,36 @@ impl LlmAgentExecutor {
                     }
                 }
             }
-            Err(last.unwrap_or_else(|| OrchestratorError::Internal("no attempt was made".into())))
+            let last = last.unwrap_or_else(|| OrchestratorError::Internal("no attempt was made".into()));
+            // Repli : le fournisseur de l'agent est en panne, on relance une fois sur le modèle de secours.
+            let Some((provider, model)) = fallback_of(&opts, agent).filter(|_| provider_failure(&last)) else { return Err(last) };
+            self.note_step(
+                &req.task_id,
+                agent,
+                "fallback",
+                &format!("{} / {} ne répond pas : {last}\n\nRepli sur {} / {model}.", agent.provider.as_str(), agent.model, provider.as_str()),
+                true,
+            )
+            .await;
+            let mut alt = req.clone();
+            alt.agent.provider = provider;
+            alt.agent.model = model;
+            // Le modèle léger appartient au fournisseur d'origine.
+            let alt_opts = AgentOptions { light_model: None, ..opts.clone() };
+            self.run_timed(&alt, depth, &alt_opts).await
         })
+    }
+
+    /// Une tentative, bornée par le délai maximal de l'agent.
+    async fn run_timed(&self, req: &AgentRequest, depth: u32, opts: &AgentOptions) -> OrchestratorResult<String> {
+        let run = self.run_once(req, depth, opts);
+        if opts.timeout_secs == 0 {
+            return run.await;
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(opts.timeout_secs), run).await {
+            Ok(r) => r,
+            Err(_) => Err(OrchestratorError::Agent { agent: req.agent.name.clone(), message: format!("{TIMEOUT_MESSAGE} ({} s)", opts.timeout_secs) }),
+        }
     }
 
     /// Étape ajoutée à la trace hors du déroulé normal de l'agent (reprise…).
@@ -654,5 +689,51 @@ impl LlmAgentExecutor {
             return Some(format!("budget de coût dépassé pour cette exécution ({cost:.2} $ consommés, limite {max:.2} $)"));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    fn agent() -> Agent {
+        Agent {
+            id: "a".into(),
+            name: "dev".into(),
+            role: String::new(),
+            system_prompt: String::new(),
+            provider: LlmProvider::Anthropic,
+            model: "grand".into(),
+            temperature: 0.0,
+            max_iterations: 5,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn fallback_needs_a_complete_and_different_model() {
+        let a = agent();
+        let with = |p: Option<LlmProvider>, m: Option<&str>| AgentOptions { fallback_provider: p, fallback_model: m.map(str::to_owned), ..AgentOptions::default() };
+        assert_eq!(fallback_of(&with(None, Some("x")), &a), None);
+        assert_eq!(fallback_of(&with(Some(LlmProvider::OpenAi), Some("  ")), &a), None);
+        assert_eq!(fallback_of(&with(Some(LlmProvider::Anthropic), Some("grand")), &a), None);
+        assert_eq!(fallback_of(&with(Some(LlmProvider::Anthropic), Some("petit")), &a), Some((LlmProvider::Anthropic, "petit".to_owned())));
+        assert_eq!(fallback_of(&with(Some(LlmProvider::OpenAi), Some(" gpt ")), &a), Some((LlmProvider::OpenAi, "gpt".to_owned())));
+    }
+
+    #[test]
+    fn only_provider_failures_trigger_the_fallback() {
+        let agent_err = |m: &str| OrchestratorError::Agent { agent: "dev".into(), message: m.into() };
+        assert!(provider_failure(&OrchestratorError::Core(CoreError::Llm("503".into()))));
+        assert!(provider_failure(&OrchestratorError::Core(CoreError::SecretNotFound("k".into()))));
+        assert!(provider_failure(&OrchestratorError::Core(CoreError::Refused("safety".into()))));
+        assert!(provider_failure(&agent_err("délai maximal dépassé (30 s)")));
+        assert!(provider_failure(&agent_err("the model returned an empty answer")));
+        assert!(!provider_failure(&agent_err("iteration limit reached without a final answer")));
+        assert!(!provider_failure(&agent_err("exécution arrêtée au point d'arrêt")));
+        assert!(!provider_failure(&OrchestratorError::Cancelled));
     }
 }
