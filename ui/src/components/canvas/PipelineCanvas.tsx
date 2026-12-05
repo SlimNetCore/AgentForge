@@ -90,8 +90,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
     return () => clearInterval(t)
   }, [live])
 
-  const openConsole = useLiveStore((s) => s.openConsole)
-  const consoleAgent = useLiveStore((s) => s.consoleAgent)
+  const toggleConsole = useLiveStore((s) => s.toggleConsole)
   // En mode harnais, l'orchestrateur travaille entre deux délégations : son nœud rend ce travail visible.
   const showOrchestrator = live && nodeStatus[ORCHESTRATOR_ID] !== undefined
   const shown = useMemo(() => (showOrchestrator ? [...agents, orchestratorAgent(agents[0])] : agents), [agents, showOrchestrator])
@@ -149,7 +148,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
     if (c.source && c.target && c.source !== c.target) onConnect(c.source, c.target)
   }
   const handleNodeClick: NodeMouseHandler = (_, node) => {
-    if (node.id === ORCHESTRATOR_ID) return openConsole(consoleAgent === ORCHESTRATOR_ID ? null : ORCHESTRATOR_ID)
+    if (node.id === ORCHESTRATOR_ID) return toggleConsole(ORCHESTRATOR_ID)
     onSelect({ type: 'agent', id: node.id })
   }
 

@@ -29,8 +29,8 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   }, [status])
   void tick
   const elapsed = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0
-  const consoleOpen = useLiveStore((s) => s.consoleAgent === agent.id)
-  const openConsole = useLiveStore((s) => s.openConsole)
+  const consoleOpen = useLiveStore((s) => s.consoles.includes(agent.id))
+  const toggleConsole = useLiveStore((s) => s.toggleConsole)
   // Pastilles : ce qui distingue cet agent (connexions, outils limités, skills, mémoire, délégation, garde-fous).
   const pills = badges
     ? [
@@ -104,7 +104,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           data-testid="console-button"
           onClick={(e) => {
             e.stopPropagation()
-            openConsole(consoleOpen ? null : agent.id)
+            toggleConsole(agent.id)
           }}
         >
           <SquareTerminal className="size-3" /> {status === 'error' ? 'Erreur : voir' : 'Console'}

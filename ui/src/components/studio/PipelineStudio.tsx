@@ -15,7 +15,9 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
-import type { Agent, EdgeKind, PipelineDetail } from '@/lib/types'
+import type { Agent, EdgeKind, HumanRequest, PendingApproval, PipelineDetail } from '@/lib/types'
+import { HumanPanel } from '@/components/dashboard/HumanPanel'
+import { ApprovalPanel } from '@/components/dashboard/RunControls'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 import { usePrefs } from '@/stores/prefs'
@@ -127,8 +129,20 @@ export function PipelineStudio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runOpen, pipelineId])
   const liveSteps = useLiveStore((s) => s.steps)
-  const consoleAgentId = useLiveStore((s) => s.consoleAgent)
-  const openConsole = useLiveStore((s) => s.openConsole)
+  const consoles = useLiveStore((s) => s.consoles)
+  const closeConsole = useLiveStore((s) => s.closeConsole)
+  const raiseConsole = useLiveStore((s) => s.raiseConsole)
+  // Demandes d'accord en attente pour les exécutions suivies ici (actions sensibles, questions, validations).
+  const approvalTick = useLiveStore((s) => s.approvalTick)
+  const liveNodeTask = useLiveStore((s) => s.nodeTask)
+  const [waitingHuman, setWaitingHuman] = useState<HumanRequest[]>([])
+  const [waitingApprovals, setWaitingApprovals] = useState<PendingApproval[]>([])
+  const loadWaiting = useCallback(() => {
+    const tasks = new Set(Object.values(liveNodeTask))
+    void api.humanPending().then((all) => setWaitingHuman(all.filter((r) => tasks.has(r.task_id))))
+    void api.approvalsPending().then((all) => setWaitingApprovals(all.filter((a) => tasks.has(a.task_id))))
+  }, [liveNodeTask])
+  useEffect(loadWaiting, [loadWaiting, approvalTick])
 
   const reload = useCallback(async () => {
     if (!pipelineId) return setDetail(null)
@@ -410,10 +424,21 @@ export function PipelineStudio() {
           )}
 
           <div className="relative min-h-0 min-w-0">
-            {(() => {
-              const shown = live ? (consoleAgentId === ORCHESTRATOR_ID ? orchestratorAgent(inPipeline[0]) : inPipeline.find((a) => a.id === consoleAgentId)) : undefined
-              return shown ? <AgentConsole key={shown.id} agent={shown} onClose={() => openConsole(null)} /> : null
-            })()}
+            {live && (waitingHuman.length > 0 || waitingApprovals.length > 0) && (
+              <div className="absolute inset-x-3 top-3 z-30 grid max-h-[60%] gap-2 overflow-auto" data-testid="studio-waiting">
+                {waitingApprovals.map((a) => (
+                  <ApprovalPanel key={`${a.task_id}:${a.from_agent_id}:${a.to_agent_id}`} approval={a} agents={inPipeline} onDone={loadWaiting} />
+                ))}
+                {waitingHuman.map((r) => (
+                  <HumanPanel key={r.id} request={r} agents={[...inPipeline, orchestratorAgent(inPipeline[0])]} onDone={loadWaiting} />
+                ))}
+              </div>
+            )}
+            {live &&
+              consoles.map((id, i) => {
+                const shown = id === ORCHESTRATOR_ID ? orchestratorAgent(inPipeline[0]) : inPipeline.find((a) => a.id === id)
+                return shown ? <AgentConsole key={shown.id} agent={shown} index={i} onClose={() => closeConsole(id)} onRaise={() => raiseConsole(id)} /> : null
+              })}
             <PipelineCanvas
               key={`${pipelineId}:${layoutVersion}`}
               agents={inPipeline}

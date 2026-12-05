@@ -30,10 +30,10 @@ jobs:
             args: ''
           - nom: macOS (Apple Silicon)
             platform: macos-latest
-            args: '--target aarch64-apple-darwin'
+            args: ''
           - nom: macOS (Intel)
-            platform: macos-latest
-            args: '--target x86_64-apple-darwin'
+            platform: macos-15-intel
+            args: ''
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -52,12 +52,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
-          key: ${{ matrix.args }}
+          key: ${{ matrix.platform }}
 
       - name: Dépendances de l'interface
         run: npm ci

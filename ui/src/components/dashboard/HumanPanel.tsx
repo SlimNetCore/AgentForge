@@ -38,6 +38,9 @@ export function HumanPanel({ request, agents, onDone }: { request: HumanRequest;
           <Button size="sm" disabled={busy} onClick={() => void send('approve')}>
             <Check className="size-3.5" /> Autoriser
           </Button>
+          <Button size="sm" variant="secondary" disabled={busy} title="Plus de confirmation pour cet outil jusqu’à la fermeture de l’application" onClick={() => void send('approve_session')}>
+            <Check className="size-3.5" /> Autoriser pour la session
+          </Button>
           <Input className="max-w-sm" value={text} placeholder="Raison du refus (transmise à l’agent)" onChange={(e) => setText(e.target.value)} />
           <Button size="sm" variant="destructive" disabled={busy} onClick={() => void send(`deny: ${text.trim()}`)}>
             <X className="size-3.5" /> Refuser

@@ -306,6 +306,8 @@ impl Tool for AskTool {
 
 /// Réponse de l'interface à une demande de confirmation.
 pub const APPROVE: &str = "approve";
+/// Autorise l'action et toutes les suivantes du même outil, jusqu'à l'arrêt de l'application.
+pub const APPROVE_SESSION: &str = "approve_session";
 
 /// Enveloppe un outil : chaque appel attend l'accord d'un humain, qui voit l'outil et ses arguments.
 pub struct ConfirmTool {
@@ -325,8 +327,15 @@ impl Tool for ConfirmTool {
 
     async fn call(&self, args: Value) -> Result<String, String> {
         let name = self.inner.spec().name;
+        if self.gate.is_allowed(&name) {
+            return self.inner.call(args).await;
+        }
         let detail = serde_json::to_string_pretty(&args).unwrap_or_else(|_| args.to_string());
         let answer = self.gate.ask(&self.task_id, &self.agent_id, "confirmation", &format!("Autoriser l'action « {name} » ?"), &detail).await?;
+        if answer.trim() == APPROVE_SESSION {
+            self.gate.allow_for_session(&name);
+            return self.inner.call(args).await;
+        }
         if answer.trim() == APPROVE {
             return self.inner.call(args).await;
         }

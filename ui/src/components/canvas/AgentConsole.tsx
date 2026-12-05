@@ -71,7 +71,7 @@ const STEP_LINE: Record<string, { tag: string; color: string }> = {
  * Console d'un agent pendant une exécution : ce qu'il fait, sa tâche, une estimation de fin, les fichiers
  * qu'il lit ou modifie et son journal en direct. Flotte sur le canevas ; s'agrandit à la demande.
  */
-export function AgentConsole({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Agent; onClose: () => void; index?: number; onRaise?: () => void }) {
   const setView = useAppStore((s) => s.setView)
   const status = useLiveStore((s) => s.nodeStatus[agent.id])
   const liveSteps = useLiveStore((s) => s.steps)
@@ -225,8 +225,9 @@ export function AgentConsole({ agent, onClose }: { agent: Agent; onClose: () => 
   return (
     <section
       ref={box}
-      className={cn('absolute z-20 flex flex-col overflow-hidden rounded-xl border-2 bg-card shadow-2xl', tone, large ? 'inset-3' : cn('min-h-48 min-w-80 resize', !pos && 'bottom-3 left-14 h-[22rem] w-[30rem] max-w-[calc(100%-4.25rem)]', pos && 'h-[22rem] w-[30rem] max-h-full max-w-full'))}
-      style={!large && pos ? { left: pos.x, top: pos.y } : undefined}
+      className={cn('absolute z-20 flex flex-col overflow-hidden rounded-xl border-2 bg-card shadow-2xl', tone, large ? 'inset-3' : cn('min-h-48 min-w-80 resize', !pos && 'h-[22rem] w-[30rem] max-w-[calc(100%-4.25rem)]', pos && 'h-[22rem] w-[30rem] max-h-full max-w-full'))}
+      style={large ? undefined : pos ? { left: pos.x, top: pos.y } : { left: `calc(3.5rem + ${index * 2}rem)`, bottom: `calc(0.75rem + ${index * 2}rem)` }}
+      onPointerDownCapture={onRaise}
       data-testid="agent-console"
     >
       <header className={cn('flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5', !large && 'cursor-move select-none touch-none')} title={large ? undefined : 'Glissez l’en-tête pour déplacer la console ; tirez le coin pour la redimensionner'} onPointerDown={startDrag} onDoubleClick={() => setPos(null)}>

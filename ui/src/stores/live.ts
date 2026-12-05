@@ -49,8 +49,11 @@ interface LiveState {
   nodeStartedAt: Record<string, number>
   nodeEndedAt: Record<string, number>
   /** Agent dont la console est ouverte dans le studio. */
-  consoleAgent: string | null
-  openConsole: (agentId: string | null) => void
+  /** Consoles ouvertes, la dernière étant au premier plan. */
+  consoles: string[]
+  toggleConsole: (agentId: string) => void
+  closeConsole: (agentId: string) => void
+  raiseConsole: (agentId: string) => void
   handle: (e: BusEvent) => void
   reset: () => void
 }
@@ -69,8 +72,10 @@ export const useLiveStore = create<LiveState>((set) => ({
   nodeTask: {},
   nodeStartedAt: {},
   nodeEndedAt: {},
-  consoleAgent: null,
-  openConsole: (agentId) => set({ consoleAgent: agentId }),
+  consoles: [],
+  toggleConsole: (id) => set((s) => ({ consoles: s.consoles.includes(id) ? s.consoles.filter((x) => x !== id) : [...s.consoles, id] })),
+  closeConsole: (id) => set((s) => ({ consoles: s.consoles.filter((x) => x !== id) })),
+  raiseConsole: (id) => set((s) => (s.consoles[s.consoles.length - 1] === id ? s : { consoles: [...s.consoles.filter((x) => x !== id), id] })),
   handle: (e) =>
     set((s) => {
       switch (e.type) {
@@ -125,7 +130,7 @@ export const useLiveStore = create<LiveState>((set) => ({
           }
       }
     }),
-  reset: () => set({ streams: {}, streamAt: {}, cutAt: {}, messages: [], steps: [], nodeStatus: {}, nodeTask: {}, nodeStartedAt: {}, nodeEndedAt: {}, pairs: {}, taskStatus: {}, consoleAgent: null }),
+  reset: () => set({ streams: {}, streamAt: {}, cutAt: {}, messages: [], steps: [], nodeStatus: {}, nodeTask: {}, nodeStartedAt: {}, nodeEndedAt: {}, pairs: {}, taskStatus: {}, consoles: [] }),
 }))
 
 /**

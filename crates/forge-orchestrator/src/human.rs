@@ -1,7 +1,7 @@
 //! Intervention humaine pendant qu'un agent travaille : il pose une question, ou demande
 //! l'autorisation d'exécuter une action sensible, et attend la réponse.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -31,6 +31,8 @@ type Slot = (HumanRequest, oneshot::Sender<String>);
 /// File des demandes en attente, partagée entre l'exécuteur (qui demande) et l'interface (qui répond).
 pub struct HumanGate {
     pending: Mutex<HashMap<String, Slot>>,
+    /// Outils autorisés « pour la session » : plus de confirmation jusqu'à l'arrêt de l'application.
+    allowed: Mutex<HashSet<String>>,
     bus: Option<MessageBus>,
 }
 
@@ -55,7 +57,7 @@ impl Drop for Cleanup<'_> {
 
 impl HumanGate {
     pub fn new(bus: Option<MessageBus>) -> Arc<Self> {
-        Arc::new(Self { pending: Mutex::new(HashMap::new()), bus })
+        Arc::new(Self { pending: Mutex::new(HashMap::new()), allowed: Mutex::new(HashSet::new()), bus })
     }
 
     fn publish(&self, task_id: &str, agent_id: &str, pending: bool) {
@@ -80,6 +82,15 @@ impl HumanGate {
         lock(&self.pending).insert(request.id.clone(), (request, tx));
         self.publish(task_id, agent_id, true);
         rx.await.map_err(|_| "aucune réponse : la demande a été annulée".to_owned())
+    }
+
+    /// Dispense désormais l'outil de confirmation pour le reste de la session.
+    pub fn allow_for_session(&self, tool: &str) {
+        lock(&self.allowed).insert(tool.to_owned());
+    }
+
+    pub fn is_allowed(&self, tool: &str) -> bool {
+        lock(&self.allowed).contains(tool)
     }
 
     pub fn pending(&self) -> Vec<HumanRequest> {
