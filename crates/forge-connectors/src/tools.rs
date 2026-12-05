@@ -124,16 +124,35 @@ impl ToolKit {
 
     fn register_files(&self, reg: &mut ToolRegistry) {
         let ws = self.workspace.clone();
-        reg.register(tool("fs_read", "Lit un fichier du workspace.", json!({"path": s("chemin relatif")}), &["path"], {
-            let ws = ws.clone();
-            move |a| {
+        reg.register(tool(
+            "fs_read",
+            "Lit un fichier du workspace. Un long fichier est coupé dans la conversation : lis la partie utile avec `start_line` et `end_line`.",
+            json!({
+                "path": s("chemin relatif"),
+                "start_line": {"type": "integer", "description": "première ligne à lire (à partir de 1)"},
+                "end_line": {"type": "integer", "description": "dernière ligne à lire"}
+            }),
+            &["path"],
+            {
                 let ws = ws.clone();
-                async move {
-                    let path = arg(&a, "path")?;
-                    ws.read_file(&path).await.map_err(|e| fs_err(&path, e))
+                move |a| {
+                    let ws = ws.clone();
+                    async move {
+                        let path = arg(&a, "path")?;
+                        let content = ws.read_file(&path).await.map_err(|e| fs_err(&path, e))?;
+                        let from = a.get("start_line").and_then(Value::as_u64);
+                        let to = a.get("end_line").and_then(Value::as_u64);
+                        if from.is_none() && to.is_none() {
+                            return Ok(content);
+                        }
+                        let start = usize::try_from(from.unwrap_or(1).max(1)).unwrap_or(1);
+                        let end = to.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+                        let slice: Vec<&str> = content.lines().enumerate().filter(|(i, _)| i + 1 >= start && *i < end).map(|(_, l)| l).collect();
+                        Ok(format!("[lignes {start}–{} sur {}]\n{}", start + slice.len().saturating_sub(1), content.lines().count(), slice.join("\n")))
+                    }
                 }
-            }
-        }));
+            },
+        ));
         reg.register(tool(
             "fs_write",
             "Écrit (remplace) un fichier du workspace. Un long fichier s'écrit en plusieurs appels d'au plus 200 lignes : \

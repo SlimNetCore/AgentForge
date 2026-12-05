@@ -118,6 +118,30 @@ fn shorten_args(v: &mut Value) {
 /// Longue exécution (mode harnais : des centaines de tours) : quand l'historique devient énorme, les résultats d'outils
 /// et les arguments d'appels les plus anciens sont raccourcis. Aucun message n'est retiré, donc chaque appel garde son
 /// résultat ; seuls les gros contenus anciens sont coupés, les derniers messages restent entiers.
+/// Au-delà, un résultat d'outil est coupé avant d'entrer dans la conversation (environ 3 000 jetons).
+/// Coupé une fois pour toutes à l'entrée, donc le début de la conversation ne change plus : le cache de contexte
+/// du fournisseur reste valable. La trace affichée à l'utilisateur garde, elle, le résultat complet.
+const MAX_RESULT_CHARS: usize = 12_000;
+const RESULT_HEAD_CHARS: usize = 7_000;
+const RESULT_TAIL_CHARS: usize = 3_000;
+/// En dessous, un résultat identique répété n'est pas remplacé (la note coûterait presque autant).
+const MIN_DEDUP_CHARS: usize = 600;
+
+/// Garde le début et la fin d'un long résultat, et dit au modèle comment obtenir le reste.
+pub(crate) fn limit_result(output: &str) -> String {
+    let total = output.chars().count();
+    if total <= MAX_RESULT_CHARS {
+        return output.to_owned();
+    }
+    let head: String = output.chars().take(RESULT_HEAD_CHARS).collect();
+    let tail: String = output.chars().skip(total - RESULT_TAIL_CHARS).collect();
+    format!(
+        "{head}\n\n[… {} caractères omis au milieu pour économiser le contexte. Pour voir une partie précise : `fs_read` accepte `start_line` et `end_line` ; \
+         pour une commande ou une recherche, filtre ou limite la sortie (grep, head, plage de lignes).]\n\n{tail}",
+        total - RESULT_HEAD_CHARS - RESULT_TAIL_CHARS
+    )
+}
+
 pub(crate) fn compact_history(messages: &mut [ChatMessage]) {
     let size = |m: &ChatMessage| m.content.chars().count() + m.tool_calls.iter().map(|c| c.arguments.to_string().chars().count()).sum::<usize>();
     if messages.iter().map(size).sum::<usize>() <= COMPACT_ABOVE_CHARS {
@@ -175,6 +199,8 @@ impl AgentRunner<'_> {
         }
 
         let specs = self.tools.specs();
+        // Dernier résultat de chaque appel (outil + arguments) : un appel répété à l'identique n'est pas renvoyé en entier.
+        let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut empty_retries = 0;
         let mut refusals = 0;
         for iteration in 1..=self.config.max_iterations {
@@ -240,7 +266,17 @@ impl AgentRunner<'_> {
                     None => (format!("outil inconnu : {}", call.name), true),
                 };
                 self.emit(&mut trace, AgentEvent::Observation { name: call.name.clone(), output: output.clone(), is_error });
-                messages.push(ChatMessage::tool_result(&call.id, output));
+                let key = format!("{}|{}", call.name, call.arguments);
+                let repeated = !is_error && output.chars().count() >= MIN_DEDUP_CHARS && seen.get(&key).is_some_and(|previous| *previous == output);
+                let for_model = if repeated {
+                    "Résultat identique à celui déjà obtenu plus haut pour le même appel : rien n'a changé depuis.".to_owned()
+                } else {
+                    limit_result(&output)
+                };
+                if !is_error {
+                    seen.insert(key, output);
+                }
+                messages.push(ChatMessage::tool_result(&call.id, for_model));
             }
 
             // 4. Reflect
@@ -269,6 +305,18 @@ mod tests {
 
     use super::*;
     use crate::llm::{ChatResponse, ToolCall};
+
+    #[test]
+    fn long_results_keep_head_and_tail_and_say_how_to_get_the_rest() {
+        let short = "a".repeat(MAX_RESULT_CHARS);
+        assert_eq!(limit_result(&short), short);
+        let long = format!("{}{}{}", "D".repeat(RESULT_HEAD_CHARS), "x".repeat(50_000), "F".repeat(RESULT_TAIL_CHARS));
+        let cut = limit_result(&long);
+        assert!(cut.starts_with(&"D".repeat(RESULT_HEAD_CHARS)));
+        assert!(cut.ends_with(&"F".repeat(RESULT_TAIL_CHARS)));
+        assert!(cut.contains("50000 caractères omis") && cut.contains("start_line"));
+        assert!(cut.chars().count() < MAX_RESULT_CHARS + 400);
+    }
 
     /// LLM scripté : renvoie les réponses dans l'ordre.
     struct Scripted(Mutex<Vec<ChatResponse>>);
