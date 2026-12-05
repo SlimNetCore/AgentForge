@@ -147,6 +147,7 @@ pub async fn chat_send(
     history: Vec<ChatMessage>,
     question: String,
     files: Option<Vec<String>>,
+    wide: Option<bool>,
     on_event: Channel<ChatEvent>,
 ) -> CommandResult<String> {
     let agent = state.db.get_agent(&agent_id).await?;
@@ -161,7 +162,7 @@ pub async fn chat_send(
             }
         }
     });
-    let result = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, &files.unwrap_or_default(), &tx).await;
+    let result = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, forge_rag::ChatScope { files: &files.unwrap_or_default(), wide: wide.unwrap_or(false) }, &tx).await;
     drop(tx);
     if let Err(e) = relay.await {
         tracing::warn!(error = %e, "chat relay task failed");

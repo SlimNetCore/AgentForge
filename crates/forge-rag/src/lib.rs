@@ -12,7 +12,7 @@ pub mod ocr;
 pub mod office;
 pub mod store;
 
-pub use chat::{knowledge_search_tool, ChatEvent, Citation};
+pub use chat::{knowledge_search_tool, ChatEvent, ChatScope, Citation};
 pub use embed::{Embedder, EmbedderFactory, HashEmbedder};
 pub use engine::{IndexProgress, IndexReport, RagEngine};
 pub use error::{RagError, RagResult};

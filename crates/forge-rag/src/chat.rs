@@ -13,6 +13,8 @@ use crate::store::Hit;
 
 /// Nombre d'extraits injectés dans le prompt.
 const TOP_K: usize = 10;
+/// Nombre d'extraits quand l'utilisateur demande « plus de contexte ».
+const TOP_K_WIDE: usize = 25;
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export, export_to = "../../../ui/src/bindings/")]
@@ -25,6 +27,13 @@ pub struct Citation {
     pub start_line: u32,
     pub end_line: u32,
     pub snippet: String,
+}
+
+/// Réglages d'une question : fichiers auxquels limiter la recherche (vide = tous) et nombre d'extraits élargi.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChatScope<'a> {
+    pub files: &'a [String],
+    pub wide: bool,
 }
 
 /// Événements streamés vers l'UI (Tauri Channel).
@@ -122,10 +131,10 @@ impl RagEngine {
         llm: &dyn LlmClient,
         history: Vec<ChatMessage>,
         question: &str,
-        files: &[String],
+        scope: ChatScope<'_>,
         events: &UnboundedSender<ChatEvent>,
     ) -> RagResult<String> {
-        match self.chat_inner(agent, llm, history, question, files, events).await {
+        match self.chat_inner(agent, llm, history, question, scope, events).await {
             Ok(answer) => {
                 let _ = events.send(ChatEvent::Done {});
                 Ok(answer)
@@ -143,7 +152,7 @@ impl RagEngine {
         llm: &dyn LlmClient,
         history: Vec<ChatMessage>,
         question: &str,
-        files: &[String],
+        scope: ChatScope<'_>,
         events: &UnboundedSender<ChatEvent>,
     ) -> RagResult<String> {
         let kb_ids: Vec<String> =
@@ -163,7 +172,7 @@ impl RagEngine {
                 Err(e) => tracing::warn!(error = %e, "question rewrite failed; using the original question"),
             }
         }
-        let hits = self.search_in(&kb_ids, &query, TOP_K, files).await?;
+        let hits = self.search_in(&kb_ids, &query, if scope.wide { TOP_K_WIDE } else { TOP_K }, scope.files).await?;
         let _ = events.send(ChatEvent::Sources { citations: citations(&hits) });
 
         let mut messages = vec![ChatMessage::system(system_prompt(agent, &hits))];

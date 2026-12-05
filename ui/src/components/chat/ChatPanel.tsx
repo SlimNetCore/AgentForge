@@ -121,20 +121,32 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
     }
   }
 
-  const send = async () => {
+  const send = () => {
     const question = input.trim()
     if (!question || busy) return
-    const history = msgs.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }))
     setInput('')
+    void ask(question, msgs, false)
+  }
+
+  /** Repose la dernière question avec plus d'extraits (25 au lieu de 10), en remplaçant la réponse. */
+  const regenerate = () => {
+    if (busy || msgs.length < 2) return
+    const question = msgs[msgs.length - 2]
+    if (question.role !== 'user') return
+    void ask(question.content, msgs.slice(0, -2), true)
+  }
+
+  const ask = async (question: string, before: Msg[], wide: boolean) => {
+    const history = before.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }))
     setBusy(true)
-    setMsgs((p) => [...p, { role: 'user', content: question }, { role: 'assistant', content: '' }])
+    setMsgs([...before, { role: 'user', content: question }, { role: 'assistant', content: '' }])
     try {
       await api.chatSend(agentId, history, question, (e) => {
         if (e.type === 'rewritten') patchLast((m) => ({ ...m, rewritten: e.query }))
         else if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
         else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
         else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
-      }, selected)
+      }, selected, wide)
     } catch (e) {
       patchLast((m) => ({ ...m, error: errorMessage(e) }))
     } finally {
@@ -194,6 +206,11 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                         }}
                       /> : !m.error && <span className="text-muted-foreground">…</span>}
                     {m.error && <p className="text-destructive">{m.error}</p>}
+                    {i === msgs.length - 1 && !busy && m.citations !== undefined && (
+                      <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={regenerate} title="Repose la même question avec 25 extraits au lieu de 10">
+                        Régénérer avec plus de contexte
+                      </button>
+                    )}
                     {m.rewritten && (
                       <p className="mt-2 text-xs text-muted-foreground" title="Votre question de suivi a été reformulée pour la recherche">
                         Recherche : « {m.rewritten} »
@@ -291,11 +308,11 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                void send()
+                send()
               }
             }}
           />
-          <Button disabled={busy || !input.trim()} onClick={() => void send()}>
+          <Button disabled={busy || !input.trim()} onClick={send}>
             <Send className="size-4" />
           </Button>
         </div>

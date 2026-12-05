@@ -308,7 +308,7 @@ async fn chat(State(s): State<ServeState>, Json(body): Json<ChatBody>) -> ApiRes
     let agent = s.agent(body.agent.as_deref()).await?;
     let llm = s.llm(&agent).await?;
     let (tx, mut rx) = unbounded_channel::<ChatEvent>();
-    let answer = s.0.rag.chat_stream(&agent, llm.as_ref(), history(body.history), &q, &[], &tx).await?;
+    let answer = s.0.rag.chat_stream(&agent, llm.as_ref(), history(body.history), &q, Default::default(), &tx).await?;
     drop(tx);
     let mut citations = Vec::new();
     while let Some(event) = rx.recv().await {
@@ -340,7 +340,7 @@ async fn chat_stream(State(s): State<ServeState>, Json(body): Json<ChatBody>) ->
     let turns = history(body.history);
     tokio::spawn(async move {
         // L'erreur éventuelle est déjà envoyée dans le flux par `chat_stream`.
-        let _ = s.0.rag.chat_stream(&agent, llm.as_ref(), turns, &q, &[], &tx).await;
+        let _ = s.0.rag.chat_stream(&agent, llm.as_ref(), turns, &q, Default::default(), &tx).await;
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (Ok(sse_event(&event)), rx)) });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))

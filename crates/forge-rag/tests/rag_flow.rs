@@ -89,7 +89,7 @@ async fn index_search_incremental_and_chat_with_citations() {
     // Chat : sources d'abord, puis deltas, puis Done ; le prompt contient les extraits numérotés.
     let llm = Streaming(Default::default());
     let (tx, mut rx) = unbounded_channel();
-    let answer = engine.chat_stream(&agent, &llm, vec![], "Comment déployer en production ?", &[], &tx).await.unwrap();
+    let answer = engine.chat_stream(&agent, &llm, vec![], "Comment déployer en production ?", Default::default(), &tx).await.unwrap();
     drop(tx);
     assert_eq!(answer, "Voir [1].");
     let mut events = Vec::new();
