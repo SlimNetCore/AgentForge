@@ -1,4 +1,4 @@
-import { Bot, Filter, Send, User, X } from 'lucide-react'
+import { Bot, Filter, Plus, Send, Trash2, User, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,15 @@ interface Msg {
   error?: string
 }
 
+interface Conversation {
+  id: string
+  title: string
+  updated: number
+  msgs: Msg[]
+}
+
+const MAX_CONVERSATIONS = 30
+
 export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: string }) {
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
@@ -28,9 +37,57 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   const [selected, setSelected] = useState<string[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
+  // Historique : conversations enregistrées par agent (réglage `chat_history:<agent>`), la plus récente en premier.
+  const historyKey = `chat_history:${agentId}`
+  const [convs, setConvs] = useState<Conversation[]>([])
+  const [currentId, setCurrentId] = useState<string | null>(null)
+  const currentRef = useRef<string | null>(null)
+  const msgsRef = useRef<Msg[]>([])
+  msgsRef.current = msgs
   useEffect(() => {
+    let cancelled = false
+    setConvs([])
+    void api.settingsGet<{ items?: Conversation[] }>(historyKey).then((v) => !cancelled && setConvs(v?.items ?? [])).catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [historyKey])
+  const startNew = () => {
+    currentRef.current = null
+    setCurrentId(null)
     setMsgs([])
     setFocus(null)
+  }
+  const openConversation = (id: string) => {
+    const conv = convs.find((x) => x.id === id)
+    if (!conv || busy) return
+    currentRef.current = id
+    setCurrentId(id)
+    setMsgs(conv.msgs)
+    setFocus(null)
+  }
+  const persist = (next: Conversation[]) => {
+    setConvs(next)
+    void api.settingsSet(historyKey, { items: next }).catch(() => undefined)
+  }
+  const saveCurrent = () => {
+    const list = msgsRef.current.filter((m) => m.content || m.error)
+    const firstQuestion = list.find((m) => m.role === 'user')
+    if (!firstQuestion) return
+    const id = currentRef.current ?? crypto.randomUUID()
+    currentRef.current = id
+    setCurrentId(id)
+    const stored = list.map((m) => (m.citations ? { ...m, citations: m.citations.map((c) => ({ ...c, snippet: c.snippet.slice(0, 600) })) } : m))
+    const conv: Conversation = { id, title: firstQuestion.content.slice(0, 70), updated: Date.now(), msgs: stored }
+    persist([conv, ...convs.filter((x) => x.id !== id)].slice(0, MAX_CONVERSATIONS))
+  }
+  const deleteCurrent = () => {
+    if (currentId) persist(convs.filter((x) => x.id !== currentId))
+    startNew()
+  }
+
+  useEffect(() => {
+    startNew()
     setSelected([])
     setPickerOpen(false)
     let cancelled = false
@@ -79,11 +136,35 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
       patchLast((m) => ({ ...m, error: errorMessage(e) }))
     } finally {
       setBusy(false)
+      // L'état n'est à jour qu'après le rendu : on enregistre au tour suivant.
+      setTimeout(saveCurrent, 0)
     }
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-2 border-b px-4 py-2 text-xs">
+        <select
+          className="h-8 min-w-0 max-w-sm flex-1 rounded-md border bg-background px-2"
+          value={currentId ?? ''}
+          disabled={busy}
+          onChange={(e) => (e.target.value ? openConversation(e.target.value) : startNew())}
+          aria-label="Conversations précédentes"
+        >
+          <option value="">{convs.length === 0 ? 'Nouvelle conversation' : `Nouvelle conversation (${convs.length} enregistrée${convs.length > 1 ? 's' : ''})`}</option>
+          {convs.map((x) => (
+            <option key={x.id} value={x.id}>
+              {new Date(x.updated).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} — {x.title}
+            </option>
+          ))}
+        </select>
+        <Button type="button" size="sm" variant="outline" disabled={busy || msgs.length === 0} onClick={startNew}>
+          <Plus className="size-3.5" /> Nouvelle
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={busy || !currentId} onClick={deleteCurrent} title="Supprimer cette conversation de l’historique">
+          <Trash2 className="size-3.5" />
+        </Button>
+      </div>
       <div className="flex-1 overflow-y-auto p-4">
         {msgs.length === 0 && (
           <p className="mx-auto mt-10 max-w-md text-center text-sm text-muted-foreground">
