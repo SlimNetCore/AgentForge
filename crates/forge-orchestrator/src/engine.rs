@@ -149,7 +149,7 @@ impl Orchestrator {
         if !pipeline.enabled {
             return Err(OrchestratorError::Disabled(pipeline.name));
         }
-        Ok(self
+        let task = self
             .db
             .create_task(&Task {
                 id: String::new(),
@@ -164,7 +164,12 @@ impl Orchestrator {
                 created_at: Utc::now(),
                 finished_at: None,
             })
-            .await?)
+            .await?;
+        // La version du pipeline utilisée est notée : on saura quelle configuration a produit ce résultat.
+        if let Err(e) = self.db.record_task_version(&task.id, pipeline_id).await {
+            tracing::warn!(task = %task.id, error = %e, "version du pipeline non enregistrée");
+        }
+        Ok(task)
     }
 
     /// Crée puis exécute la tâche.

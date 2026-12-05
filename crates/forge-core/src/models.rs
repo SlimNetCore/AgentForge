@@ -220,6 +220,10 @@ pub struct Version {
     pub entity_type: String,
     pub entity_id: String,
     pub label: String,
+    /// Numéro dans l'historique de l'entité (v1, v2…).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub number: i64,
     /// Contenu JSON (agent, pipeline) ou texte (SKILL.md).
     pub content: String,
     #[ts(type = "string")]

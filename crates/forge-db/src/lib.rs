@@ -7,6 +7,7 @@ pub mod messages;
 pub mod pipelines;
 pub mod settings;
 pub mod skills;
+pub mod snapshots;
 pub mod steps;
 pub mod tasks;
 pub mod versions;

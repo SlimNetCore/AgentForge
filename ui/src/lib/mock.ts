@@ -26,6 +26,33 @@ type Args = Record<string, unknown>
 
 const now = () => new Date().toISOString()
 let counter = 100
+/** État du pipeline au format d'une version (comme le moteur : positions neutralisées). */
+function pipelineSnapshot(pipelineId: string): string {
+  const ids = [...(db.members[pipelineId] ?? [])].sort()
+  return JSON.stringify({
+    pipeline: db.pipelines.find((p) => p.id === pipelineId),
+    agent_ids: ids,
+    edges: db.edges.filter((e) => e.pipeline_id === pipelineId),
+    agents: ids.flatMap((id) => {
+      const agent = db.agents.find((x) => x.id === id)
+      return agent ? [{ agent: { ...agent, pos_x: 0, pos_y: 0 }, tools: db.agentTools[id] ?? null, connections: db.agentConnections[id] ?? [], options: db.agentOptions[id] ?? {}, skills: [] }] : []
+    }),
+    settings: {},
+  })
+}
+
+/** Enregistre une version numérotée ; un contenu identique à la dernière la réutilise (et la renomme). */
+function saveVersion(entityType: string, entityId: string, label: string, content: string): Version {
+  const last = db.versions.find((v) => v.entity_type === entityType && v.entity_id === entityId)
+  if (last && last.content === content) {
+    if (label) last.label = label
+    return last
+  }
+  const v: Version = { id: nid('v'), entity_type: entityType, entity_id: entityId, label, number: (last?.number ?? 0) + 1, content, created_at: now() }
+  db.versions.unshift(v)
+  return v
+}
+
 let armed = false
 const nid = (p: string) => `${p}-${++counter}`
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -74,6 +101,7 @@ const db = {
   agentOptions: {} as Record<string, AgentOptions>,
   human: [] as HumanRequest[],
   versions: [] as Version[],
+  taskVersions: {} as Record<string, string>,
   memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
   kbs: [
     { id: 'kb-1', name: 'Documentation interne', scope: 'agent', owner_id: 'a-dev', source: { type: 'folder', path: 'C:/docs/interne' },
@@ -180,7 +208,7 @@ function handle(cmd: string, a: Args = {}): unknown {
   switch (cmd) {
     case 'agent_list': return db.agents
     case 'agent_create': { const x = { ...(a.agent as Agent), id: nid('a') }; db.agents.push(x); return x }
-    case 'agent_update': { const x = a.agent as Agent; const prev = db.agents.find((o) => o.id === x.id); if (prev) db.versions.unshift({ id: nid('v'), entity_type: 'agent', entity_id: x.id, label: '', content: JSON.stringify(prev), created_at: now() }); db.agents = db.agents.map((o) => (o.id === x.id ? x : o)); return x }
+    case 'agent_update': { const x = a.agent as Agent; const prev = db.agents.find((o) => o.id === x.id); if (prev) saveVersion('agent', x.id, '', JSON.stringify(prev)); db.agents = db.agents.map((o) => (o.id === x.id ? x : o)); return x }
     case 'agent_delete': db.agents = db.agents.filter((x) => x.id !== a.id); return null
 
     case 'skill_list': return db.skills
@@ -208,6 +236,7 @@ function handle(cmd: string, a: Args = {}): unknown {
     case 'pipeline_run': {
       const t: Task = { id: nid('t'), pipeline_id: a.pipelineId as string, agent_id: null, title: a.title as string, external_ref: null, status: 'running', input: { input: a.input }, output: null, error: null, created_at: now(), finished_at: null }
       db.tasks.unshift(t)
+      db.taskVersions[t.id] = saveVersion('pipeline', t.pipeline_id as string, '', pipelineSnapshot(t.pipeline_id as string)).id
       void simulateRun(t)
       if (armed) {
         // Simulation du débogueur : un point d'arrêt se présente peu après le lancement.
@@ -294,8 +323,37 @@ Tâche : $ARGUMENTS
     case 'agent_tools_get': return db.agentTools[a.agentId as string] ?? null
     case 'agent_tools_set': { if (a.tools === null) delete db.agentTools[a.agentId as string]; else db.agentTools[a.agentId as string] = a.tools as string[]; return null }
     case 'versions_list': return db.versions.filter((v) => v.entity_type === a.entityType && v.entity_id === a.entityId)
-    case 'version_restore': return null
-    case 'pipeline_snapshot': return null
+    case 'version_restore': {
+      const v = db.versions.find((x) => x.id === a.id)
+      if (v?.entity_type !== 'pipeline') return []
+      saveVersion('pipeline', v.entity_id, 'avant restauration', pipelineSnapshot(v.entity_id))
+      const s = JSON.parse(v.content) as { pipeline: Pipeline; agent_ids: string[]; edges: PipelineEdge[]; agents: { agent: Agent; tools: string[] | null }[] }
+      db.pipelines = db.pipelines.map((p) => (p.id === v.entity_id ? s.pipeline : p))
+      db.members[v.entity_id] = s.agent_ids.filter((id) => db.agents.some((x) => x.id === id))
+      db.edges = [...db.edges.filter((e) => e.pipeline_id !== v.entity_id), ...s.edges]
+      for (const sa of s.agents) {
+        db.agents = db.agents.map((x) => (x.id === sa.agent.id ? { ...sa.agent, pos_x: x.pos_x, pos_y: x.pos_y } : x))
+        if (sa.tools === null) delete db.agentTools[sa.agent.id]
+        else db.agentTools[sa.agent.id] = sa.tools
+      }
+      return s.agent_ids.filter((id) => !db.agents.some((x) => x.id === id)).map((id) => s.agents.find((x) => x.agent.id === id)?.agent.name ?? 'agent supprimé')
+    }
+    case 'version_rename': db.versions = db.versions.map((v) => (v.id === a.id ? { ...v, label: (a.label as string).trim() } : v)); return null
+    case 'version_runs': {
+      const out: Record<string, { version_id: string; runs: number; succeeded: number; failed: number }> = {}
+      for (const t of db.tasks.filter((x) => x.pipeline_id === a.pipelineId)) {
+        const vid = db.taskVersions[t.id]
+        if (!vid) continue
+        const r = (out[vid] ??= { version_id: vid, runs: 0, succeeded: 0, failed: 0 })
+        r.runs++
+        if (t.status === 'succeeded') r.succeeded++
+        if (t.status === 'failed') r.failed++
+      }
+      return Object.values(out)
+    }
+    case 'task_version': { const v = db.versions.find((x) => x.id === db.taskVersions[a.taskId as string]); return v ? { version_id: v.id, number: v.number, label: v.label } : null }
+    case 'pipeline_current_snapshot': return pipelineSnapshot(a.pipelineId as string)
+    case 'pipeline_snapshot': saveVersion('pipeline', a.pipelineId as string, (a.label as string).trim(), pipelineSnapshot(a.pipelineId as string)); return null
     case 'agent_memory_list': return db.memories.filter((m) => m.agent_id === a.agentId)
     case 'agent_memory_add': { const m = { id: nid('m'), agent_id: a.agentId as string, content: a.content as string, created_at: now() }; db.memories.push(m); return m }
     case 'agent_memory_update': { const m = db.memories.find((x) => x.id === a.id); if (m) m.content = a.content as string; return null }

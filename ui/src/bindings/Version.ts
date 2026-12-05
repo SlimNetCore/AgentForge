@@ -9,6 +9,10 @@ export type Version = { id: string,
  */
 entity_type: string, entity_id: string, label: string, 
 /**
+ * Numéro dans l'historique de l'entité (v1, v2…).
+ */
+number: number, 
+/**
  * Contenu JSON (agent, pipeline) ou texte (SKILL.md).
  */
 content: string, created_at: string, };

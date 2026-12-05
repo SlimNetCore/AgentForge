@@ -16,6 +16,7 @@ fn from_row(r: &SqliteRow) -> DbResult<Version> {
         entity_type: r.try_get("entity_type")?,
         entity_id: r.try_get("entity_id")?,
         label: r.try_get("label")?,
+        number: r.try_get("number")?,
         content: r.try_get("content")?,
         created_at: r.try_get("created_at")?,
     })
@@ -24,30 +25,41 @@ fn from_row(r: &SqliteRow) -> DbResult<Version> {
 impl Db {
     /// Enregistre une version ; ignorée si elle est identique à la dernière. Les plus anciennes sont purgées.
     pub async fn add_version(&self, entity_type: &str, entity_id: &str, label: &str, content: &str) -> DbResult<()> {
-        let last: Option<String> = sqlx::query(
-            "SELECT content FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        )
-        .bind(entity_type)
-        .bind(entity_id)
-        .fetch_optional(self.pool())
-        .await?
-        .map(|r| r.try_get("content"))
-        .transpose()?;
-        if last.as_deref() == Some(content) {
-            return Ok(());
+        self.save_version(entity_type, entity_id, label, content).await.map(|_| ())
+    }
+
+    /// Comme [`Db::add_version`], et renvoie la version : la nouvelle, ou la dernière si le contenu n'a pas changé
+    /// (elle prend alors le nom donné, s'il y en a un).
+    pub async fn save_version(&self, entity_type: &str, entity_id: &str, label: &str, content: &str) -> DbResult<Version> {
+        let last = sqlx::query("SELECT * FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY number DESC, created_at DESC, rowid DESC LIMIT 1")
+            .bind(entity_type)
+            .bind(entity_id)
+            .fetch_optional(self.pool())
+            .await?
+            .as_ref()
+            .map(from_row)
+            .transpose()?;
+        if let Some(mut same) = last.clone().filter(|l| l.content == content) {
+            if !label.is_empty() && same.label != label {
+                self.set_version_label(&same.id, label).await?;
+                label.clone_into(&mut same.label);
+            }
+            return Ok(same);
         }
-        sqlx::query("INSERT INTO versions (id, entity_type, entity_id, label, content, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(new_id())
+        let id = new_id();
+        sqlx::query("INSERT INTO versions (id, entity_type, entity_id, label, content, created_at, number) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(&id)
             .bind(entity_type)
             .bind(entity_id)
             .bind(label)
             .bind(content)
             .bind(Utc::now())
+            .bind(last.map_or(1, |l| l.number + 1))
             .execute(self.pool())
             .await?;
         sqlx::query(
             "DELETE FROM versions WHERE entity_type = ? AND entity_id = ? AND id NOT IN \
-             (SELECT id FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+             (SELECT id FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY number DESC, created_at DESC, rowid DESC LIMIT ?)",
         )
         .bind(entity_type)
         .bind(entity_id)
@@ -56,12 +68,17 @@ impl Db {
         .bind(MAX_VERSIONS)
         .execute(self.pool())
         .await?;
+        self.get_version(&id).await
+    }
+
+    pub async fn set_version_label(&self, id: &str, label: &str) -> DbResult<()> {
+        sqlx::query("UPDATE versions SET label = ? WHERE id = ?").bind(label.trim()).bind(id).execute(self.pool()).await?;
         Ok(())
     }
 
     /// Versions d'une entité, de la plus récente à la plus ancienne.
     pub async fn list_versions(&self, entity_type: &str, entity_id: &str) -> DbResult<Vec<Version>> {
-        sqlx::query("SELECT * FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC, rowid DESC")
+        sqlx::query("SELECT * FROM versions WHERE entity_type = ? AND entity_id = ? ORDER BY number DESC, created_at DESC, rowid DESC")
             .bind(entity_type)
             .bind(entity_id)
             .fetch_all(self.pool())

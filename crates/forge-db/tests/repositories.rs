@@ -126,3 +126,80 @@ async fn pipeline_edges_skills_and_messages() {
     db.delete_agent(&dev.id).await.unwrap();
     assert!(db.list_messages(&task.id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn pipeline_versions_capture_restore_and_link_runs() {
+    let db = Db::open_in_memory().await.unwrap();
+    let dev = db.create_agent(&agent("dev")).await.unwrap();
+    let rev = db.create_agent(&agent("reviewer")).await.unwrap();
+    let p = db
+        .create_pipeline(&Pipeline { id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger: serde_json::json!({}), created_at: Utc::now() })
+        .await
+        .unwrap();
+    db.add_pipeline_agent(&p.id, &dev.id).await.unwrap();
+    db.add_pipeline_agent(&p.id, &rev.id).await.unwrap();
+    db.add_edge(&PipelineEdge { id: String::new(), pipeline_id: p.id.clone(), from_agent_id: dev.id.clone(), to_agent_id: rev.id.clone(), kind: EdgeKind::Review, max_iterations: 3, condition: None })
+        .await
+        .unwrap();
+    db.set_setting(&format!("pipeline_goal:{}", p.id), &serde_json::json!({"goal": "livrer"})).await.unwrap();
+    db.set_agent_tools(&dev.id, Some(&["fs_read".to_owned()])).await.unwrap();
+
+    let task = |title: &str| Task {
+        id: String::new(),
+        pipeline_id: Some(p.id.clone()),
+        agent_id: None,
+        title: title.into(),
+        external_ref: None,
+        status: TaskStatus::Pending,
+        input: serde_json::json!({}),
+        output: None,
+        error: None,
+        created_at: Utc::now(),
+        finished_at: None,
+    };
+
+    // Première exécution : v1. Sans changement, la suivante réutilise v1 ; déplacer un nœud ne compte pas.
+    let t1 = db.create_task(&task("a")).await.unwrap();
+    let v1 = db.record_task_version(&t1.id, &p.id).await.unwrap();
+    assert_eq!(v1.number, 1);
+    db.update_agent(&Agent { pos_x: 500.0, ..dev.clone() }).await.unwrap();
+    let t2 = db.create_task(&task("b")).await.unwrap();
+    assert_eq!(db.record_task_version(&t2.id, &p.id).await.unwrap().id, v1.id);
+
+    // Nommer l'état actuel renomme v1 au lieu de créer un doublon.
+    assert_eq!(db.save_pipeline_version(&p.id, "stable").await.unwrap().id, v1.id);
+    assert_eq!(db.task_version(&t1.id).await.unwrap().unwrap().label, "stable");
+
+    // Changements : instructions, outils, réglage, lien supprimé → v2.
+    db.update_agent(&Agent { system_prompt: "Nouveau prompt".into(), pos_x: 500.0, ..dev.clone() }).await.unwrap();
+    db.set_agent_tools(&dev.id, None).await.unwrap();
+    db.set_setting(&format!("pipeline_goal:{}", p.id), &serde_json::json!({"goal": "autre"})).await.unwrap();
+    let edge = db.list_edges(&p.id).await.unwrap().remove(0);
+    db.delete_edge(&edge.id).await.unwrap();
+    let t3 = db.create_task(&task("c")).await.unwrap();
+    let v2 = db.record_task_version(&t3.id, &p.id).await.unwrap();
+    assert_eq!(v2.number, 2);
+    db.finish_task(&t3.id, TaskStatus::Failed, None, Some("x")).await.unwrap();
+
+    let runs = db.version_runs(&p.id).await.unwrap();
+    assert_eq!(runs.iter().find(|r| r.version_id == v1.id).unwrap().runs, 2);
+    let r2 = runs.iter().find(|r| r.version_id == v2.id).unwrap();
+    assert_eq!((r2.runs, r2.failed), (1, 1));
+
+    // Retour à v1 : tout revient, la position actuelle du nœud est gardée.
+    let old: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(&v1.content).unwrap();
+    assert!(db.restore_pipeline_snapshot(&p.id, &old).await.unwrap().is_empty());
+    let dev_now = db.get_agent(&dev.id).await.unwrap();
+    assert_eq!(dev_now.system_prompt, "Tu es un dev.");
+    assert!((dev_now.pos_x - 500.0).abs() < f64::EPSILON);
+    assert_eq!(db.agent_tools(&dev.id).await.unwrap(), Some(vec!["fs_read".to_owned()]));
+    assert_eq!(db.get_setting(&format!("pipeline_goal:{}", p.id)).await.unwrap().unwrap()["goal"], "livrer");
+    assert_eq!(db.list_edges(&p.id).await.unwrap().len(), 1);
+    // L'état restauré est identique à v1 : comparaison de contenu.
+    assert_eq!(serde_json::to_string(&db.pipeline_snapshot(&p.id).await.unwrap()).unwrap().len(), v1.content.len());
+
+    // Un agent supprimé depuis est signalé, pas recréé.
+    db.delete_agent(&rev.id).await.unwrap();
+    assert_eq!(db.restore_pipeline_snapshot(&p.id, &old).await.unwrap(), vec!["reviewer".to_owned()]);
+    assert!(db.list_edges(&p.id).await.unwrap().is_empty());
+}

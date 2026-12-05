@@ -35,8 +35,7 @@ import { EvalDialog } from './EvalDialog'
 import { ModelAllDialog } from './ModelAllDialog'
 import { ModeDialog, ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
 import { VersionHistory } from '@/components/VersionHistory'
-import { edgeLabel } from '@/lib/ui'
-import type { PipelineEdge } from '@/lib/types'
+import { snapshotAsText } from '@/lib/pipelineVersion'
 import { EdgeInspector } from './EdgeInspector'
 
 function newAgent(n: number): Agent {
@@ -193,12 +192,7 @@ export function PipelineStudio() {
   const edges = detail?.edges ?? []
 
   // Texte comparable de la structure d'un pipeline (historique des versions).
-  const pipelineAsText = (name: string, description: string, agentIds: string[], es: PipelineEdge[]) => {
-    const n = (id: string) => agents.find((a) => a.id === id)?.name ?? '(agent supprimé)'
-    const members = [...agentIds].map(n).sort().map((x) => `- ${x}`)
-    const links = es.map((e) => `- ${n(e.from_agent_id)} → ${n(e.to_agent_id)} : ${edgeLabel(e.kind)}${['review', 'loop', 'dialogue'].includes(e.kind) ? ` (max ${e.max_iterations}${e.condition ? `, arrêt : ${e.condition.replace(/^contains:/, '')}` : ''})` : ''}`).sort()
-    return `Nom : ${name}\nDescription : ${description}\n\nAgents\n${members.join('\n')}\n\nLiens\n${links.join('\n')}`
-  }
+  const loadCurrentSnapshot = useCallback(() => (pipelineId ? api.pipelineCurrentSnapshot(pipelineId) : Promise.resolve('{}')), [pipelineId])
 
   const selAgent = selection?.type === 'agent' ? agents.find((a) => a.id === selection.id) : undefined
   const selEdge = selection?.type === 'edge' ? edges.find((e) => e.id === selection.id) : undefined
@@ -333,13 +327,11 @@ export function PipelineStudio() {
               <VersionHistory
                 entityType="pipeline"
                 entityId={pipeline.id}
-                currentText={pipelineAsText(pipeline.name, pipeline.description, detail?.agent_ids ?? [], edges)}
-                toText={(c) => {
-                  const s = JSON.parse(c) as { pipeline: { name: string; description: string }; agent_ids: string[]; edges: PipelineEdge[] }
-                  return pipelineAsText(s.pipeline.name, s.pipeline.description, s.agent_ids, s.edges)
-                }}
-                onSnapshot={() => api.pipelineSnapshot(pipeline.id, '')}
-                onRestored={() => void Promise.all([refreshPipelines(), reload()])}
+                currentText=""
+                loadCurrent={loadCurrentSnapshot}
+                toText={(c) => snapshotAsText(c, agents)}
+                onSnapshot={(label) => api.pipelineSnapshot(pipeline.id, label)}
+                onRestored={() => void Promise.all([refreshPipelines(), refreshAgents(), reload()])}
               />
               <Button size="sm" variant="outline" onClick={() => setExportOpen(true)}>
                 <Download className="size-3.5" /> Exporter

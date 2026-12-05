@@ -1,7 +1,7 @@
 //! Banc d'essai d'un agent, permissions d'outils par agent et historique des versions.
 
-use forge_core::models::{Agent, Pipeline, PipelineEdge, Task, Version};
-use serde::{Deserialize, Serialize};
+use forge_core::models::{Agent, Task, Version};
+use serde::Serialize;
 use tauri::State;
 
 use crate::error::{CommandError, CommandResult};
@@ -54,22 +54,6 @@ pub async fn agent_tools_set(state: State<'_, AppState>, agent_id: String, tools
 
 // ---------------------------------------------------------------- versions
 
-#[derive(Serialize, Deserialize)]
-struct PipelineSnapshot {
-    pipeline: Pipeline,
-    agent_ids: Vec<String>,
-    edges: Vec<PipelineEdge>,
-}
-
-async fn pipeline_json(state: &AppState, id: &str) -> CommandResult<String> {
-    let snap = PipelineSnapshot {
-        pipeline: state.db.get_pipeline(id).await?,
-        agent_ids: state.db.list_pipeline_agents(id).await?,
-        edges: state.db.list_edges(id).await?,
-    };
-    serde_json::to_string(&snap).map_err(|e| CommandError::Invalid(e.to_string()))
-}
-
 /// Enregistre l'état actuel d'un agent avant sa modification.
 pub async fn snapshot_agent(state: &AppState, agent_id: &str, label: &str) -> CommandResult<()> {
     let current = state.db.get_agent(agent_id).await?;
@@ -90,16 +74,40 @@ pub async fn versions_list(state: State<'_, AppState>, entity_type: String, enti
     Ok(state.db.list_versions(&entity_type, &entity_id).await?)
 }
 
-/// Enregistre une version nommée du pipeline (structure : agents et liens).
+/// Enregistre l'état actuel du pipeline (structure, réglages, configuration des agents) comme version nommée.
 #[tauri::command]
 pub async fn pipeline_snapshot(state: State<'_, AppState>, pipeline_id: String, label: String) -> CommandResult<()> {
-    let json = pipeline_json(&state, &pipeline_id).await?;
-    Ok(state.db.add_version("pipeline", &pipeline_id, label.trim(), &json).await?)
+    state.db.save_pipeline_version(&pipeline_id, label.trim()).await?;
+    Ok(())
+}
+
+/// État actuel du pipeline, au format d'une version (pour le comparer aux versions enregistrées).
+#[tauri::command]
+pub async fn pipeline_current_snapshot(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<String> {
+    serde_json::to_string(&state.db.pipeline_snapshot(&pipeline_id).await?).map_err(|e| CommandError::Invalid(e.to_string()))
+}
+
+#[tauri::command]
+pub async fn version_rename(state: State<'_, AppState>, id: String, label: String) -> CommandResult<()> {
+    Ok(state.db.set_version_label(&id, &label).await?)
+}
+
+/// Exécutions et résultats de chaque version d'un pipeline.
+#[tauri::command]
+pub async fn version_runs(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<Vec<forge_db::snapshots::VersionRuns>> {
+    Ok(state.db.version_runs(&pipeline_id).await?)
+}
+
+/// Version du pipeline utilisée par une exécution.
+#[tauri::command]
+pub async fn task_version(state: State<'_, AppState>, task_id: String) -> CommandResult<Option<forge_db::snapshots::TaskVersion>> {
+    Ok(state.db.task_version(&task_id).await?)
 }
 
 /// Restaure une version. L'état actuel est d'abord enregistré, donc la restauration est réversible.
+/// Renvoie les agents de la version qui n'existent plus (pipelines seulement).
 #[tauri::command]
-pub async fn version_restore(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+pub async fn version_restore(state: State<'_, AppState>, id: String) -> CommandResult<Vec<String>> {
     let v = state.db.get_version(&id).await?;
     let bad = |e: serde_json::Error| CommandError::Invalid(format!("version illisible : {e}"));
     match v.entity_type.as_str() {
@@ -119,32 +127,13 @@ pub async fn version_restore(state: State<'_, AppState>, id: String) -> CommandR
             state.db.update_skill(&v.entity_id, &manifest.name, &manifest.description, &v.content).await?;
         }
         "pipeline" => {
-            let now = pipeline_json(&state, &v.entity_id).await?;
-            state.db.add_version("pipeline", &v.entity_id, "avant restauration", &now).await?;
-            let old: PipelineSnapshot = serde_json::from_str(&v.content).map_err(bad)?;
-            let current = state.db.get_pipeline(&v.entity_id).await?;
-            state
-                .db
-                .update_pipeline(&Pipeline { id: current.id.clone(), created_at: current.created_at, ..old.pipeline })
-                .await?;
-            for e in state.db.list_edges(&current.id).await? {
-                state.db.delete_edge(&e.id).await?;
-            }
-            for a in state.db.list_pipeline_agents(&current.id).await? {
-                state.db.remove_pipeline_agent(&current.id, &a).await?;
-            }
-            // Les agents supprimés depuis ne peuvent pas être rétablis : ils sont ignorés, avec leurs liens.
-            let existing: std::collections::HashSet<String> = state.db.list_agents().await?.into_iter().map(|a| a.id).collect();
-            for a in old.agent_ids.iter().filter(|a| existing.contains(*a)) {
-                state.db.add_pipeline_agent(&current.id, a).await?;
-            }
-            for e in old.edges.iter().filter(|e| existing.contains(&e.from_agent_id) && existing.contains(&e.to_agent_id)) {
-                state.db.add_edge(&PipelineEdge { id: String::new(), pipeline_id: current.id.clone(), ..e.clone() }).await?;
-            }
+            state.db.save_pipeline_version(&v.entity_id, "avant restauration").await?;
+            let old: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(&v.content).map_err(bad)?;
+            return Ok(state.db.restore_pipeline_snapshot(&v.entity_id, &old).await?);
         }
         other => return Err(CommandError::Invalid(format!("type de version inconnu : {other}"))),
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 // ---------------------------------------------------------------- MCP et webhook

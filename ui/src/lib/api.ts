@@ -35,6 +35,21 @@ import type {
   Task,
 } from './types'
 
+/** Exécutions d'une version de pipeline. */
+export interface VersionRuns {
+  version_id: string
+  runs: number
+  succeeded: number
+  failed: number
+}
+
+/** Version du pipeline utilisée par une exécution (`label` vide si elle n'est pas nommée). */
+export interface TaskVersion {
+  version_id: string
+  number: number
+  label: string
+}
+
 export const api = {
   // Agents
   agentList: () => invoke<Agent[]>('agent_list'),
@@ -96,7 +111,12 @@ export const api = {
   agentToolsGet: (agentId: string) => invoke<string[] | null>('agent_tools_get', { agentId }),
   agentToolsSet: (agentId: string, tools: string[] | null) => invoke<void>('agent_tools_set', { agentId, tools }),
   versionsList: (entityType: string, entityId: string) => invoke<Version[]>('versions_list', { entityType, entityId }),
-  versionRestore: (id: string) => invoke<void>('version_restore', { id }),
+  /** Renvoie les agents de la version qui n'existent plus (pipelines). */
+  versionRestore: (id: string) => invoke<string[]>('version_restore', { id }),
+  versionRename: (id: string, label: string) => invoke<void>('version_rename', { id, label }),
+  versionRuns: (pipelineId: string) => invoke<VersionRuns[]>('version_runs', { pipelineId }),
+  taskVersion: (taskId: string) => invoke<TaskVersion | null>('task_version', { taskId }),
+  pipelineCurrentSnapshot: (pipelineId: string) => invoke<string>('pipeline_current_snapshot', { pipelineId }),
   pipelineSnapshot: (pipelineId: string, label: string) => invoke<void>('pipeline_snapshot', { pipelineId, label }),
   agentMemoryList: (agentId: string) => invoke<AgentMemory[]>('agent_memory_list', { agentId }),
   agentMemoryAdd: (agentId: string, content: string) => invoke<AgentMemory>('agent_memory_add', { agentId, content }),

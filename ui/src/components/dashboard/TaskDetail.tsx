@@ -14,7 +14,8 @@ import { TaskReport } from './TaskReport'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api } from '@/lib/api'
+import { versionName } from '@/components/VersionHistory'
+import { api, type TaskVersion } from '@/lib/api'
 import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Task } from '@/lib/types'
 import { MESSAGE_COLORS, MESSAGE_LABELS, TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
@@ -394,6 +395,12 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
     void api.pipelineList().then((l) => setPipelineName(l.find((p) => p.id === task.pipeline_id)?.name ?? ''))
   }, [task.pipeline_id])
   const [error, setError] = useState<string | null>(task.error)
+  // Version du pipeline qui a produit cette exécution.
+  const [version, setVersion] = useState<TaskVersion | null>(null)
+  useEffect(() => {
+    setVersion(null)
+    void api.taskVersion(task.id).then(setVersion).catch(() => undefined)
+  }, [task.id])
   const [selected, setSelected] = useState<string | null>(null)
   const [tab, setTab] = useState('agents')
   const approvalTick = useLiveStore((s) => s.approvalTick)
@@ -454,6 +461,11 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge className={cn('border-0', TASK_COLORS[status])}>{TASK_LABELS[status]}</Badge>
         {task.external_ref && <span>{task.external_ref}</span>}
+        {version && (
+          <Badge variant="outline" data-testid="task-version" title="Version du pipeline utilisée par cette exécution. Ouvrez « Historique » dans le Studio pour la comparer ou la restaurer.">
+            {versionName(version)}
+          </Badge>
+        )}
         <span>
           {turns.length} tour(s) d’agent · {toolCalls} appel(s) d’outil · {decisions} décision(s) · {errors} erreur(s) · {allMessages.length} échange(s) · {fmtDuration(total)}
           {(usage.tokensIn > 0 || usage.tokensOut > 0) && <> · {fmtUsage(usage)}</>}
