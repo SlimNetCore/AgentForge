@@ -296,19 +296,68 @@ async fn search_hybrid(pool: &SqlitePool, table: &str, kb_id: &str, query: &[u8]
     Ok(ranked)
 }
 
-/// Les `k` extraits les plus proches de la question. Petite base : comparaison exacte à tous les
-/// vecteurs. Grande base : présélection par mots-clés puis classement vectoriel ; si les mots de la
-/// question ne ramènent pas assez de candidats, on revient à la comparaison exacte.
+/// Classement plein texte (BM25) des extraits d'une base contenant les mots de la question.
+async fn search_lexical(pool: &SqlitePool, kb_id: &str, text: &str, n: usize) -> RagResult<Vec<i64>> {
+    let words = rarest_words(pool, query_words(text)).await?;
+    let Some(fts) = fts_query(&words) else { return Ok(Vec::new()) };
+    ranked_ids(pool, kb_id, fts, n).await
+}
+
+/// Classement des extraits qui contiennent la question mot pour mot (citation exacte d'un passage).
+async fn search_phrase(pool: &SqlitePool, kb_id: &str, text: &str, n: usize) -> RagResult<Vec<i64>> {
+    let tokens: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(fold).take(24).collect();
+    if tokens.len() < 3 {
+        return Ok(Vec::new());
+    }
+    ranked_ids(pool, kb_id, format!("\"{}\"", tokens.join(" ")), n).await
+}
+
+async fn ranked_ids(pool: &SqlitePool, kb_id: &str, fts: String, n: usize) -> RagResult<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT f.rowid FROM chunks_fts f JOIN chunks c ON c.id = f.rowid          WHERE chunks_fts MATCH ? AND c.kb_id = ? ORDER BY f.rank LIMIT ?",
+    )
+    .bind(fts)
+    .bind(kb_id)
+    .bind(i64::try_from(n).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Constante de la fusion par rangs réciproques (RRF).
+const RRF_K: f64 = 60.0;
+
+/// Les `k` extraits les plus pertinents pour la question : fusion (RRF) du classement vectoriel
+/// (sens) et du classement plein texte (mots exacts, noms, citations). Les embeddings seuls
+/// ratent les passages précis ; la voie lexicale les retrouve, et la phrase exacte pèse double.
+/// Grande base : le classement vectoriel ne porte que sur les candidats présélectionnés par mots-clés.
 pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k: usize) -> RagResult<Vec<Hit>> {
     let table = vec_table(kb_id)?;
     let encoded = encode(query);
-    let mut ranked = Vec::new();
-    if is_large(pool, kb_id).await? {
-        ranked = search_hybrid(pool, &table, kb_id, &encoded, text, k).await?;
+    let pool_size = (k * 6).max(30);
+    let vector: Vec<i64> = if is_large(pool, kb_id).await? {
+        let r = search_hybrid(pool, &table, kb_id, &encoded, text, pool_size).await?;
+        if r.len() < k { search_exact(pool, &table, &encoded, pool_size).await? } else { r }
+    } else {
+        search_exact(pool, &table, &encoded, pool_size).await?
     }
-    if ranked.len() < k {
-        ranked = search_exact(pool, &table, &encoded, k).await?;
+    .into_iter()
+    .map(|(id, _)| id)
+    .collect();
+    let lexical = search_lexical(pool, kb_id, text, pool_size).await.unwrap_or_default();
+    let phrase = search_phrase(pool, kb_id, text, 5).await.unwrap_or_default();
+
+    let mut scores: HashMap<i64, f64> = HashMap::new();
+    for (list, weight) in [(&vector, 1.0), (&lexical, 1.0), (&phrase, 2.0)] {
+        for (rank, id) in list.iter().enumerate() {
+            *scores.entry(*id).or_default() += weight / (RRF_K + rank as f64 + 1.0);
+        }
     }
+    let mut fused: Vec<(i64, f64)> = scores.into_iter().collect();
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    fused.truncate(k);
+    // Pseudo-distance (plus petit = meilleur) pour rester comparable entre bases : 0 = premier partout.
+    let best = 4.0 / (RRF_K + 1.0);
+    let ranked = fused.into_iter().map(|(id, score)| (id, (1.0 - score / best).max(0.0))).collect();
     load_hits(pool, kb_id, ranked).await
 }
 

@@ -186,7 +186,8 @@ impl Orchestrator {
             .create_task(&Task {
                 id: String::new(),
                 pipeline_id: None,
-                agent_id: (!agent.id.is_empty()).then(|| agent.id.clone()),
+                // Les agents virtuels (assistant, orchestrateur) n'existent pas en base : pas de clé étrangère.
+                agent_id: (!agent.id.is_empty() && agent.id != crate::builder_tools::ASSISTANT_ID && agent.id != ORCHESTRATOR_ID).then(|| agent.id.clone()),
                 title: title.to_owned(),
                 external_ref: None,
                 status: TaskStatus::Pending,

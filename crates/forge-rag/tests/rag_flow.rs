@@ -209,3 +209,22 @@ async fn reindex_skips_untouched_files_and_follows_changes() {
     let (files, _) = db.kb_stats(&kb.id).await.unwrap();
     assert_eq!(files, 30);
 }
+
+#[tokio::test]
+async fn an_exact_sentence_is_found_among_many_unrelated_chunks() {
+    let docs = tempfile::tempdir().unwrap();
+    // Beaucoup de bruit proche par le vocabulaire, et une seule page contenant la phrase exacte.
+    for i in 0..40 {
+        write(docs.path(), &format!("bruit/q{i}.md"), &format!("# Question {i}\nLes interfaces Java décrivent des contrats ; les classes C# {i} héritent de méthodes abstraites.\n"));
+    }
+    write(docs.path(), "rapport.md", "# Question 3\nLes interfaces C# peuvent contenir des méthodes implémentées.\nVrai, mais uniquement depuis C# 8.0\n");
+
+    let db = Db::open_in_memory().await.unwrap();
+    let engine = RagEngine::new(db.clone(), SecretStore::new());
+    let source = KbSource::Folder { path: docs.path().to_string_lossy().into_owned() };
+    let kb = engine.create_knowledge_base("rapport", KnowledgeScope::Team, None, &source, "hash:256").await.unwrap();
+    engine.index(&kb.id).await.unwrap();
+
+    let hits = engine.search(std::slice::from_ref(&kb.id), "Les interfaces C# peuvent contenir des méthodes implémentées.", 3).await.unwrap();
+    assert_eq!(hits[0].path, "rapport.md");
+}

@@ -362,6 +362,11 @@ async fn single_agent_test_run_and_versions_and_tool_policy() {
     assert_eq!(done.status, TaskStatus::Succeeded);
     assert_eq!(done.output.unwrap()["outputs"]["solo"], "réponse de solo (variante)");
 
+    // Agent virtuel (assistant) : la tâche ne référence pas une ligne `agents` inexistante.
+    let virtual_agent = Agent { id: forge_orchestrator::ASSISTANT_ID.into(), name: "Assistant".into(), ..a.clone() };
+    let task = orch.create_agent_task(&virtual_agent, "Assistant", "bonjour").await.unwrap();
+    assert_eq!(task.agent_id, None);
+
     // Politique d'outils : absente = tout ; liste vide = aucun.
     assert_eq!(db.agent_tools(&a.id).await.unwrap(), None);
     db.set_agent_tools(&a.id, Some(&["fs_read".to_owned()])).await.unwrap();

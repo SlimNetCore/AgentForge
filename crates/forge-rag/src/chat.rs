@@ -12,7 +12,7 @@ use crate::error::RagResult;
 use crate::store::Hit;
 
 /// Nombre d'extraits injectés dans le prompt.
-const TOP_K: usize = 6;
+const TOP_K: usize = 10;
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export, export_to = "../../../ui/src/bindings/")]
@@ -52,10 +52,15 @@ fn citations(hits: &[Hit]) -> Vec<Citation> {
 
 fn system_prompt(agent: &Agent, hits: &[Hit]) -> String {
     let mut s = format!(
-        "Tu es {} ({}).\n{}\n\n\
-         Réponds en t'appuyant sur les extraits de la base de connaissance ci-dessous. Cite tes sources avec \
-         leur numéro entre crochets, par ex. [1]. Si les extraits ne contiennent pas la réponse, dis-le \
-         clairement au lieu d'inventer.\n",
+        "Tu es {} ({}).
+{}
+
+         Tu réponds à partir des extraits de la base de connaissance ci-dessous, avec précision.
+         - Lis tous les extraits avant de répondre ; si l'un d'eux contient la question ou le passage visé,          appuie-toi dessus et cite-le (numéro entre crochets, par ex. [1]).
+         - Quand la question est une affirmation, un énoncé de quiz ou une citation, cherche ce passage exact dans          les extraits, rapporte ce qu'ils disent (y compris la bonne réponse si elle y figure) puis conclus nettement.
+         - Sois affirmatif quand les extraits le permettent ; n'écris « je ne peux pas confirmer » que si aucun extrait          ne traite du sujet, et dis alors précisément ce qui manque.
+         - N'attribue à un extrait que ce qu'il contient réellement ; ne complète pas avec des connaissances extérieures          sans l'indiquer clairement.
+",
         agent.name, agent.role, agent.system_prompt
     );
     if hits.is_empty() {
