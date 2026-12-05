@@ -205,6 +205,25 @@ impl RagEngine {
         Ok(kb)
     }
 
+    /// Modifie une base existante : nom, source, et modèle d'embedding. Changer de modèle vide l'index
+    /// (les vecteurs ne sont plus comparables) : la base est à ré-indexer ensuite.
+    pub async fn update_knowledge_base(&self, kb_id: &str, name: &str, source: &KbSource, embedding_spec: &str) -> RagResult<KnowledgeBase> {
+        let current = self.db.get_knowledge_base(kb_id).await?;
+        let source_json = serde_json::to_value(source)?;
+        if current.embedding_model == embedding_spec {
+            return Ok(self.db.update_knowledge_base(kb_id, name, &source_json, None).await?);
+        }
+        let embedder = self.factory.build(embedding_spec).await?;
+        let probe = embedder.embed(&["dimension probe".to_owned()]).await?;
+        let dim = probe.first().map_or(0, Vec::len);
+        if dim == 0 {
+            return Err(RagError::Embedding("embedding model returned an empty vector".into()));
+        }
+        store::drop_vec_table(self.db.pool(), kb_id).await?;
+        store::create_vec_table(self.db.pool(), kb_id, dim).await?;
+        Ok(self.db.update_knowledge_base(kb_id, name, &source_json, Some((embedding_spec, i64::try_from(dim).unwrap_or(i64::MAX)))).await?)
+    }
+
     pub async fn delete_knowledge_base(&self, kb_id: &str) -> RagResult<()> {
         store::drop_vec_table(self.db.pool(), kb_id).await?;
         Ok(self.db.delete_knowledge_base(kb_id).await?)

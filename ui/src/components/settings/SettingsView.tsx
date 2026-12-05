@@ -293,6 +293,41 @@ function DisplayCard() {
   )
 }
 
+/** Exécution en arrière-plan : l'application reste active (zone de notification) pour que planifications et déclencheurs tournent. */
+function BackgroundCard() {
+  const [on, setOn] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void api.backgroundStatus().then(setOn).catch(() => undefined)
+  }, [])
+  const toggle = async (v: boolean) => {
+    setError(null)
+    try {
+      await api.backgroundSet(v)
+      setOn(v)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Arrière-plan</CardTitle>
+        <CardDescription>
+          Lance AgentForge à l’ouverture de votre session, sans fenêtre, et le garde actif dans la zone de notification même quand vous fermez la fenêtre : les planifications et les déclencheurs (webhook, Jira, JQL) continuent de se déclencher. Pour quitter vraiment : icône de la zone de notification → Quitter. L’ordinateur doit rester allumé et la session ouverte.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={on} onCheckedChange={(v) => void toggle(v)} />
+          Garder l’application active en arrière-plan
+        </label>
+        {error && <span className="text-sm text-destructive">{error}</span>}
+      </CardContent>
+    </Card>
+  )
+}
+
 /** Notifications système : fin d'exécution et validation requise, quand la fenêtre n'est pas au premier plan. */
 function NotificationsCard() {
   const [on, setOn] = useState(notificationsEnabled())
@@ -465,6 +500,7 @@ export function SettingsView() {
         <BackupCard />
         <DisplayCard />
         <NotificationsCard />
+        <BackgroundCard />
       </div>
     </div>
   )

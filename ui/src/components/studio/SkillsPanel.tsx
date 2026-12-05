@@ -83,7 +83,20 @@ export function SkillsPanel() {
           {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
           {pending.length > 0 && (
             <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2">
-              <div className="mb-1 text-xs font-medium text-amber-300">Appris par les agents, à valider ({pending.length})</div>
+              <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-amber-300">
+                <span>Appris par les agents, à valider ({pending.length})</span>
+                <ConfirmDelete
+                  title={`Supprimer les ${pending.length} skill(s) à valider ?`}
+                  description="Tous les skills appris en attente de validation sont supprimés définitivement."
+                  onConfirm={async () => {
+                    for (const s of pending) await api.skillDelete(s.id)
+                    if (selected && pending.some((s) => s.id === selected)) setSelected(null)
+                    await reload()
+                  }}
+                  size="icon-xs"
+                  triggerTitle="Tout supprimer"
+                />
+              </div>
               {pending.map((s) => (
                 <div key={s.id} className="flex items-center justify-between gap-2 py-1 text-sm">
                   <button type="button" className="min-w-0 truncate text-left hover:underline" onClick={() => setSelected(s.id)}>
@@ -96,6 +109,17 @@ export function SkillsPanel() {
                     <Button size="icon-xs" variant="outline" title="Rejeter" onClick={() => guard(api.skillSetStatus(s.id, 'rejected'))}>
                       <X />
                     </Button>
+                    <ConfirmDelete
+                      title={`Supprimer « ${s.name} » ?`}
+                      description="Ce skill appris est supprimé définitivement, et retiré des agents qui l’utilisent."
+                      onConfirm={async () => {
+                        await api.skillDelete(s.id)
+                        if (selected === s.id) setSelected(null)
+                        await reload()
+                      }}
+                      size="icon-xs"
+                      triggerTitle="Supprimer ce skill"
+                    />
                   </span>
                 </div>
               ))}
@@ -137,6 +161,19 @@ export function SkillsPanel() {
                   <div className="line-clamp-2 text-xs text-muted-foreground">{s.description}</div>
                   {s.agent_id && <div className="mt-0.5 text-[11px] text-muted-foreground/80">Appris par {ownerName(s.agent_id) ?? 'un agent supprimé'}</div>}
                 </button>
+                {s.origin === 'learned' && (
+                  <ConfirmDelete
+                    title={`Supprimer « ${s.name} » ?`}
+                    description="Ce skill appris est supprimé définitivement, et retiré des agents qui l’utilisent."
+                    onConfirm={async () => {
+                      await api.skillDelete(s.id)
+                      if (selected === s.id) setSelected(null)
+                      await reload()
+                    }}
+                    size="icon-xs"
+                    triggerTitle="Supprimer ce skill appris"
+                  />
+                )}
               </li>
             ))}
             {visible.length === 0 && <li className="p-2 text-xs text-muted-foreground">{skills.length === 0 ? 'Aucun skill pour l’instant.' : 'Aucun skill ne correspond.'}</li>}

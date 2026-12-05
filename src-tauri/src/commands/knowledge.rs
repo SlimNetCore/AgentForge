@@ -31,6 +31,12 @@ pub async fn kb_create(
     Ok(state.rag.create_knowledge_base(&name, scope, owner_id, &source, &embedding_spec).await?)
 }
 
+/// Modifie une base de connaissance (nom, source, modèle d'embedding). Un changement de modèle vide l'index.
+#[tauri::command]
+pub async fn kb_update(state: State<'_, AppState>, kb_id: String, name: String, source: KbSource, embedding_spec: String) -> CommandResult<KnowledgeBase> {
+    Ok(state.rag.update_knowledge_base(&kb_id, &name, &source, &embedding_spec).await?)
+}
+
 /// Indexe la base ; l'avancement arrive sur `on_progress` (parcours, puis fichiers traités et débit).
 #[tauri::command]
 pub async fn kb_index(state: State<'_, AppState>, kb_id: String, on_progress: Channel<IndexProgress>) -> CommandResult<IndexReport> {

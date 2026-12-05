@@ -9,6 +9,7 @@ pub mod error;
 pub mod export;
 pub mod ingest;
 pub mod ocr;
+pub mod office;
 pub mod store;
 
 pub use chat::{knowledge_search_tool, ChatEvent, Citation};

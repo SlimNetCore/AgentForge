@@ -36,7 +36,7 @@ pub struct Loaded {
 }
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// Les PDF sont binaires et plus volumineux (guides, livres) : limite dédiée.
+/// Les PDF et documents Office sont binaires et plus volumineux (images incluses) : limite dédiée.
 const MAX_PDF_BYTES: u64 = 150 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &["target", "node_modules", "dist", "build", "__pycache__", "vendor"];
 const SKIP_FILES: &[&str] = &["Cargo.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"];
@@ -126,7 +126,9 @@ pub fn list_files(root: &Path) -> RagResult<Listing> {
             let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
             let meta = entry.metadata().ok();
             let size = meta.as_ref().map_or(u64::MAX, std::fs::Metadata::len);
-            let item = if size > if is_pdf { MAX_PDF_BYTES } else { MAX_FILE_BYTES } {
+            let item = if is_media(path) {
+                return ignore::WalkState::Continue; // vidéo, audio, image : jamais du texte, inutile de le signaler
+            } else if size > if is_pdf || crate::office::is_office(path) { MAX_PDF_BYTES } else { MAX_FILE_BYTES } {
                 Err(format!("{rel} : trop volumineux ({} Mo)", size / 1_048_576))
             } else {
                 let mtime = meta
@@ -182,12 +184,23 @@ impl Drop for PdfSlot {
     }
 }
 
+fn is_media(path: &Path) -> bool {
+    const EXT: &[&str] = &["mp4", "webm", "mkv", "avi", "mov", "mp3", "wav", "flac", "ogg", "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "zip", "7z", "rar", "iso", "exe", "dll"];
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 /// Lit un fichier : texte tel quel, PDF par sa couche de texte ou par OCR.
 pub fn read_file(entry: &FileEntry) -> Read {
     if entry.is_pdf {
         let _slot = PdfSlot::take();
         return match extract_pdf(&entry.abs) {
             Ok(pdf) => Read::Text { content: pdf.text, ocr: pdf.ocr },
+            Err(reason) => Read::Skip(Some(format!("{} : {reason}", entry.rel))),
+        };
+    }
+    if crate::office::is_office(&entry.abs) {
+        return match crate::office::extract_office(&entry.abs) {
+            Ok(content) => Read::Text { content, ocr: false },
             Err(reason) => Read::Skip(Some(format!("{} : {reason}", entry.rel))),
         };
     }

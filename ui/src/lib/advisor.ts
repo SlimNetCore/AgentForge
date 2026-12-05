@@ -324,6 +324,21 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
       })
     }
     const s = stat.get(a.id)
+    if (s && s.runs >= 2 && /opus|fable|mythos|gpt-5(?!.*(mini|nano))|o3(?!-mini)/.test(a.model.toLowerCase()) && !advice.some((x) => x.id === `model-${a.id}`) && s.tool_calls / s.runs <= 4) {
+      const lighter = lighterModel(a.model, input.models[a.provider] ?? [])
+      if (lighter) {
+        advice.push({
+          id: `model-${a.id}`,
+          category: 'tokens',
+          level: 'high',
+          agentId: a.id,
+          title: `${a.name} : modèle haut de gamme pour un travail léger`,
+          detail: `Il utilise « ${a.model} » mais n’appelle en moyenne que ${nf(s.tool_calls / s.runs)} outil(s) par passage (${s.runs} passages) : son travail se résume surtout à rédiger. Un modèle plus léger du même fournisseur est plusieurs fois moins cher et plus rapide. Proposition : « ${lighter} ». Le banc d’essai de l’agent permet de comparer les deux avant de décider.`,
+          gain: 'coût et durée de cet agent divisés par plusieurs',
+          action: { type: 'set_model', agentId: a.id, model: lighter, label: `Passer à ${lighter}` },
+        })
+      }
+    }
     if (s && s.runs > 0) {
       // Sans boucle de revue dans le schéma actuel, ces rejets appartiennent au passé : rien à corriger.
       if (s.rejections >= 2 && s.rejections >= s.runs / 2 && edges.some((e) => e.kind === 'review' && e.from_agent_id === a.id)) {
@@ -626,9 +641,17 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
   }
   advice.push(...merged)
 
+  // Seuls les conseils à vrai impact sur le coût ou la durée sont gardés : pas de « à envisager », pas de
+  // serveur MCP « utile » sans effet mesurable (seul l'allègement des outils ou un relecteur sans git compte).
+  const worthIt = (x: Advice) => {
+    if (x.level === 'low') return false
+    if (x.category === 'mcp') return x.level === 'high' || x.id.startsWith('mcp-limit')
+    return true
+  }
+  const kept = advice.filter(worthIt)
   const rank: Record<AdviceLevel, number> = { high: 0, medium: 1, low: 2 }
-  advice.sort((x, y) => rank[x.level] - rank[y.level])
-  return { advice, fixedTokens, criticalPath: criticalPath.map(name), criticalSeconds }
+  kept.sort((x, y) => rank[x.level] - rank[y.level])
+  return { advice: kept, fixedTokens, criticalPath: criticalPath.map(name), criticalSeconds }
 }
 
 /** Entrées `mcp:` correspondant à une sélection de serveurs (liste vide = aucun serveur). */

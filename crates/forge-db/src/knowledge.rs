@@ -103,6 +103,20 @@ impl Db {
         Ok(())
     }
 
+    /// Renomme la base et change sa source ; `embedding` (modèle, dimension) n'est donné que s'il change,
+    /// auquel cas les extraits et fichiers suivis sont retirés (à ré-indexer avec le nouveau modèle).
+    pub async fn update_knowledge_base(&self, id: &str, name: &str, source: &serde_json::Value, embedding: Option<(&str, i64)>) -> DbResult<KnowledgeBase> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("UPDATE knowledge_bases SET name = ?, source = ? WHERE id = ?").bind(name).bind(source.to_string()).bind(id).execute(&mut *tx).await?;
+        if let Some((model, dim)) = embedding {
+            sqlx::query("UPDATE knowledge_bases SET embedding_model = ?, dimension = ? WHERE id = ?").bind(model).bind(dim).bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM chunks WHERE kb_id = ?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM kb_files WHERE kb_id = ?").bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        self.get_knowledge_base(id).await
+    }
+
     /// Supprime la base et ses chunks (cascade). La table vectorielle est supprimée par forge-rag.
     pub async fn delete_knowledge_base(&self, id: &str) -> DbResult<()> {
         sqlx::query("DELETE FROM knowledge_bases WHERE id = ?").bind(id).execute(self.pool()).await?;

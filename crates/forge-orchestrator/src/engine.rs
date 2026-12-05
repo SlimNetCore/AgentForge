@@ -276,6 +276,7 @@ impl Orchestrator {
             let graph = PipelineGraph::build(&self.db.list_pipeline_agents(pipeline_id).await?, &self.db.list_edges(pipeline_id).await?)?;
             self.db.delete_node_outputs(task_id, &graph.descendants(from)).await?;
         }
+        crate::executor::mark_resume(task_id);
         self.execute_task(&task).await
     }
 
@@ -305,6 +306,7 @@ impl Orchestrator {
             () = control.wait() => Err(OrchestratorError::Cancelled),
         };
         lock(&self.runs).remove(&task.id);
+        crate::executor::clear_resume(&task.id);
         lock(&self.approvals).retain(|(t, _), _| t != &task.id);
 
         let status = match result {

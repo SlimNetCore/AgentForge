@@ -312,6 +312,28 @@ async fn search_phrase(pool: &SqlitePool, kb_id: &str, text: &str, n: usize) -> 
     ranked_ids(pool, kb_id, format!("\"{}\"", tokens.join(" ")), n).await
 }
 
+/// Extraits d'ouverture des fichiers dont le nom (ou le chemin) répond à la question : quand on cherche un
+/// document par son titre, celui-ci est souvent dans le nom du fichier plutôt que dans son texte.
+async fn search_paths(pool: &SqlitePool, kb_id: &str, text: &str) -> RagResult<Vec<i64>> {
+    let words = query_words(text);
+    if words.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query("SELECT path, MIN(id) AS first FROM chunks WHERE kb_id = ? GROUP BY path").bind(kb_id).fetch_all(pool).await?;
+    let mut scored: Vec<(usize, i64)> = Vec::new();
+    for r in rows {
+        let path: String = r.try_get("path")?;
+        let folded = fold(&path);
+        let hit = words.iter().filter(|w| folded.contains(w.as_str())).count();
+        // Au moins les deux tiers des mots de la question doivent figurer dans le nom.
+        if hit >= 2 && hit * 3 >= words.len() * 2 {
+            scored.push((hit, r.try_get("first")?));
+        }
+    }
+    scored.sort_by(|a, b| b.cmp(a));
+    Ok(scored.into_iter().take(3).map(|(_, id)| id).collect())
+}
+
 async fn ranked_ids(pool: &SqlitePool, kb_id: &str, fts: String, n: usize) -> RagResult<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT f.rowid FROM chunks_fts f JOIN chunks c ON c.id = f.rowid          WHERE chunks_fts MATCH ? AND c.kb_id = ? ORDER BY f.rank LIMIT ?",
@@ -345,9 +367,10 @@ pub async fn search(pool: &SqlitePool, kb_id: &str, query: &[f32], text: &str, k
     .collect();
     let lexical = search_lexical(pool, kb_id, text, pool_size).await.unwrap_or_default();
     let phrase = search_phrase(pool, kb_id, text, 5).await.unwrap_or_default();
+    let by_path = search_paths(pool, kb_id, text).await.unwrap_or_default();
 
     let mut scores: HashMap<i64, f64> = HashMap::new();
-    for (list, weight) in [(&vector, 1.0), (&lexical, 1.0), (&phrase, 2.0)] {
+    for (list, weight) in [(&vector, 1.0), (&lexical, 1.0), (&phrase, 2.0), (&by_path, 2.0)] {
         for (rank, id) in list.iter().enumerate() {
             *scores.entry(*id).or_default() += weight / (RRF_K + rank as f64 + 1.0);
         }

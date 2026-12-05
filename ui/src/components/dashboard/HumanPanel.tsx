@@ -1,4 +1,4 @@
-import { Check, MessageCircleQuestion, ShieldAlert, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, MessageCircleQuestion, ShieldAlert, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,9 @@ import { api, errorMessage } from '@/lib/api'
 import type { Agent, HumanRequest } from '@/lib/types'
 
 /** Un agent attend l'humain : il pose une question, ou demande l'accord pour une action sensible. */
-export function HumanPanel({ request, agents, onDone }: { request: HumanRequest; agents: Agent[]; onDone: () => void }) {
+export function HumanPanel({ request, agents, onDone, collapsible = false }: { request: HumanRequest; agents: Agent[]; onDone: () => void; collapsible?: boolean }) {
+  // Détail de l'action replié (Studio) : un clic le déroule.
+  const [expanded, setExpanded] = useState(!collapsible)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -33,7 +35,12 @@ export function HumanPanel({ request, agents, onDone }: { request: HumanRequest;
         <div className="mb-2 flex items-center gap-2 text-sm font-medium text-orange-200">
           <ShieldAlert className="size-4" /> {name} demande votre accord — {request.title}
         </div>
-        <pre className="max-h-56 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap">{request.detail}</pre>
+        {collapsible && (
+          <button type="button" className="mb-1 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />} {expanded ? 'Masquer le détail' : 'Voir le détail de l’action'}
+          </button>
+        )}
+        {expanded && <pre className="max-h-56 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap">{request.detail}</pre>}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={busy} onClick={() => void send('approve')}>
             <Check className="size-3.5" /> Autoriser

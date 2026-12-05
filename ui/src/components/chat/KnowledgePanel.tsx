@@ -1,4 +1,4 @@
-import { Database, FolderGit2, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
+import { Database, FolderGit2, Pencil, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { MultiSelect } from '@/components/MultiSelect'
@@ -89,6 +89,24 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
   const [scope, setScope] = useState<Sharing>('agents')
   const [teamId, setTeamId] = useState<string | null>(null)
   const [embedding, setEmbedding] = useState('ollama:nomic-embed-text')
+  // Modification d'une base existante : même formulaire, pré-rempli.
+  const [editing, setEditing] = useState<KnowledgeBase | null>(null)
+  const openEdit = (kb: KnowledgeBase) => {
+    const src = kb.source as KbSource
+    setEditing(kb)
+    setName(kb.name)
+    setKind(src?.type ?? 'folder')
+    setPath(src && 'path' in src ? src.path : '')
+    setBaseUrl(src?.type === 'confluence' ? src.base_url : '')
+    setEmail(src?.type === 'confluence' ? src.email : '')
+    setSpace(src?.type === 'confluence' ? src.space_key : '')
+    setEmbedding(kb.embedding_model)
+    setOpen(true)
+  }
+  const closeForm = (o: boolean) => {
+    setOpen(o)
+    if (!o) setEditing(null)
+  }
 
   const guard = async (key: string, fn: () => Promise<string | void>) => {
     setBusy(key)
@@ -107,7 +125,17 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
 
   const source = (): KbSource =>
     kind === 'confluence' ? { type: 'confluence', base_url: baseUrl, email, space_key: space } : { type: kind, path }
-  const valid = name.trim() && (kind === 'confluence' ? baseUrl && email && space : path) && (scope === 'agents' ? newAgents.length > 0 : teamId)
+  const valid = name.trim() && (kind === 'confluence' ? baseUrl && email && space : path) && (editing || (scope === 'agents' ? newAgents.length > 0 : teamId))
+
+  const save = () =>
+    guard('create', async () => {
+      if (!editing) return
+      const reembed = embedding !== editing.embedding_model
+      const kb = await api.kbUpdate({ kbId: editing.id, name: name.trim(), source: source(), embeddingSpec: embedding })
+      setOpen(false)
+      setEditing(null)
+      return `« ${kb.name} » modifiée${reembed ? ' (nouveau modèle : l’index a été vidé)' : ''} — ${await index(kb)}`
+    })
 
   /** Agents qui utilisent la base : son propriétaire (base privée d'origine) et ceux qui ont été ajoutés. */
   const usedBy = (kb: KnowledgeBase) => [...new Set([...(kb.scope === 'agent' && kb.owner_id ? [kb.owner_id] : []), ...(links[kb.id] ?? [])])]
@@ -184,6 +212,9 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
                 >
                   <RefreshCw className={busy === kb.id ? 'animate-spin' : ''} /> Indexer
                 </Button>
+                <Button size="xs" variant="outline" onClick={() => openEdit(kb)}>
+                  <Pencil /> Modifier
+                </Button>
                 <Button size="xs" variant="ghost" onClick={() => void guard(kb.id, () => api.kbDelete(kb.id))}>
                   <Trash2 /> Supprimer
                 </Button>
@@ -195,10 +226,10 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
         {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
       </div>
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={closeForm}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Ajouter une source</DialogTitle>
+            <DialogTitle>{editing ? `Modifier « ${editing.name} »` : 'Ajouter une source'}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1.5">
@@ -233,6 +264,7 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
                 <Input id="kb-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\projets\mon-repo" />
               </div>
             )}
+            {!editing && (
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
                 <Label>Utilisée par</Label>
@@ -257,14 +289,16 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
                 </div>
               )}
             </div>
+            )}
             <div className="grid gap-1.5">
               <Label>Modèle d’embedding</Label>
               <SimpleSelect value={embedding} onChange={setEmbedding} options={EMBEDDINGS} />
+              {editing && embedding !== editing.embedding_model && <p className="text-xs text-amber-400">Changer de modèle vide l’index : tout sera ré-indexé (peut être long).</p>}
             </div>
           </div>
           <DialogFooter>
-            <Button disabled={!valid || busy === 'create'} onClick={() => void create()}>
-              {busy === 'create' ? 'Indexation…' : 'Créer et indexer'}
+            <Button disabled={!valid || busy === 'create'} onClick={() => void (editing ? save() : create())}>
+              {busy === 'create' ? 'Indexation…' : editing ? 'Enregistrer et ré-indexer' : 'Créer et indexer'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,6 +1,7 @@
 // Évite la console additionnelle sous Windows en release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
 mod commands;
 mod error;
 mod events;
@@ -19,6 +20,9 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     tauri::Builder::default()
+        // Un second lancement (double-clic alors que l'application tourne en arrière-plan) rouvre la fenêtre.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| background::show_main(app)))
+        .plugin(tauri_plugin_autostart::Builder::new().args([background::ARG]).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -28,11 +32,31 @@ fn main() -> anyhow::Result<()> {
             let state = tauri::async_runtime::block_on(AppState::init(&data_dir))?;
             events::spawn_forwarder(app.handle().clone(), &state.bus);
             triggers::spawn(state.db.clone(), state.secrets.clone(), state.orchestrator.clone());
+            let background_on = tauri::async_runtime::block_on(state.db.get_setting(background::SETTING)).ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+            background::set_hide_on_close(background_on);
             app.manage(state);
+            background::setup_tray(app)?;
+            // Lancé à l'ouverture de session : la fenêtre reste fermée, l'application travaille en arrière-plan.
+            if background::started_in_background()
+                && background_on
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.hide();
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && background::hide_on_close()
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::health,
+            background::background_status,
+            background::background_set,
             commands::secrets::secret_set,
             commands::secrets::secret_exists,
             commands::secrets::secret_delete,
@@ -113,6 +137,7 @@ fn main() -> anyhow::Result<()> {
             commands::knowledge::kb_list,
             commands::knowledge::kb_list_for_agent,
             commands::knowledge::kb_create,
+            commands::knowledge::kb_update,
             commands::knowledge::kb_index,
             commands::knowledge::kb_delete,
             commands::knowledge::kb_agents_all,

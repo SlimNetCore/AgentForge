@@ -32,6 +32,8 @@ interface Props {
   onMove: (agentId: string, x: number, y: number) => void
   /** Mode supervision : animation des liens et statut des nœuds en temps réel. */
   live: boolean
+  /** Une exécution en harnais de CE pipeline est en cours : l'orchestrateur y travaille. */
+  orchestratorActive?: boolean
 }
 
 const nodeTypes = { agent: AgentNode }
@@ -39,7 +41,7 @@ const edgeTypes = { live: LiveEdge }
 /** Durée pendant laquelle un lien reste « actif » après un échange. */
 const RECENT_MS = 6000
 
-export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live }: Props) {
+export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live, orchestratorActive = false }: Props) {
   const nodeStatus = useLiveStore((s) => s.nodeStatus)
   const pairs = useLiveStore((s) => s.pairs)
   const liveSteps = useLiveStore((s) => s.steps)
@@ -92,7 +94,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
 
   const toggleConsole = useLiveStore((s) => s.toggleConsole)
   // En mode harnais, l'orchestrateur travaille entre deux délégations : son nœud rend ce travail visible.
-  const showOrchestrator = live && nodeStatus[ORCHESTRATOR_ID] !== undefined
+  const showOrchestrator = live && orchestratorActive && nodeStatus[ORCHESTRATOR_ID] !== undefined
   const shown = useMemo(() => (showOrchestrator ? [...agents, orchestratorAgent(agents[0])] : agents), [agents, showOrchestrator])
   const [nodes, setNodes, onNodesChange] = useNodesState<AgentFlowNode>([])
   useEffect(() => {
@@ -128,7 +130,9 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
         : []) as unknown as LiveFlowEdge[],
       ...edges.map((e) => {
         const activity = live ? pairs[pairKey(e.from_agent_id, e.to_agent_id)] : undefined
-        const recent = !!activity && now - activity.at < RECENT_MS
+        // En harnais, l'orchestrateur n'échange pas par les liens : un agent au travail anime ceux qui le relient à ses voisins.
+        const engaged = live && showOrchestrator && (nodeStatus[e.from_agent_id] === 'running' || nodeStatus[e.to_agent_id] === 'running')
+        const recent = engaged || (!!activity && now - activity.at < RECENT_MS)
         return {
           id: e.id,
           type: 'live' as const,

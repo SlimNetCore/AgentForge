@@ -1,3 +1,4 @@
+import { fmtClockMs } from '@/lib/time'
 import { Activity, AlertTriangle, CheckCircle2, Eye, FileText, FolderSearch, Globe, Maximize2, Minimize2, PenLine, Play, Square, SquareTerminal, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -8,7 +9,7 @@ import { cn } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 
-const fmtClock = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR')
+const fmtClock = fmtClockMs
 const fmtSpan = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000))
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
@@ -243,7 +244,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
             </Button>
           )}
           {taskId && stuck && !taskActive && (
-            <Button size="xs" disabled={busy} title="Rejoue cet agent, puis ceux qui dépendent de sa sortie" onClick={() => void act(() => api.taskResume(taskId, agent.id))}>
+            <Button size="xs" disabled={busy} title="Reprend cet agent là où il s’est arrêté (étapes déjà faites conservées), puis ceux qui dépendent de sa sortie" onClick={() => void act(() => api.taskResume(taskId, agent.id))}>
               <Play className="size-3" /> Reprendre
             </Button>
           )}
@@ -295,10 +296,23 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
             </div>
 
             {errors.length > 0 && (
-              <div className="grid gap-0.5 rounded-md border border-red-500/40 bg-red-500/5 p-2 text-red-200">
-                <span className="flex items-center gap-1 font-medium"><AlertTriangle className="size-3.5" /> {errors.length} erreur{errors.length > 1 ? 's' : ''} dans ce passage</span>
-                <span className="break-words opacity-90">Dernière{errors[errors.length - 1].name ? ` (${errors[errors.length - 1].name})` : ''} : {firstLine(errors[errors.length - 1].content, 220)}</span>
-              </div>
+              <details className="rounded-md border border-red-500/40 bg-red-500/5 p-2 text-red-200" data-testid="console-errors">
+                <summary className="grid cursor-pointer gap-0.5">
+                  <span className="flex items-center gap-1 font-medium"><AlertTriangle className="size-3.5" /> {errors.length} erreur{errors.length > 1 ? 's' : ''} dans ce passage <span className="font-normal text-red-300/70">(cliquer pour le détail)</span></span>
+                  <span className="break-words opacity-90">Dernière{errors[errors.length - 1].name ? ` (${errors[errors.length - 1].name})` : ''} : {firstLine(errors[errors.length - 1].content, 220)}</span>
+                </summary>
+                <ul className="mt-2 grid max-h-60 gap-1.5 overflow-y-auto">
+                  {[...errors].reverse().map((e) => (
+                    <li key={e.id} className="rounded bg-black/30 p-1.5">
+                      <div className="mb-0.5 flex items-center gap-1.5 text-[10px] text-red-300/80">
+                        <span className="font-mono">{fmtClock(e.created_at)}</span>
+                        {e.name && <code>{e.name}</code>}
+                      </div>
+                      <pre className="font-sans whitespace-pre-wrap break-words">{e.content.slice(0, 1500)}</pre>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
 
             <details open={large}>

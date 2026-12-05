@@ -36,7 +36,7 @@ export function RunControls({ task, status }: { task: Task; status: Task['status
         </Button>
       )}
       {resumable && (
-        <Button size="sm" disabled={busy} title="Relance uniquement les agents qui n’ont pas terminé" onClick={() => void run(() => api.taskResume(task.id))}>
+        <Button size="sm" disabled={busy} title="Reprend les agents qui n’ont pas terminé, à partir de leur état d’avancement enregistré" onClick={() => void run(() => api.taskResume(task.id))}>
           <Play className="size-3.5" /> Reprendre
         </Button>
       )}

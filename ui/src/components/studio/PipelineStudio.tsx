@@ -135,6 +135,22 @@ export function PipelineStudio() {
   // Demandes d'accord en attente pour les exécutions suivies ici (actions sensibles, questions, validations).
   const approvalTick = useLiveStore((s) => s.approvalTick)
   const liveNodeTask = useLiveStore((s) => s.nodeTask)
+  // L'orchestrateur n'est montré que pour une exécution en cours de ce pipeline.
+  const orchTask = useLiveStore((s) => s.nodeTask[ORCHESTRATOR_ID])
+  const taskStatus = useLiveStore((s) => s.taskStatus)
+  const finishedCount = useLiveStore((s) => s.finishedCount)
+  const [orchestratorActive, setOrchestratorActive] = useState(false)
+  useEffect(() => {
+    if (!orchTask || !pipelineId || taskStatus[orchTask]) return setOrchestratorActive(false)
+    let cancelled = false
+    void api.taskList(100).then((all) => {
+      const t = all.find((x) => x.id === orchTask)
+      if (!cancelled) setOrchestratorActive(!!t && t.pipeline_id === pipelineId && (t.status === 'running' || t.status === 'pending'))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [orchTask, pipelineId, taskStatus, finishedCount])
   const [waitingHuman, setWaitingHuman] = useState<HumanRequest[]>([])
   const [waitingApprovals, setWaitingApprovals] = useState<PendingApproval[]>([])
   const loadWaiting = useCallback(() => {
@@ -430,13 +446,13 @@ export function PipelineStudio() {
                   <ApprovalPanel key={`${a.task_id}:${a.from_agent_id}:${a.to_agent_id}`} approval={a} agents={inPipeline} onDone={loadWaiting} />
                 ))}
                 {waitingHuman.map((r) => (
-                  <HumanPanel key={r.id} request={r} agents={[...inPipeline, orchestratorAgent(inPipeline[0])]} onDone={loadWaiting} />
+                  <HumanPanel key={r.id} collapsible request={r} agents={[...inPipeline, orchestratorAgent(inPipeline[0])]} onDone={loadWaiting} />
                 ))}
               </div>
             )}
             {live &&
               consoles.map((id, i) => {
-                const shown = id === ORCHESTRATOR_ID ? orchestratorAgent(inPipeline[0]) : inPipeline.find((a) => a.id === id)
+                const shown = id === ORCHESTRATOR_ID ? (orchestratorActive ? orchestratorAgent(inPipeline[0]) : undefined) : inPipeline.find((a) => a.id === id)
                 return shown ? <AgentConsole key={shown.id} agent={shown} index={i} onClose={() => closeConsole(id)} onRaise={() => raiseConsole(id)} /> : null
               })}
             <PipelineCanvas
@@ -448,6 +464,7 @@ export function PipelineStudio() {
               onConnect={(f, t) => void connect(f, t)}
               onMove={move}
               live={live}
+              orchestratorActive={orchestratorActive}
             />
           </div>
 

@@ -18,6 +18,7 @@ import { api } from '@/lib/api'
 import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Task } from '@/lib/types'
 import { MESSAGE_COLORS, MESSAGE_LABELS, TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
+import { fmtStamp } from '@/lib/time'
 import { useLiveStore } from '@/stores/live'
 
 // ---------------------------------------------------------------- utilitaires
@@ -58,7 +59,7 @@ const STEP_META: Record<string, { label: string; icon: typeof Brain; color: stri
   final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-emerald-300' },
 }
 
-const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR')
+const fmtTime = fmtStamp
 const fmtDuration = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`)
 
 /** Consommation enregistrée dans une étape « usage ». */
@@ -146,7 +147,7 @@ function buildTurns(steps: AgentStep[], taskActive: boolean): Turn[] {
 
 // ---------------------------------------------------------------- étapes
 
-function StepRow({ step, agentLabel }: { step: AgentStep; agentLabel?: { name: string; chip: string } }) {
+function StepRow({ step, agentLabel, n }: { step: AgentStep; agentLabel?: { name: string; chip: string }; n?: number }) {
   const meta = STEP_META[step.kind] ?? STEP_META.reflection
   const multi = step.content.length > 200 || step.content.includes('\n')
   const file = producedFile(step)
@@ -158,11 +159,12 @@ function StepRow({ step, agentLabel }: { step: AgentStep; agentLabel?: { name: s
         <Icon className={cn('mt-0.5 size-4 shrink-0', step.is_error ? 'text-red-400' : meta.color)} />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
+            {n !== undefined && <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">#{n}</span>}
             {agentLabel && <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', agentLabel.chip)}>{agentLabel.name}</span>}
             <span className="font-medium">{meta.label}</span>
             {step.name && <code className="rounded bg-muted px-1 py-0.5 text-xs">{step.name}</code>}
             {step.is_error && <Badge className="border-0 bg-red-500/15 text-red-300">erreur</Badge>}
-            <span className="ml-auto text-[10px] text-muted-foreground">{fmtTime(step.created_at)}</span>
+            <span className="ml-auto font-mono text-[10px] text-muted-foreground">{fmtTime(step.created_at)}</span>
           </span>
           {!open && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{step.content.split('\n')[0]}</span>}
         </span>
@@ -187,9 +189,77 @@ function StepRow({ step, agentLabel }: { step: AgentStep; agentLabel?: { name: s
   )
 }
 
+// ---------------------------------------------------------------- erreurs
+
+/** Toutes les erreurs de l'exécution, la plus récente en haut, avec l'appel qui les a provoquées. */
+function ErrorsList({ steps, nameOf, colorOf }: { steps: AgentStep[]; nameOf: (id: string) => string; colorOf: (id: string) => (typeof AGENT_COLORS)[number] }) {
+  const errors = steps
+    .map((s, i) => ({ s, n: i + 1, call: [...steps.slice(0, i)].reverse().find((x) => x.agent_id === s.agent_id && x.kind === 'tool_call') }))
+    .filter((e) => e.s.is_error)
+    .reverse()
+  if (errors.length === 0) return <p className="p-2 text-sm text-muted-foreground">Aucune erreur dans cette exécution.</p>
+  return (
+    <ul className="grid gap-1.5" data-testid="errors-list">
+      {errors.map(({ s, n, call }) => (
+        <li key={s.id} className="rounded-md border border-red-500/40 bg-red-500/5 text-sm">
+          <details>
+            <summary className="flex cursor-pointer flex-wrap items-center gap-1.5 p-2">
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">#{n}</span>
+              <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', colorOf(s.agent_id).chip)}>{nameOf(s.agent_id)}</span>
+              {s.name && <code className="rounded bg-muted px-1 py-0.5 text-xs">{s.name}</code>}
+              <span className="min-w-0 flex-1 truncate text-xs text-red-200">{s.content.split('\n')[0]}</span>
+              <span className="font-mono text-[10px] text-muted-foreground">{fmtTime(s.created_at)}</span>
+            </summary>
+            <div className="grid gap-2 px-2 pb-2">
+              {call && (
+                <div>
+                  <div className="mb-0.5 text-[11px] text-muted-foreground">Appel ({fmtTime(call.created_at)})</div>
+                  <pre className="max-h-40 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap">{call.content}</pre>
+                </div>
+              )}
+              <div>
+                <div className="mb-0.5 text-[11px] text-muted-foreground">Erreur</div>
+                <pre className="max-h-72 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap text-red-200">{s.content}</pre>
+              </div>
+            </div>
+          </details>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Sortie d'un agent encore au travail : ce qu'il écrit en ce moment, sinon son dernier message et sa dernière action. */
+function LiveOutput({ turn, stream }: { turn: Turn; stream?: string }) {
+  const textual = [...turn.steps].reverse().find((s) => !['tool_call', 'observation', 'input', 'usage', 'retry'].includes(s.kind) && s.content.trim())
+  const lastCall = [...turn.steps].reverse().find((s) => s.kind === 'tool_call')
+  return (
+    <div className="grid gap-2">
+      <p className="flex items-center gap-1.5 text-xs text-amber-300">
+        <span className="size-2 animate-pulse rounded-full bg-amber-400" /> L’agent travaille — réponse finale pas encore rendue. Voici où il en est :
+      </p>
+      {stream?.trim() ? (
+        <div className="rounded-md border-l-2 border-sky-400 bg-sky-500/5 p-2 text-sm whitespace-pre-wrap">{stream.slice(-3000)}<span className="animate-pulse">▍</span></div>
+      ) : textual ? (
+        <div>
+          <div className="mb-0.5 text-[11px] text-muted-foreground">Dernier message ({STEP_META[textual.kind]?.label ?? textual.kind}, {fmtTime(textual.created_at)})</div>
+          <RichText text={textual.content} />
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">Pas encore de message : l’agent enchaîne les outils.</p>
+      )}
+      {lastCall && (
+        <div className="text-xs text-muted-foreground">
+          Dernière action ({fmtTime(lastCall.created_at)}) : <code className="rounded bg-muted px-1 py-0.5">{lastCall.name}</code> {lastCall.content.replace(/\s+/g, ' ').slice(0, 200)}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- détail d'un tour
 
-function TurnDetail({ turn, turns, agents, colorOf, onRestart }: { turn: Turn; turns: Turn[]; agents: Agent[]; colorOf: (id: string) => (typeof AGENT_COLORS)[number]; onRestart?: () => void }) {
+function TurnDetail({ turn, turns, agents, colorOf, onRestart, stream }: { turn: Turn; turns: Turn[]; agents: Agent[]; colorOf: (id: string) => (typeof AGENT_COLORS)[number]; onRestart?: () => void; stream?: string }) {
   const agent = agents.find((a) => a.id === turn.agentId)
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
   const prev = turns.find((t) => t.n === turn.n - 1)
@@ -214,8 +284,8 @@ function TurnDetail({ turn, turns, agents, colorOf, onRestart }: { turn: Turn; t
           {(turn.usage.tokensIn > 0 || turn.usage.tokensOut > 0) && <> · {fmtUsage(turn.usage)}</>}
         </span>
         {onRestart && (
-          <Button size="xs" variant="outline" title="Rejoue cet agent et tous ceux qui dépendent de sa sortie" onClick={onRestart}>
-            Relancer à partir d’ici
+          <Button size="xs" variant="outline" title={turn.status === 'done' ? 'Rejoue cet agent et ceux qui dépendent de sa sortie' : 'Reprend cet agent là où il s’est arrêté (étapes déjà faites conservées) et rejoue ceux qui dépendent de sa sortie'} onClick={onRestart}>
+            {turn.status === 'done' ? 'Relancer à partir d’ici' : 'Reprendre ici'}
           </Button>
         )}
       </div>
@@ -230,7 +300,11 @@ function TurnDetail({ turn, turns, agents, colorOf, onRestart }: { turn: Turn; t
           <RichText text={turn.input} empty="Aucune entrée enregistrée pour ce tour." />
         </TabsContent>
         <TabsContent value="output">
-          <RichText text={turn.output} empty={turn.status === 'running' ? 'L’agent travaille…' : 'Aucune sortie : l’agent n’a pas produit de réponse finale.'} />
+          {turn.output || turn.status !== 'running' ? (
+            <RichText text={turn.output} empty="Aucune sortie : l’agent n’a pas produit de réponse finale." />
+          ) : (
+            <LiveOutput turn={turn} stream={stream} />
+          )}
         </TabsContent>
         <TabsContent value="diff">
           <div className="grid gap-2">
@@ -245,8 +319,9 @@ function TurnDetail({ turn, turns, agents, colorOf, onRestart }: { turn: Turn; t
         </TabsContent>
         <TabsContent value="steps">
           <ul className="grid max-h-[50vh] gap-1.5 overflow-y-auto">
-            {turn.steps.map((s) => (
-              <StepRow key={s.id} step={s} />
+            {/* Numérotées dans l'ordre d'exécution, la plus récente en haut. */}
+            {[...turn.steps.map((s, i) => ({ s, n: i + 1 }))].reverse().map(({ s, n }) => (
+              <StepRow key={s.id} step={s} n={n} />
             ))}
           </ul>
         </TabsContent>
@@ -358,6 +433,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   }, [messages, liveMessages, task.id])
 
   const active = status === 'running' || status === 'pending'
+  const streams = useLiveStore((s) => s.streams)
   const turns = useMemo(() => buildTurns(rawSteps, active), [rawSteps, active])
   const colorOf = useCallback((id: string) => AGENT_COLORS[Math.max(0, agents.findIndex((a) => a.id === id)) % AGENT_COLORS.length], [agents])
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? (id === 'platform-orchestrator' ? 'Orchestrateur AgentForge' : 'Agent')
@@ -424,6 +500,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           <TabsTrigger value="agents">Suivi des agents</TabsTrigger>
           <TabsTrigger value="timeline">Frise</TabsTrigger>
           <TabsTrigger value="journal">Journal ({allSteps.length})</TabsTrigger>
+          <TabsTrigger value="errors" className={cn(errors > 0 && 'text-red-300')}>Erreurs ({errors})</TabsTrigger>
           <TabsTrigger value="exchanges">Échanges ({allMessages.length})</TabsTrigger>
           {files.length > 0 && <TabsTrigger value="files">Fichiers ({files.length})</TabsTrigger>}
           <TabsTrigger value="result">Résultat</TabsTrigger>
@@ -467,6 +544,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                             )}
                           />
                         </div>
+                        <div className="font-mono text-[10px] text-muted-foreground/80">{fmtTime(t.start)}</div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
                           {t.status === 'running' && <span className="font-medium text-amber-300">au travail · </span>}
                           {fmtDuration(t.end - t.start)} · {t.toolCalls} outil(s){t.decisions > 0 && <span className="text-fuchsia-300"> · {t.decisions} décision(s)</span>}{t.errors > 0 && <span className="text-red-400"> · {t.errors} erreur(s)</span>}
@@ -483,7 +561,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                   )
                 })}
               </ol>
-              {current && <TurnDetail key={current.key} turn={current} turns={turns} agents={agents} colorOf={colorOf} onRestart={active ? undefined : () => void api.taskResume(task.id, current.agentId)} />}
+              {current && <TurnDetail key={current.key} turn={current} turns={turns} agents={agents} colorOf={colorOf} stream={streams[`${task.id}|${current.agentId}`]} onRestart={active ? undefined : () => void api.taskResume(task.id, current.agentId)} />}
             </div>
           )}
         </TabsContent>
@@ -506,11 +584,15 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           ) : (
             <ul className="grid gap-1.5">
               {/* Le plus récent en haut : la dernière étape se lit sans faire défiler. */}
-              {[...allSteps].reverse().map((s) => (
-                <StepRow key={s.id} step={s} agentLabel={{ name: nameOf(s.agent_id), chip: colorOf(s.agent_id).chip }} />
+              {[...allSteps.map((s, i) => ({ s, n: i + 1 }))].reverse().map(({ s, n }) => (
+                <StepRow key={s.id} step={s} n={n} agentLabel={{ name: nameOf(s.agent_id), chip: colorOf(s.agent_id).chip }} />
               ))}
             </ul>
           )}
+        </TabsContent>
+
+        <TabsContent value="errors" className="min-h-0 overflow-y-auto">
+          <ErrorsList steps={allSteps} nameOf={nameOf} colorOf={colorOf} />
         </TabsContent>
 
         <TabsContent value="exchanges" className="min-h-0">

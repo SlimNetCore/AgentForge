@@ -160,6 +160,9 @@ export const api = {
     source: KbSource
     embeddingSpec: string
   }) => invoke<KnowledgeBase>('kb_create', p),
+  backgroundStatus: () => invoke<boolean>('background_status'),
+  backgroundSet: (enabled: boolean) => invoke<void>('background_set', { enabled }),
+  kbUpdate: (p: { kbId: string; name: string; source: KbSource; embeddingSpec: string }) => invoke<KnowledgeBase>('kb_update', p),
   /** Indexe la base ; `onProgress` reçoit l'avancement (fichiers traités, débit). */
   kbIndex: (kbId: string, onProgress?: (p: IndexProgress) => void) => {
     const channel = new Channel<IndexProgress>()

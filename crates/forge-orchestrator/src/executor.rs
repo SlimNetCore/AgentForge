@@ -107,6 +107,77 @@ impl Tool for MemoryTool {
     }
 }
 
+/// Exécutions en cours de reprise, et agents dont l'état d'avancement a déjà été réinjecté (une fois par agent).
+#[derive(Default)]
+struct Resuming {
+    tasks: std::collections::HashSet<String>,
+    given: std::collections::HashSet<(String, String)>,
+}
+
+static RESUMING: std::sync::OnceLock<std::sync::Mutex<Resuming>> = std::sync::OnceLock::new();
+
+fn resuming() -> std::sync::MutexGuard<'static, Resuming> {
+    RESUMING.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marque l'exécution comme reprise : un agent interrompu en plein travail reçoit ce qu'il avait déjà fait.
+pub fn mark_resume(task_id: &str) {
+    let mut r = resuming();
+    r.tasks.insert(task_id.to_owned());
+    r.given.retain(|(t, _)| t != task_id);
+}
+
+/// Fin de l'exécution : plus de reprise en cours pour cette tâche.
+pub fn clear_resume(task_id: &str) {
+    let mut r = resuming();
+    r.tasks.remove(task_id);
+    r.given.retain(|(t, _)| t != task_id);
+}
+
+/// Vrai (une seule fois par agent) si l'agent doit recevoir son état d'avancement.
+fn take_resume(task_id: &str, agent_id: &str) -> bool {
+    let mut r = resuming();
+    r.tasks.contains(task_id) && r.given.insert((task_id.to_owned(), agent_id.to_owned()))
+}
+
+fn clip(s: &str, n: usize) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > n { format!("{}…", one.chars().take(n).collect::<String>()) } else { one }
+}
+
+/// État d'avancement du dernier passage de l'agent s'il a été interrompu (sans réponse finale) : outils appelés,
+/// résultats, décisions. `None` si l'agent avait terminé ou n'a rien fait.
+fn progress_of(steps: &[AgentStep], agent_id: &str) -> Option<String> {
+    let mine: Vec<&AgentStep> = steps.iter().filter(|s| s.agent_id == agent_id).collect();
+    let start = mine.iter().rposition(|s| s.kind == "input")?;
+    let turn = &mine[start..];
+    if turn.iter().any(|s| s.kind == "final") {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for s in &turn[1..] {
+        match s.kind.as_str() {
+            "tool_call" => lines.push(format!("- {} {}", s.name.as_deref().unwrap_or("outil"), clip(&s.content, 160))),
+            "observation" => {
+                if let Some(last) = lines.last_mut() {
+                    last.push_str(&format!(" → {}{}", if s.is_error { "ERREUR : " } else { "ok : " }, clip(&s.content, 140)));
+                }
+            }
+            "decision" => lines.push(format!("- décision : {}", clip(&s.content, 200))),
+            _ => {}
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let keep = lines.len().saturating_sub(40);
+    Some(format!(
+        "\n\n# Reprise après interruption\nTu avais déjà commencé cette tâche avant d'être interrompu. Voici ce que tu as déjà fait (étapes enregistrées{}) : ne le refais pas, vérifie au besoin l'état réel des fichiers, puis poursuis à partir de là.\n{}",
+        if keep > 0 { format!(", les {keep} plus anciennes omises") } else { String::new() },
+        lines[keep..].join("\n")
+    ))
+}
+
 /// Nombre maximal de notes (les plus récentes) et de caractères rappelés dans le prompt.
 const MEMORY_MAX_NOTES: usize = 40;
 const MEMORY_MAX_CHARS: usize = 6000;
@@ -159,6 +230,12 @@ impl LlmAgentExecutor {
     /// `depth` est la profondeur de délégation (0 = agent lancé par le pipeline).
     pub fn execute_at(&self, req: AgentRequest, depth: u32) -> BoxedRun<'_> {
         Box::pin(async move {
+            let mut req = req;
+            let saved = if take_resume(&req.task_id, &req.agent.id) { self.db.list_steps(&req.task_id).await.ok() } else { None };
+            if let Some(progress) = saved.as_deref().and_then(|steps| progress_of(steps, &req.agent.id)) {
+                req.input.push_str(&progress);
+            }
+            let req = req;
             let agent = &req.agent;
             if let Some(message) = self.budget_exceeded(&req.task_id).await {
                 return Err(OrchestratorError::Agent { agent: agent.name.clone(), message });

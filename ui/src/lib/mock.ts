@@ -355,6 +355,7 @@ Tâche : $ARGUMENTS
     case 'kb_stats_all': return Object.fromEntries(db.kbs.map((k) => [k.id, [12, 87]]))
     case 'app_export': return { dir: `${a.dest as string}\\${(a.name as string).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, agents: (a.agentIds as string[]).length, knowledge_bases: 1, files: 12, chunks: 87, port: a.port as number, requirements: ['Variable d\'environnement ANTHROPIC_API_KEY (clé Anthropic)', 'Ollama en marche, avec le modèle d\'embedding « nomic-embed-text »'] }
     case 'app_export_start': return null
+    case 'kb_update': { const k = db.kbs.find((x) => x.id === a.kbId); if (k) { k.name = a.name as string; k.source = a.source; k.embedding_model = a.embeddingSpec as string } return k }
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
 
