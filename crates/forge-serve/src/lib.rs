@@ -321,6 +321,7 @@ async fn chat(State(s): State<ServeState>, Json(body): Json<ChatBody>) -> ApiRes
 
 fn sse_event(event: &ChatEvent) -> Event {
     let name = match event {
+        ChatEvent::Rewritten { .. } => "rewritten",
         ChatEvent::Sources { .. } => "sources",
         ChatEvent::Delta { .. } => "delta",
         ChatEvent::Done {} => "done",

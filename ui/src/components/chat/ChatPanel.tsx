@@ -14,6 +14,8 @@ interface Msg {
   role: 'user' | 'assistant'
   content: string
   citations?: Citation[]
+  /** Question réécrite en question autonome pour la recherche. */
+  rewritten?: string
   error?: string
 }
 
@@ -128,7 +130,8 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
     setMsgs((p) => [...p, { role: 'user', content: question }, { role: 'assistant', content: '' }])
     try {
       await api.chatSend(agentId, history, question, (e) => {
-        if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
+        if (e.type === 'rewritten') patchLast((m) => ({ ...m, rewritten: e.query }))
+        else if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
         else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
         else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
       }, selected)
@@ -191,6 +194,11 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                         }}
                       /> : !m.error && <span className="text-muted-foreground">…</span>}
                     {m.error && <p className="text-destructive">{m.error}</p>}
+                    {m.rewritten && (
+                      <p className="mt-2 text-xs text-muted-foreground" title="Votre question de suivi a été reformulée pour la recherche">
+                        Recherche : « {m.rewritten} »
+                      </p>
+                    )}
                     {m.citations && m.citations.length > 0 && (
                       <details className="mt-2 text-xs" open={focus?.msg === i}>
                         <summary className="cursor-pointer text-muted-foreground">Sources ({m.citations.length})</summary>

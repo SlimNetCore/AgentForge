@@ -32,11 +32,42 @@ pub struct Citation {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export, export_to = "../../../ui/src/bindings/")]
 pub enum ChatEvent {
-    /// Envoyé en premier : les sources retenues.
+    /// Question réécrite en question autonome pour la recherche (suivi d'une conversation).
+    Rewritten { query: String },
+    /// Les sources retenues.
     Sources { citations: Vec<Citation> },
     Delta { text: String },
     Done {},
     Error { message: String },
+}
+
+/// Nombre de messages récents donnés au modèle qui réécrit la question.
+const REWRITE_CONTEXT_MESSAGES: usize = 6;
+const REWRITE_CONTEXT_CHARS: usize = 600;
+
+const REWRITE_SYSTEM: &str = "Tu reformules la dernière question d'un utilisateur en une question autonome, compréhensible sans la conversation, pour une recherche dans une base documentaire. Remplace les pronoms et les renvois (« et pour la prod ? », « celui-ci », « la deuxième ») par ce qu'ils désignent. Garde la langue de l'utilisateur, les noms propres, les termes techniques et les identifiants tels quels. Réponds uniquement par la question reformulée, sur une seule ligne, sans guillemets ni commentaire.";
+
+/// Nettoie la réponse du modèle de réécriture ; `None` si elle est inutilisable.
+fn clean_rewrite(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_matches(|c: char| matches!(c, '"' | '«' | '»' | '`' | '\'')).trim();
+    (!line.is_empty() && line.chars().count() <= 400).then(|| line.to_owned())
+}
+
+/// Texte de la conversation récente, pour la réécriture.
+fn rewrite_prompt(history: &[ChatMessage], question: &str) -> String {
+    let clip = |s: &str| -> String { if s.chars().count() > REWRITE_CONTEXT_CHARS { format!("{}…", s.chars().take(REWRITE_CONTEXT_CHARS).collect::<String>()) } else { s.to_owned() } };
+    let start = history.len().saturating_sub(REWRITE_CONTEXT_MESSAGES);
+    let mut out = String::from("Conversation :
+");
+    for m in &history[start..] {
+        let who = if m.role == forge_core::llm::Role::User { "Utilisateur" } else { "Assistant" };
+        out.push_str(&format!("{who} : {}
+", clip(&m.content)));
+    }
+    out.push_str(&format!("
+Dernière question : {question}"));
+    out
 }
 
 fn citations(hits: &[Hit]) -> Vec<Citation> {
@@ -117,7 +148,22 @@ impl RagEngine {
     ) -> RagResult<String> {
         let kb_ids: Vec<String> =
             self.db.knowledge_bases_for_agent(&agent.id).await?.into_iter().map(|kb| kb.id).collect();
-        let hits = self.search_in(&kb_ids, question, TOP_K, files).await?;
+        // Une question de suivi (« et pour la prod ? ») se cherche mal telle quelle : on la réécrit d'abord en question autonome.
+        let mut query = question.to_owned();
+        if !history.is_empty() {
+            let request = [ChatMessage::system(REWRITE_SYSTEM), ChatMessage::user(rewrite_prompt(&history, question))];
+            let req = ChatRequest { model: agent.model.clone(), temperature: 0.0, messages: request.to_vec(), tools: vec![] };
+            match llm.chat(req).await {
+                Ok(resp) => {
+                    if let Some(rewritten) = clean_rewrite(&resp.content).filter(|r| r != question) {
+                        let _ = events.send(ChatEvent::Rewritten { query: rewritten.clone() });
+                        query = rewritten;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "question rewrite failed; using the original question"),
+            }
+        }
+        let hits = self.search_in(&kb_ids, &query, TOP_K, files).await?;
         let _ = events.send(ChatEvent::Sources { citations: citations(&hits) });
 
         let mut messages = vec![ChatMessage::system(system_prompt(agent, &hits))];
@@ -168,4 +214,27 @@ pub fn knowledge_search_tool(engine: std::sync::Arc<RagEngine>, kb_ids: Vec<Stri
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_rewrite, rewrite_prompt};
+    use forge_core::llm::ChatMessage;
+
+    #[test]
+    fn rewrite_output_is_cleaned_or_rejected() {
+        assert_eq!(clean_rewrite("  \"Comment déployer en production ?\"
+(note)"), Some("Comment déployer en production ?".to_owned()));
+        assert_eq!(clean_rewrite("« Et la sécurité ? »"), Some("Et la sécurité ?".to_owned()));
+        assert_eq!(clean_rewrite("   
+  "), None);
+        assert_eq!(clean_rewrite(&"x".repeat(500)), None);
+    }
+
+    #[test]
+    fn rewrite_prompt_keeps_only_recent_messages() {
+        let history: Vec<ChatMessage> = (0..10).map(|i| if i % 2 == 0 { ChatMessage::user(format!("q{i}")) } else { ChatMessage::assistant(format!("r{i}"), vec![]) }).collect();
+        let p = rewrite_prompt(&history, "et ensuite ?");
+        assert!(!p.contains("q0") && p.contains("q4") && p.contains("r9") && p.ends_with("Dernière question : et ensuite ?"));
+    }
 }

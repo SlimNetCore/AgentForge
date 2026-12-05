@@ -4,4 +4,4 @@ import type { Citation } from "./Citation";
 /**
  * Événements streamés vers l'UI (Tauri Channel).
  */
-export type ChatEvent = { "type": "sources", citations: Array<Citation>, } | { "type": "delta", text: string, } | { "type": "done", } | { "type": "error", message: string, };
+export type ChatEvent = { "type": "rewritten", query: string, } | { "type": "sources", citations: Array<Citation>, } | { "type": "delta", text: string, } | { "type": "done", } | { "type": "error", message: string, };

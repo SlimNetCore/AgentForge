@@ -12,7 +12,8 @@ struct Scripted;
 #[async_trait::async_trait]
 impl LlmClient for Scripted {
     async fn chat(&self, _: forge_core::llm::ChatRequest) -> forge_core::CoreResult<forge_core::llm::ChatResponse> {
-        unreachable!("le chat passe par chat_stream")
+        // Réécriture de la question de suivi : réponse vide = on garde la question telle quelle.
+        Ok(forge_core::llm::ChatResponse { content: String::new(), tool_calls: vec![] })
     }
     async fn chat_stream(&self, _: forge_core::llm::ChatRequest, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> forge_core::CoreResult<forge_core::llm::ChatResponse> {
         let _ = tx.send("Trois mois ".into());
