@@ -235,6 +235,13 @@ impl LlmAgentExecutor {
             if let Some(progress) = saved.as_deref().and_then(|steps| progress_of(steps, &req.agent.id)) {
                 req.input.push_str(&progress);
             }
+            // Débogueur : point d'arrêt ou pas à pas avant de lancer l'agent (la consigne peut y être corrigée).
+            if let Some(human) = &self.human
+                && !req.agent.id.is_empty()
+                && let Err(message) = crate::debug::pause(&self.db, human, &mut req).await
+            {
+                return Err(OrchestratorError::Agent { agent: req.agent.name.clone(), message });
+            }
             let req = req;
             let agent = &req.agent;
             if let Some(message) = self.budget_exceeded(&req.task_id).await {

@@ -553,3 +553,49 @@ async fn dialogue_edge_alternates_both_agents_and_returns_the_conversation() {
     assert!(!out.contains("de trop"), "l'échange s'arrête à la condition : {out}");
     assert!(out.find("objection").unwrap() < out.find("réponse").unwrap());
 }
+
+#[tokio::test]
+async fn breakpoint_pauses_before_the_agent_lets_the_input_be_edited_and_steps() {
+    use forge_orchestrator::{debug, AgentRequest, HumanGate};
+    let db = Db::open_in_memory().await.unwrap();
+    let (a, b) = (agent(&db, "A").await, agent(&db, "B").await);
+    let p = pipeline(&db, json!({})).await;
+    let task = db.create_task(&Task {
+        id: String::new(), pipeline_id: Some(p.id.clone()), agent_id: None, title: "t".into(), external_ref: None,
+        status: TaskStatus::Pending, input: json!({}), output: None, error: None, created_at: Utc::now(), finished_at: None,
+    }).await.unwrap();
+    db.set_setting(&format!("breakpoints:{}", p.id), &json!({"agents": [a.id]})).await.unwrap();
+    let gate = HumanGate::new(None);
+    let answer = |text: &'static str| {
+        let gate = gate.clone();
+        async move {
+            let id = loop {
+                if let Some(r) = gate.pending().first() {
+                    assert_eq!(r.kind, debug::BREAKPOINT_KIND);
+                    break r.id.clone();
+                }
+                tokio::task::yield_now().await;
+            };
+            assert!(gate.answer(&id, text.into()));
+        }
+    };
+
+    // Point d'arrêt sur A : la consigne corrigée remplace l'originale, et « step » arme le pas à pas.
+    let mut req = AgentRequest { task_id: task.id.clone(), agent: a.clone(), input: "consigne".into(), delegates: None };
+    let (res, ()) = tokio::join!(debug::pause(&db, &gate, &mut req), answer(r#"{"action":"step","input":"consigne corrigée"}"#));
+    assert!(res.is_ok());
+    assert_eq!(req.input, "consigne corrigée");
+
+    // B n'a pas de point d'arrêt mais l'exécution est en pas à pas : pause, puis « continue » le désarme.
+    let mut req_b = AgentRequest { task_id: task.id.clone(), agent: b.clone(), input: "suite".into(), delegates: None };
+    let (res, ()) = tokio::join!(debug::pause(&db, &gate, &mut req_b), answer(r#"{"action":"continue"}"#));
+    assert!(res.is_ok());
+    assert_eq!(req_b.input, "suite");
+    // Plus de pas à pas : B passe sans pause (aucune demande en attente, l'appel revient tout de suite).
+    assert!(debug::pause(&db, &gate, &mut req_b).await.is_ok());
+    assert!(gate.pending().is_empty());
+
+    // « stop » sur A interrompt l'exécution.
+    let (res, ()) = tokio::join!(debug::pause(&db, &gate, &mut req), answer(r#"{"action":"stop"}"#));
+    assert!(res.unwrap_err().contains("arrêtée"));
+}

@@ -19,6 +19,7 @@ import type { Agent, EdgeKind, HumanRequest, PendingApproval, PipelineDetail } f
 import { HumanPanel } from '@/components/dashboard/HumanPanel'
 import { ApprovalPanel } from '@/components/dashboard/RunControls'
 import { useAppStore } from '@/stores/app'
+import { useDebugStore } from '@/stores/debug'
 import { useLiveStore } from '@/stores/live'
 import { usePrefs } from '@/stores/prefs'
 
@@ -91,6 +92,12 @@ export function PipelineStudio() {
   const [pDesc, setPDesc] = useState('')
   const [runOpen, setRunOpen] = useState(false)
   const [runTitle, setRunTitle] = useState('')
+  const [stepMode, setStepMode] = useState(false)
+  const loadBreakpoints = useDebugStore((st) => st.load)
+  const breakpointCount = useDebugStore((st) => (pipelineId ? (st.breakpoints[pipelineId] ?? []).length : 0))
+  useEffect(() => {
+    if (pipelineId) void loadBreakpoints(pipelineId)
+  }, [pipelineId, loadBreakpoints])
   const [runInput, setRunInput] = useState('')
   const [adding, setAdding] = useState('')
   const [exportOpen, setExportOpen] = useState(false)
@@ -245,6 +252,7 @@ export function PipelineStudio() {
     guard(async () => {
       if (!pipelineId) return
       resetLive()
+      if (stepMode) await api.debugArm(pipelineId)
       await api.pipelineRun(pipelineId, runTitle.trim() || 'Exécution manuelle', composeInput(runInput, params, values))
       setRunOpen(false)
       setLive(true)
@@ -558,6 +566,16 @@ export function PipelineStudio() {
               <Textarea id="r-input" rows={6} value={runInput} onChange={(e) => setRunInput(e.target.value)} />
             </div>
             <ParamFields params={params} values={values} onChange={setValues} />
+            <label className="flex items-start gap-2 rounded-md border p-2 text-sm" title="Débogueur : l’exécution s’arrête avant chaque agent ; vous voyez sa consigne, pouvez la corriger, puis avancer d’un agent ou continuer.">
+              <Switch checked={stepMode} onCheckedChange={setStepMode} />
+              <span>
+                Pas à pas
+                <span className="block text-xs text-muted-foreground">
+                  Pause avant chaque agent pour voir et corriger sa consigne.
+                  {breakpointCount > 0 ? ` ${breakpointCount} point${breakpointCount > 1 ? 's' : ''} d’arrêt posé${breakpointCount > 1 ? 's' : ''} sur ce pipeline : l’exécution s’y arrêtera même sans le pas à pas.` : ' Vous pouvez aussi poser un point d’arrêt sur un agent (pastille en haut à gauche du nœud).'}
+                </span>
+              </span>
+            </label>
             {issues.length > 0 && (
               <ul className="grid gap-1 rounded-md border p-2 text-xs">
                 {issues.map((i) => (

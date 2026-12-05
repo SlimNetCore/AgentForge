@@ -373,6 +373,13 @@ pub async fn human_answer(state: State<'_, AppState>, id: String, answer: String
     Ok(state.human.answer(&id, answer))
 }
 
+/// Débogueur : la prochaine exécution de ce pipeline s'arrêtera avant chaque agent (pas à pas).
+#[tauri::command]
+pub async fn debug_arm(pipeline_id: String) -> CommandResult<()> {
+    forge_orchestrator::debug::arm(&pipeline_id);
+    Ok(())
+}
+
 /// Indique si Docker répond (pour l'exécution des tests en bac à sable).
 #[tauri::command]
 pub async fn sandbox_status() -> CommandResult<String> {

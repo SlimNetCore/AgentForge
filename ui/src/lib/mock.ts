@@ -26,6 +26,7 @@ type Args = Record<string, unknown>
 
 const now = () => new Date().toISOString()
 let counter = 100
+let armed = false
 const nid = (p: string) => `${p}-${++counter}`
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -208,6 +209,14 @@ function handle(cmd: string, a: Args = {}): unknown {
       const t: Task = { id: nid('t'), pipeline_id: a.pipelineId as string, agent_id: null, title: a.title as string, external_ref: null, status: 'running', input: { input: a.input }, output: null, error: null, created_at: now(), finished_at: null }
       db.tasks.unshift(t)
       void simulateRun(t)
+      if (armed) {
+        // Simulation du débogueur : un point d'arrêt se présente peu après le lancement.
+        armed = false
+        setTimeout(() => {
+          db.human = [...db.human, { id: `h-bp-${db.human.length}`, task_id: t.id, agent_id: 'a-dev', kind: 'breakpoint', title: 'Pas à pas : avant « Dev Rust »', detail: 'Tâche : ajouter l’export CSV.\n\nSortie de Alice :\nSpécification : une route GET /export.csv…', requested_at: new Date().toISOString() }]
+          void bus({ type: 'human', task_id: t.id, agent_id: 'a-dev', pending: true })
+        }, 800)
+      }
       return t
     }
 
@@ -305,6 +314,7 @@ Tâche : $ARGUMENTS
     case 'connection_test': return (a.connection as { kind: string }).kind === 'github' ? 'Dépôt accessible : acme/site' : 'Dossier accessible : 12 élément(s)'
     case 'agent_options_get': return db.agentOptions[a.agentId as string] ?? { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null }
     case 'agent_options_set': db.agentOptions[a.agentId as string] = a.options as AgentOptions; return null
+    case 'debug_arm': armed = true; return null
     case 'human_pending': return db.human
     case 'human_answer': db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true
     case 'sandbox_status': return 'Docker fonctionne : un conteneur de test a tourné.'

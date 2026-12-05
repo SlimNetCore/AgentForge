@@ -307,6 +307,7 @@ impl Orchestrator {
         };
         lock(&self.runs).remove(&task.id);
         crate::executor::clear_resume(&task.id);
+        crate::debug::clear(&task.id);
         lock(&self.approvals).retain(|(t, _), _| t != &task.id);
 
         let status = match result {

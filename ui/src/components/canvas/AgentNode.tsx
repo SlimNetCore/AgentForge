@@ -3,6 +3,8 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { Bot, Brain, HelpCircle, Plug, ShieldAlert, Sparkles, SquareTerminal, Users, Wrench } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
+import { useAppStore } from '@/stores/app'
+import { useDebugStore } from '@/stores/debug'
 import { useLiveStore, type NodeStatus } from '@/stores/live'
 import type { Agent, AgentBadges } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -31,6 +33,10 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   const elapsed = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0
   const consoleOpen = useLiveStore((s) => s.consoles.includes(agent.id))
   const toggleConsole = useLiveStore((s) => s.toggleConsole)
+  // Point d'arrêt du débogueur : l'exécution s'arrête avant cet agent et montre la consigne qu'il va recevoir.
+  const pipelineId = useAppStore((s) => s.pipelineId)
+  const hasBreakpoint = useDebugStore((s) => (pipelineId ? (s.breakpoints[pipelineId] ?? []).includes(agent.id) : false))
+  const toggleBreakpoint = useDebugStore((s) => s.toggle)
   // Pastilles : ce qui distingue cet agent (connexions, outils limités, skills, mémoire, délégation, garde-fous).
   const pills = badges
     ? [
@@ -52,6 +58,22 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
       )}
     >
       <Handle type="target" position={Position.Left} className="!size-2.5 !bg-muted-foreground" />
+      {pipelineId && agent.id !== 'platform-orchestrator' && (
+        <button
+          type="button"
+          data-testid="breakpoint-toggle"
+          aria-pressed={hasBreakpoint}
+          title={hasBreakpoint ? 'Retirer le point d’arrêt' : 'Poser un point d’arrêt : l’exécution s’arrêtera avant cet agent'}
+          className={cn(
+            'nodrag nopan absolute -top-1.5 -left-1.5 size-3.5 rounded-full border transition',
+            hasBreakpoint ? 'border-red-300 bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.25)]' : 'border-muted-foreground/40 bg-card opacity-40 hover:border-red-400 hover:bg-red-500/40 hover:opacity-100',
+          )}
+          onClick={(e) => {
+            e.stopPropagation()
+            void toggleBreakpoint(pipelineId, agent.id)
+          }}
+        />
+      )}
       <div className="flex items-center gap-2">
         <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
           <Bot className="size-4" />

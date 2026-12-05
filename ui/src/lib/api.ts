@@ -128,6 +128,8 @@ export const api = {
   agentOptionsGet: (agentId: string) => invoke<AgentOptions>('agent_options_get', { agentId }),
   agentOptionsSet: (agentId: string, options: AgentOptions) => invoke<void>('agent_options_set', { agentId, options }),
   humanPending: () => invoke<HumanRequest[]>('human_pending'),
+  /** Débogueur : la prochaine exécution de ce pipeline démarre en pas à pas. */
+  debugArm: (pipelineId: string) => invoke<void>('debug_arm', { pipelineId }),
   humanAnswer: (id: string, answer: string) => invoke<boolean>('human_answer', { id, answer }),
   sandboxStatus: () => invoke<string>('sandbox_status'),
   dailyStats: (days: number) => invoke<DailyStat[]>('daily_stats', { days }),

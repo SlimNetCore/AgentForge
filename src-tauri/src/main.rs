@@ -101,6 +101,7 @@ fn main() -> anyhow::Result<()> {
             commands::lab::agent_options_set,
             commands::lab::human_pending,
             commands::lab::human_answer,
+            commands::lab::debug_arm,
             commands::lab::sandbox_status,
             commands::lab::agent_connections_get,
             commands::lab::agent_connections_set,
