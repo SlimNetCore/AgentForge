@@ -34,6 +34,13 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   const patchLast = (fn: (m: Msg) => Msg) => setMsgs((prev) => prev.map((m, i) => (i === prev.length - 1 ? fn(m) : m)))
 
   const [openError, setOpenError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const toggleExpanded = (k: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(k)) next.add(k)
+      return next
+    })
   const openSource = async (c: Citation, reveal: boolean) => {
     setOpenError(null)
     try {
@@ -82,7 +89,14 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                   <p className="whitespace-pre-wrap">{m.content}</p>
                 ) : (
                   <>
-                    {m.content ? <Markdown text={m.content} onCite={(n) => setFocus({ msg: i, n })} /> : !m.error && <span className="text-muted-foreground">…</span>}
+                    {m.content ? <Markdown
+                        text={m.content}
+                        onCite={(n) => setFocus({ msg: i, n })}
+                        preview={(n) => {
+                          const c = m.citations?.find((x) => x.index === n)
+                          return c ? `${c.path}:${c.start_line}-${c.end_line}\n\n${c.snippet.slice(0, 400)}${c.snippet.length > 400 ? '…' : ''}` : undefined
+                        }}
+                      /> : !m.error && <span className="text-muted-foreground">…</span>}
                     {m.error && <p className="text-destructive">{m.error}</p>}
                     {m.citations && m.citations.length > 0 && (
                       <details className="mt-2 text-xs" open={focus?.msg === i}>
@@ -105,7 +119,12 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                                   </button>
                                 )}
                               </div>
-                              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">{c.snippet}</pre>
+                              <pre className={cn('mt-1 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground', expanded.has(`${i}:${c.index}`) ? 'max-h-96' : 'line-clamp-3')}>{c.snippet}</pre>
+                              {c.snippet.split('\n').length > 3 || c.snippet.length > 240 ? (
+                                <button type="button" className="mt-0.5 text-[11px] text-primary hover:underline" onClick={() => toggleExpanded(`${i}:${c.index}`)}>
+                                  {expanded.has(`${i}:${c.index}`) ? 'Réduire' : 'Voir tout l’extrait'}
+                                </button>
+                              ) : null}
                             </li>
                           ))}
                         </ul>

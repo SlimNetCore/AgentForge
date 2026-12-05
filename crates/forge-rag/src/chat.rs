@@ -48,7 +48,7 @@ fn citations(hits: &[Hit]) -> Vec<Citation> {
             path: h.path.clone(),
             start_line: u32::try_from(h.start_line).unwrap_or(0),
             end_line: u32::try_from(h.end_line).unwrap_or(0),
-            snippet: h.content.chars().take(240).collect(),
+            snippet: h.content.chars().take(1200).collect(),
         })
         .collect()
 }

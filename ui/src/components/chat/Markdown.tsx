@@ -28,12 +28,14 @@ export function splitFrontmatter(text: string): { meta: [string, string][]; body
 interface Props {
   text: string
   onCite?: (n: number) => void
+  /** Texte d'aperçu au survol d'une citation `[n]`. */
+  preview?: (n: number) => string | undefined
   /** Désactive la conversion des `[n]` en badges de citation (hors chat). */
   plain?: boolean
   className?: string
 }
 
-export function Markdown({ text, onCite, plain, className }: Props) {
+export function Markdown({ text, onCite, preview, plain, className }: Props) {
   const components: Components = {
     a: ({ href, children, ...rest }) => {
       if (href?.startsWith('#cite-')) {
@@ -42,6 +44,7 @@ export function Markdown({ text, onCite, plain, className }: Props) {
           <button
             type="button"
             onClick={() => onCite?.(n)}
+            title={preview?.(n)}
             className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-primary/20 px-1 align-text-top text-[10px] font-semibold text-primary hover:bg-primary/40"
           >
             {n}
