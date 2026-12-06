@@ -89,6 +89,13 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
         "agent_test" if !caller.allows(Permission::Edit) && args.pointer("/agent/id").and_then(Value::as_str) == Some(forge_orchestrator::builder_tools::ASSISTANT_ID) => {
             return Err(CommandError::Forbidden(format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())));
         }
+        // Le propriétaire d'une session est celui qui appelle : il ne se choisit pas dans la requête.
+        _ if cmd.starts_with("assistant_session_") || cmd == "assistant_send" => {
+            if !args.is_object() {
+                *args = serde_json::json!({});
+            }
+            args["owner"] = Value::String(caller.user_id.clone().unwrap_or_default());
+        }
         "pipeline_create" => {
             if let Some(trigger) = args.get_mut("trigger") {
                 trigger_rules(rt, caller, None, trigger).await?;
@@ -156,6 +163,7 @@ fn changed_entity(cmd: &str) -> &'static str {
         "kb" => "knowledge",
         "settings" => "setting",
         "user" => "member",
+        "assistant" => "assistant",
         _ => "other",
     }
 }

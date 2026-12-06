@@ -1,6 +1,7 @@
 //! Commandes de l'application : le même code sert l'application de bureau et le serveur d'équipe.
 
 pub mod agents;
+pub mod assistant;
 pub mod backup;
 pub mod cleanup;
 pub mod deploy;
