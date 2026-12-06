@@ -15,6 +15,8 @@ pub struct AssistantSession {
     pub title: String,
     pub provider: String,
     pub model: String,
+    /// `ask` (demander avant chaque modification), `auto` (agir seul) ou `plan` (lire seulement).
+    pub mode: String,
     /// Tâche du tour en cours, s'il y en a un.
     pub running_task: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -32,7 +34,25 @@ pub struct AssistantTurn {
     /// Tâche de l'orchestrateur qui a produit ce tour (réponses de l'Assistant).
     pub task_id: Option<String>,
     pub error: bool,
+    /// Les changements de ce tour ont été annulés.
+    pub undone: bool,
     pub created_at: DateTime<Utc>,
+}
+
+/// Ce qu'un tour a créé ou modifié, de quoi l'annuler.
+#[derive(Debug, Clone, Serialize)]
+pub struct AssistantChange {
+    pub task_id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub seq: i64,
+    /// `created` ou `modified`.
+    pub action: String,
+    pub label: String,
+    /// État avant le tour (absent pour un élément créé).
+    pub before: Option<String>,
+    /// État à la fin du tour.
+    pub after: String,
 }
 
 fn session_row(r: &SqliteRow) -> DbResult<AssistantSession> {
@@ -42,6 +62,7 @@ fn session_row(r: &SqliteRow) -> DbResult<AssistantSession> {
         title: r.try_get("title")?,
         provider: r.try_get("provider")?,
         model: r.try_get("model")?,
+        mode: r.try_get("mode")?,
         running_task: r.try_get("running_task")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
@@ -57,7 +78,21 @@ fn turn_row(r: &SqliteRow) -> DbResult<AssistantTurn> {
         content: r.try_get("content")?,
         task_id: r.try_get("task_id")?,
         error: r.try_get("error")?,
+        undone: r.try_get("undone")?,
         created_at: r.try_get("created_at")?,
+    })
+}
+
+fn change_row(r: &SqliteRow) -> DbResult<AssistantChange> {
+    Ok(AssistantChange {
+        task_id: r.try_get("task_id")?,
+        entity_type: r.try_get("entity_type")?,
+        entity_id: r.try_get("entity_id")?,
+        seq: r.try_get("seq")?,
+        action: r.try_get("action")?,
+        label: r.try_get("label")?,
+        before: r.try_get("before")?,
+        after: r.try_get("after")?,
     })
 }
 
@@ -66,13 +101,14 @@ fn not_found(id: &str) -> DbError {
 }
 
 impl Db {
-    pub async fn assistant_session_create(&self, owner: &str, provider: &str, model: &str) -> DbResult<AssistantSession> {
+    pub async fn assistant_session_create(&self, owner: &str, provider: &str, model: &str, mode: &str) -> DbResult<AssistantSession> {
         let (id, now) = (new_id(), Utc::now());
-        sqlx::query("INSERT INTO assistant_sessions (id, owner, title, provider, model, created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO assistant_sessions (id, owner, title, provider, model, mode, created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?, ?)")
             .bind(&id)
             .bind(owner)
             .bind(provider)
             .bind(model)
+            .bind(mode)
             .bind(now)
             .bind(now)
             .execute(self.pool())
@@ -91,12 +127,13 @@ impl Db {
         rows.iter().map(session_row).collect()
     }
 
-    /// Titre, fournisseur ou modèle : seuls ceux fournis changent.
-    pub async fn assistant_session_update(&self, id: &str, owner: &str, title: Option<&str>, provider: Option<&str>, model: Option<&str>) -> DbResult<()> {
-        let res = sqlx::query("UPDATE assistant_sessions SET title = COALESCE(?, title), provider = COALESCE(?, provider), model = COALESCE(?, model) WHERE id = ? AND owner = ?")
+    /// Titre, fournisseur, modèle ou mode : seuls ceux fournis changent.
+    pub async fn assistant_session_update(&self, id: &str, owner: &str, title: Option<&str>, provider: Option<&str>, model: Option<&str>, mode: Option<&str>) -> DbResult<()> {
+        let res = sqlx::query("UPDATE assistant_sessions SET title = COALESCE(?, title), provider = COALESCE(?, provider), model = COALESCE(?, model), mode = COALESCE(?, mode) WHERE id = ? AND owner = ?")
             .bind(title)
             .bind(provider)
             .bind(model)
+            .bind(mode)
             .bind(id)
             .bind(owner)
             .execute(self.pool())
@@ -125,6 +162,56 @@ impl Db {
     /// effacer le suivant.
     pub async fn assistant_session_clear_running(&self, id: &str, task_id: &str) -> DbResult<()> {
         sqlx::query("UPDATE assistant_sessions SET running_task = NULL WHERE id = ? AND running_task = ?").bind(id).bind(task_id).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// Le mode de la conversation dont `task_id` est le tour en cours (relu à chaque appel d'outil : changer de mode en
+    /// plein tour prend effet tout de suite).
+    pub async fn assistant_session_mode_for_task(&self, task_id: &str) -> DbResult<Option<String>> {
+        let row = sqlx::query("SELECT mode FROM assistant_sessions WHERE running_task = ?").bind(task_id).fetch_optional(self.pool()).await?;
+        row.map(|r| r.try_get("mode")).transpose().map_err(Into::into)
+    }
+
+    /// Note qu'un tour a touché à un élément. Le premier « avant » et le dernier « après » sont conservés ; l'action
+    /// (créé ou modifié) vient du premier contact.
+    pub async fn assistant_journal_touch(&self, task_id: &str, entity_type: &str, entity_id: &str, label: &str, before: Option<&str>, after: &str) -> DbResult<()> {
+        sqlx::query(
+            "INSERT INTO assistant_changes (task_id, entity_type, entity_id, seq, action, label, before, after)
+             SELECT ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ? FROM assistant_changes WHERE task_id = ?
+             ON CONFLICT(task_id, entity_type, entity_id) DO UPDATE SET label = excluded.label, after = excluded.after",
+        )
+        .bind(task_id)
+        .bind(entity_type)
+        .bind(entity_id)
+        .bind(if before.is_some() { "modified" } else { "created" })
+        .bind(label)
+        .bind(before)
+        .bind(after)
+        .bind(task_id)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn assistant_journal(&self, task_id: &str) -> DbResult<Vec<AssistantChange>> {
+        let rows = sqlx::query("SELECT * FROM assistant_changes WHERE task_id = ? ORDER BY seq").bind(task_id).fetch_all(self.pool()).await?;
+        rows.iter().map(change_row).collect()
+    }
+
+    /// Nombre de changements par tâche (les tâches sans changement n'apparaissent pas).
+    pub async fn assistant_journal_counts(&self, task_ids: &[String]) -> DbResult<std::collections::HashMap<String, i64>> {
+        let mut out = std::collections::HashMap::new();
+        for id in task_ids {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assistant_changes WHERE task_id = ?").bind(id).fetch_one(self.pool()).await?;
+            if n > 0 {
+                out.insert(id.clone(), n);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn assistant_turn_mark_undone(&self, session_id: &str, task_id: &str) -> DbResult<()> {
+        sqlx::query("UPDATE assistant_turns SET undone = 1 WHERE session_id = ? AND task_id = ?").bind(session_id).bind(task_id).execute(self.pool()).await?;
         Ok(())
     }
 
@@ -170,10 +257,10 @@ mod tests {
     #[tokio::test]
     async fn a_session_is_only_visible_to_its_owner() -> crate::DbResult<()> {
         let db = Db::open_in_memory().await?;
-        let mine = db.assistant_session_create("sara", "ollama", "m").await?;
+        let mine = db.assistant_session_create("sara", "ollama", "m", "auto").await?;
         assert!(matches!(db.assistant_session_get(&mine.id, "amine").await, Err(DbError::NotFound { .. })));
         assert!(db.assistant_session_list("amine").await?.is_empty());
-        assert!(matches!(db.assistant_session_update(&mine.id, "amine", Some("x"), None, None).await, Err(DbError::NotFound { .. })));
+        assert!(matches!(db.assistant_session_update(&mine.id, "amine", Some("x"), None, None, None).await, Err(DbError::NotFound { .. })));
         assert!(matches!(db.assistant_session_delete(&mine.id, "amine").await, Err(DbError::NotFound { .. })));
         // Rien n'a bougé pour la propriétaire.
         let still = db.assistant_session_get(&mine.id, "sara").await?;
@@ -185,7 +272,7 @@ mod tests {
     #[tokio::test]
     async fn turns_are_numbered_in_order_and_follow_their_session() -> crate::DbResult<()> {
         let db = Db::open_in_memory().await?;
-        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
         let first = db.assistant_turn_append(&s.id, "user", "bonjour", None, false).await?;
         db.assistant_turn_append(&s.id, "assistant", "salut", Some("t1"), false).await?;
         db.assistant_turn_append(&s.id, "user", "merci", None, false).await?;
@@ -202,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn appending_the_same_task_twice_keeps_one_turn() -> crate::DbResult<()> {
         let db = Db::open_in_memory().await?;
-        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
         let first = db.assistant_turn_append(&s.id, "assistant", "réponse", Some("t1"), false).await?;
         let again = db.assistant_turn_append(&s.id, "assistant", "réponse bis", Some("t1"), true).await?;
         assert_eq!(first.id, again.id, "le second ajout renvoie le tour déjà enregistré");
@@ -214,7 +301,7 @@ mod tests {
     async fn concurrent_appends_get_distinct_numbers() -> crate::DbResult<()> {
         let path = std::env::temp_dir().join(format!("agentforge-assistant-{}.db", crate::new_id()));
         let db = Db::open(&path).await?;
-        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
         let handles: Vec<_> = (0..20)
             .map(|i| {
                 let (db, id) = (db.clone(), s.id.clone());
@@ -235,7 +322,7 @@ mod tests {
     #[tokio::test]
     async fn a_finished_turn_does_not_release_a_newer_one() -> crate::DbResult<()> {
         let db = Db::open_in_memory().await?;
-        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
         db.assistant_session_set_running(&s.id, Some("nouveau")).await?;
         db.assistant_session_clear_running(&s.id, "ancien").await?;
         assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task.as_deref(), Some("nouveau"));
@@ -245,9 +332,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_session_has_the_requested_mode_and_it_can_change() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("sara", "ollama", "m", "ask").await?;
+        assert_eq!(s.mode, "ask");
+        db.assistant_session_update(&s.id, "sara", None, None, None, Some("plan")).await?;
+        assert_eq!(db.assistant_session_get(&s.id, "sara").await?.mode, "plan");
+        // Sans mode fourni, il ne bouge pas.
+        db.assistant_session_update(&s.id, "sara", Some("Titre"), None, None, None).await?;
+        assert_eq!(db.assistant_session_get(&s.id, "sara").await?.mode, "plan");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_mode_is_found_from_the_running_task() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("", "ollama", "m", "ask").await?;
+        assert_eq!(db.assistant_session_mode_for_task("t1").await?, None);
+        db.assistant_session_set_running(&s.id, Some("t1")).await?;
+        assert_eq!(db.assistant_session_mode_for_task("t1").await?.as_deref(), Some("ask"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_journal_keeps_the_first_before_and_the_last_after() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        db.assistant_journal_touch("t1", "pipeline", "p1", "Pipeline P modifié", Some("avant"), "milieu").await?;
+        db.assistant_journal_touch("t1", "pipeline", "p1", "Pipeline P modifié (2)", Some("milieu"), "apres").await?;
+        db.assistant_journal_touch("t1", "agent", "a1", "Agent A créé", None, "{a}").await?;
+        db.assistant_journal_touch("t1", "agent", "a1", "Agent A créé", Some("ignoré"), "{a2}").await?;
+        let j = db.assistant_journal("t1").await?;
+        assert_eq!(j.len(), 2, "une ligne par élément");
+        assert_eq!((j[0].entity_id.as_str(), j[0].action.as_str(), j[0].before.as_deref(), j[0].after.as_str()), ("p1", "modified", Some("avant"), "apres"));
+        assert_eq!((j[1].entity_id.as_str(), j[1].action.as_str(), j[1].before.as_deref(), j[1].after.as_str()), ("a1", "created", None, "{a2}"));
+        assert_eq!(j[0].label, "Pipeline P modifié (2)");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_journal_lists_changes_in_order_and_counts_them() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        for (i, id) in ["x", "y", "z"].iter().enumerate() {
+            db.assistant_journal_touch("t1", "agent", id, "l", None, &format!("{i}")).await?;
+        }
+        db.assistant_journal_touch("t2", "skill", "k", "l", None, "{}").await?;
+        assert_eq!(db.assistant_journal("t1").await?.iter().map(|c| c.entity_id.clone()).collect::<Vec<_>>(), ["x", "y", "z"]);
+        let counts = db.assistant_journal_counts(&["t1".into(), "t2".into(), "t3".into()]).await?;
+        assert_eq!((counts.get("t1"), counts.get("t2"), counts.get("t3")), (Some(&3), Some(&1), None));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_turn_can_be_marked_undone() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
+        db.assistant_turn_append(&s.id, "assistant", "fait", Some("t1"), false).await?;
+        assert!(!db.assistant_turns(&s.id).await?[0].undone);
+        db.assistant_turn_mark_undone(&s.id, "t1").await?;
+        assert!(db.assistant_turns(&s.id).await?[0].undone);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn running_task_can_be_set_and_cleared() -> crate::DbResult<()> {
         let db = Db::open_in_memory().await?;
-        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
         db.assistant_session_set_running(&s.id, Some("t1")).await?;
         assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task.as_deref(), Some("t1"));
         db.assistant_session_set_running(&s.id, None).await?;

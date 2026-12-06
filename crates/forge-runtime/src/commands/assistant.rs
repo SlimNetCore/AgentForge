@@ -90,14 +90,25 @@ pub async fn assistant_session_get(state: &Runtime, session_id: String, owner: O
     Ok(SessionWithTurns { session, turns })
 }
 
-pub async fn assistant_session_create(state: &Runtime, provider: LlmProvider, model: String, owner: Option<String>) -> CommandResult<AssistantSession> {
-    Ok(state.db.assistant_session_create(&owner_of(owner), &provider_name(provider), model.trim()).await?)
+/// `ask`, `auto` ou `plan` ; autre chose est refusé.
+fn valid_mode(mode: &str) -> CommandResult<&str> {
+    match mode {
+        "ask" | "auto" | "plan" => Ok(mode),
+        _ => Err(CommandError::Invalid("mode inconnu (ask, auto ou plan)".into())),
+    }
 }
 
-pub async fn assistant_session_update(state: &Runtime, session_id: String, title: Option<String>, provider: Option<LlmProvider>, model: Option<String>, owner: Option<String>) -> CommandResult<AssistantSession> {
+/// Sans mode demandé : `auto` (en équipe, `team_rules` impose `ask` quand rien n'est précisé).
+pub async fn assistant_session_create(state: &Runtime, provider: LlmProvider, model: String, mode: Option<String>, owner: Option<String>) -> CommandResult<AssistantSession> {
+    let mode = valid_mode(mode.as_deref().unwrap_or("auto"))?;
+    Ok(state.db.assistant_session_create(&owner_of(owner), &provider_name(provider), model.trim(), mode).await?)
+}
+
+pub async fn assistant_session_update(state: &Runtime, session_id: String, title: Option<String>, provider: Option<LlmProvider>, model: Option<String>, mode: Option<String>, owner: Option<String>) -> CommandResult<AssistantSession> {
     let owner = owner_of(owner);
     let provider = provider.map(provider_name);
-    state.db.assistant_session_update(&session_id, &owner, title.as_deref().map(str::trim), provider.as_deref(), model.as_deref().map(str::trim)).await?;
+    let mode = mode.as_deref().map(valid_mode).transpose()?;
+    state.db.assistant_session_update(&session_id, &owner, title.as_deref().map(str::trim), provider.as_deref(), model.as_deref().map(str::trim), mode).await?;
     Ok(state.db.assistant_session_get(&session_id, &owner).await?)
 }
 
@@ -113,8 +124,8 @@ pub async fn assistant_session_delete(state: &Runtime, session_id: String, owner
 
 pub async fn assistant_session_import(state: &Runtime, provider: LlmProvider, model: String, title: String, turns: Vec<ImportedTurn>, owner: Option<String>) -> CommandResult<AssistantSession> {
     let owner = owner_of(owner);
-    let session = state.db.assistant_session_create(&owner, &provider_name(provider), model.trim()).await?;
-    state.db.assistant_session_update(&session.id, &owner, Some(title.trim()), None, None).await?;
+    let session = state.db.assistant_session_create(&owner, &provider_name(provider), model.trim(), "auto").await?;
+    state.db.assistant_session_update(&session.id, &owner, Some(title.trim()), None, None, None).await?;
     for t in turns.iter().filter(|t| matches!(t.role.as_str(), "user" | "assistant")) {
         state.db.assistant_turn_append(&session.id, &t.role, &t.content, None, t.error).await?;
     }
@@ -144,7 +155,7 @@ pub async fn assistant_send(state: &Runtime, session_id: String, message: String
     state.db.assistant_turn_append(&session.id, "user", message.trim(), None, false).await?;
     if session.title.is_empty() {
         let title: String = message.trim().chars().take(60).collect();
-        state.db.assistant_session_update(&session.id, &session.owner, Some(&title), None, None).await?;
+        state.db.assistant_session_update(&session.id, &session.owner, Some(&title), None, None, None).await?;
     }
     let agent = Agent {
         version: 1,
@@ -205,7 +216,7 @@ mod tests {
     }
 
     fn turn(role: &str, content: &str, error: bool) -> forge_db::assistant::AssistantTurn {
-        forge_db::assistant::AssistantTurn { id: String::new(), session_id: String::new(), seq: 0, role: role.into(), content: content.into(), task_id: None, error, created_at: chrono::Utc::now() }
+        forge_db::assistant::AssistantTurn { id: String::new(), session_id: String::new(), seq: 0, role: role.into(), content: content.into(), task_id: None, error, undone: false, created_at: chrono::Utc::now() }
     }
 
     #[test]

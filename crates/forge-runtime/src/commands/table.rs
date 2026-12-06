@@ -121,8 +121,8 @@ commands! {
     Read state lab::agent_badges();
     Read state assistant::assistant_session_list(owner: Option<String>);
     Read state assistant::assistant_session_get(session_id: String, owner: Option<String>);
-    Edit state assistant::assistant_session_create(provider: forge_core::models::LlmProvider, model: String, owner: Option<String>);
-    Edit state assistant::assistant_session_update(session_id: String, title: Option<String>, provider: Option<forge_core::models::LlmProvider>, model: Option<String>, owner: Option<String>);
+    Edit state assistant::assistant_session_create(provider: forge_core::models::LlmProvider, model: String, mode: Option<String>, owner: Option<String>);
+    Edit state assistant::assistant_session_update(session_id: String, title: Option<String>, provider: Option<forge_core::models::LlmProvider>, model: Option<String>, mode: Option<String>, owner: Option<String>);
     Edit state assistant::assistant_session_delete(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_import(provider: forge_core::models::LlmProvider, model: String, title: String, turns: Vec<assistant::ImportedTurn>, owner: Option<String>);
     Edit state assistant::assistant_send(session_id: String, message: String, owner: Option<String>);
