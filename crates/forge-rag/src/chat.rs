@@ -34,6 +34,115 @@ pub struct Citation {
 pub struct ChatScope<'a> {
     pub files: &'a [String],
     pub wide: bool,
+    /// Bases choisies pour cette question (vide = toutes celles de l'agent). Jamais plus larges que l'accès de l'agent.
+    pub kbs: &'a [String],
+    /// Re-classe les extraits avec le modèle (une requête de plus) : meilleure précision, un peu plus lent.
+    pub rerank: bool,
+}
+
+/// Bases réellement interrogées : celles de l'agent, réduites aux bases choisies si l'on en a choisi. Un identifiant
+/// que l'agent ne peut pas interroger est ignoré ; il n'élargit jamais l'accès.
+pub fn effective_kbs(accessible: &[String], wanted: &[String]) -> Vec<String> {
+    if wanted.is_empty() {
+        return accessible.to_vec();
+    }
+    accessible.iter().filter(|id| wanted.contains(id)).cloned().collect()
+}
+
+/// Deux extraits de la même base et du même fichier dont les lignes se touchent ou se chevauchent.
+fn touches(a: &Hit, b: &Hit) -> bool {
+    a.kb_id == b.kb_id && a.path == b.path && a.start_line <= b.end_line + 1 && b.start_line <= a.end_line + 1
+}
+
+/// Un seul extrait continu à partir de deux qui se touchent : les lignes communes ne sont pas répétées.
+fn join(a: &Hit, b: &Hit) -> Hit {
+    let (first, second) = if a.start_line <= b.start_line { (a, b) } else { (b, a) };
+    let skip = usize::try_from((first.end_line - second.start_line + 1).max(0)).unwrap_or(0);
+    let mut content = first.content.clone();
+    let tail: Vec<&str> = second.content.lines().skip(skip).collect();
+    if !tail.is_empty() {
+        content.push('\n');
+        content.push_str(&tail.join("\n"));
+    }
+    Hit { kb_id: a.kb_id.clone(), path: a.path.clone(), start_line: first.start_line.min(second.start_line), end_line: first.end_line.max(second.end_line), content, distance: a.distance.min(b.distance) }
+}
+
+/// Fusionne les extraits d'un même fichier (et d'une même base) dont les lignes se touchent ou se chevauchent : le
+/// modèle lit un passage continu au lieu de morceaux répétés. L'ordre de pertinence est conservé (un extrait fusionné
+/// prend la place de son meilleur membre) et la meilleure distance est gardée.
+pub fn merge_hits(hits: Vec<Hit>) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+    for h in hits {
+        let mut current = h;
+        let mut slot: Option<usize> = None;
+        // Un extrait fusionné peut à son tour toucher un autre déjà gardé : on recommence jusqu'à stabilité.
+        while let Some(pos) = out.iter().position(|o| touches(o, &current)) {
+            let other = out.remove(pos);
+            current = join(&other, &current);
+            slot = Some(slot.map_or(pos, |s| s.min(pos)));
+        }
+        match slot {
+            Some(p) => out.insert(p.min(out.len()), current),
+            None => out.push(current),
+        }
+    }
+    out
+}
+
+/// Scores de pertinence (0 à 10) lus dans la réponse du modèle : un tableau JSON, ou une ligne par extrait
+/// (`1: 7`, `[2] 4`, `3) 9`). `None` si la réponse est inutilisable (mauvais nombre, hors bornes, texte libre).
+pub fn parse_scores(raw: &str, n: usize) -> Option<Vec<u8>> {
+    let trimmed = raw.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let valid = |v: Vec<u8>| (v.len() == n && v.iter().all(|s| *s <= 10)).then_some(v);
+    if let Ok(values) = serde_json::from_str::<Vec<i64>>(trimmed) {
+        return valid(values.into_iter().map(|v| u8::try_from(v).unwrap_or(u8::MAX)).collect());
+    }
+    let mut scores: Vec<Option<u8>> = vec![None; n];
+    for line in trimmed.lines() {
+        let digits = |t: &str| -> (Option<usize>, String) {
+            let num: String = t.chars().take_while(char::is_ascii_digit).collect();
+            (num.parse().ok(), t[num.len()..].to_owned())
+        };
+        let cleaned = line.trim().trim_start_matches(['[', '(']);
+        let (index, rest) = digits(cleaned);
+        let rest = rest.trim_start_matches([']', ')', ':', '.', '-', '=', ' ']).to_owned();
+        let (score, _) = digits(&rest);
+        if let (Some(i), Some(sc)) = (index, score)
+            && (1..=n).contains(&i)
+        {
+            scores[i - 1] = u8::try_from(sc).ok();
+        }
+    }
+    valid(scores.into_iter().collect::<Option<Vec<u8>>>()?)
+}
+
+/// Score minimal pour garder un extrait au re-classement.
+const RERANK_KEEP: u8 = 3;
+const RERANK_SYSTEM: &str = "Tu notes la pertinence d'extraits de documents pour répondre à une question. Réponds uniquement par un tableau JSON d'entiers de 0 (hors sujet) à 10 (répond directement), un par extrait, dans l'ordre. Aucun autre texte.";
+
+/// Re-classe les extraits avec le modèle : écarte ceux qui ne répondent pas à la question, trie les autres du plus au
+/// moins pertinent (à égalité, l'ordre d'origine). Tout échec (erreur, délai de 60 s, réponse inutilisable) rend les
+/// extraits inchangés : le re-classement ne fait jamais échouer une question.
+pub async fn rerank(llm: &dyn LlmClient, model: &str, question: &str, hits: Vec<Hit>) -> Vec<Hit> {
+    if hits.len() < 2 {
+        return hits;
+    }
+    let mut prompt = format!("Question : {question}\n\nExtraits :\n");
+    for (i, h) in hits.iter().enumerate() {
+        prompt.push_str(&format!("[{}] {}\n{}\n\n", i + 1, h.path, h.content.chars().take(500).collect::<String>()));
+    }
+    let req = ChatRequest { model: model.to_owned(), temperature: 0.0, messages: vec![ChatMessage::system(RERANK_SYSTEM), ChatMessage::user(prompt)], tools: vec![] };
+    let Ok(Ok(resp)) = tokio::time::timeout(std::time::Duration::from_secs(60), llm.chat(req)).await else {
+        tracing::warn!("rerank failed; keeping the original order");
+        return hits;
+    };
+    let Some(scores) = parse_scores(&resp.content, hits.len()) else {
+        tracing::warn!("rerank answer unusable; keeping the original order");
+        return hits;
+    };
+    let mut scored: Vec<(u8, usize, Hit)> = hits.into_iter().enumerate().map(|(i, h)| (scores[i], i, h)).filter(|(sc, _, _)| *sc >= RERANK_KEEP).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, h)| h).collect()
 }
 
 /// Événements streamés vers l'UI (Tauri Channel).
@@ -155,8 +264,15 @@ impl RagEngine {
         scope: ChatScope<'_>,
         events: &UnboundedSender<ChatEvent>,
     ) -> RagResult<String> {
-        let kb_ids: Vec<String> =
-            self.db.knowledge_bases_for_agent(&agent.id).await?.into_iter().map(|kb| kb.id).collect();
+        let accessible: Vec<String> = self.db.knowledge_bases_for_agent(&agent.id).await?.into_iter().map(|kb| kb.id).collect();
+        let kb_ids = effective_kbs(&accessible, scope.kbs);
+        if kb_ids.is_empty() && !scope.kbs.is_empty() {
+            // Des bases ont été choisies mais l'agent n'en interroge aucune : réponse franche, sans appeler le modèle.
+            let _ = events.send(ChatEvent::Sources { citations: Vec::new() });
+            let text = "Aucune des bases choisies n'est interrogeable par cet agent : choisissez-en d'autres.".to_owned();
+            let _ = events.send(ChatEvent::Delta { text: text.clone() });
+            return Ok(text);
+        }
         // Une question de suivi (« et pour la prod ? ») se cherche mal telle quelle : on la réécrit d'abord en question autonome.
         let mut query = question.to_owned();
         if !history.is_empty() {
@@ -172,7 +288,13 @@ impl RagEngine {
                 Err(e) => tracing::warn!(error = %e, "question rewrite failed; using the original question"),
             }
         }
-        let hits = self.search_in(&kb_ids, &query, if scope.wide { TOP_K_WIDE } else { TOP_K }, scope.files).await?;
+        let k = if scope.wide { TOP_K_WIDE } else { TOP_K };
+        // Re-classement demandé : on cherche plus large, puis le modèle trie et écarte ; les extraits voisins sont fusionnés.
+        let mut hits = merge_hits(self.search_in(&kb_ids, &query, if scope.rerank { k * 2 } else { k }, scope.files).await?);
+        if scope.rerank {
+            hits = rerank(llm, &agent.model, &query, hits).await;
+            hits.truncate(k);
+        }
         let _ = events.send(ChatEvent::Sources { citations: citations(&hits) });
 
         let mut messages = vec![ChatMessage::system(system_prompt(agent, &hits))];
@@ -245,5 +367,99 @@ mod tests {
         let history: Vec<ChatMessage> = (0..10).map(|i| if i % 2 == 0 { ChatMessage::user(format!("q{i}")) } else { ChatMessage::assistant(format!("r{i}"), vec![]) }).collect();
         let p = rewrite_prompt(&history, "et ensuite ?");
         assert!(!p.contains("q0") && p.contains("q4") && p.contains("r9") && p.ends_with("Dernière question : et ensuite ?"));
+    }
+
+    // --- Fusion des extraits voisins et re-classement ---
+
+    use super::{merge_hits, parse_scores, rerank};
+    use crate::store::Hit;
+    use async_trait::async_trait;
+    use forge_core::llm::{ChatRequest, ChatResponse, LlmClient};
+    use forge_core::{CoreError, CoreResult};
+
+    fn hit(kb: &str, path: &str, start: i64, end: i64, distance: f64) -> Hit {
+        let content = (start..=end).map(|n| format!("l{n}")).collect::<Vec<_>>().join("
+");
+        Hit { kb_id: kb.into(), path: path.into(), start_line: start, end_line: end, content, distance }
+    }
+
+    #[test]
+    fn adjacent_hits_of_one_file_are_merged_and_keep_their_line_range() {
+        let merged = merge_hits(vec![hit("k", "a.rs", 1, 10, 0.2), hit("k", "a.rs", 8, 15, 0.4), hit("k", "a.rs", 16, 20, 0.5)]);
+        assert_eq!(merged.len(), 1);
+        let m = &merged[0];
+        assert_eq!((m.start_line, m.end_line), (1, 20), "chevauchement (8-10) et contiguïté (15|16) fusionnés");
+        assert_eq!(m.content.lines().count(), 20, "les lignes communes ne sont pas répétées");
+        assert!((m.distance - 0.2).abs() < f64::EPSILON, "la meilleure distance est gardée");
+        assert!(m.content.starts_with("l1
+") && m.content.ends_with("l20"));
+    }
+
+    #[test]
+    fn hits_of_different_files_or_bases_are_never_merged() {
+        let hits = vec![hit("k", "a.rs", 1, 10, 0.1), hit("k", "b.rs", 1, 10, 0.2), hit("autre", "a.rs", 1, 10, 0.3), hit("k", "a.rs", 40, 50, 0.4)];
+        assert_eq!(merge_hits(hits).len(), 4, "même fichier mais lignes éloignées : séparés aussi");
+    }
+
+    #[test]
+    fn merging_keeps_the_relevance_order() {
+        let merged = merge_hits(vec![hit("k", "b.rs", 1, 5, 0.1), hit("k", "a.rs", 1, 10, 0.2), hit("k", "c.rs", 1, 5, 0.3), hit("k", "a.rs", 9, 12, 0.35)]);
+        let order: Vec<&str> = merged.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(order, ["b.rs", "a.rs", "c.rs"], "a.rs garde la place de son meilleur extrait");
+    }
+
+    #[test]
+    fn scores_are_read_from_json_or_lines_and_bad_input_is_refused() {
+        assert_eq!(parse_scores("[8, 2, 10]", 3), Some(vec![8, 2, 10]));
+        assert_eq!(parse_scores("```json
+[0,5]
+```", 2), Some(vec![0, 5]));
+        assert_eq!(parse_scores("1: 7
+2: 3
+3) 9", 3), Some(vec![7, 3, 9]));
+        assert_eq!(parse_scores("[1] 4
+[2] 6", 2), Some(vec![4, 6]));
+        assert_eq!(parse_scores("[8, 2]", 3), None, "mauvais nombre");
+        assert_eq!(parse_scores("[8, 20, 1]", 3), None, "hors bornes");
+        assert_eq!(parse_scores("je ne sais pas", 2), None);
+        assert_eq!(parse_scores("", 1), None);
+    }
+
+    struct Fixed(Result<String, String>);
+    #[async_trait]
+    impl LlmClient for Fixed {
+        async fn chat(&self, _: ChatRequest) -> CoreResult<ChatResponse> {
+            match &self.0 {
+                Ok(text) => Ok(ChatResponse { content: text.clone(), tool_calls: vec![] }),
+                Err(e) => Err(CoreError::Llm(e.clone())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_reranker_keeps_the_original_hits() {
+        let hits = vec![hit("k", "a.rs", 1, 5, 0.1), hit("k", "b.rs", 1, 5, 0.2)];
+        for llm in [Fixed(Err("panne".into())), Fixed(Ok("n'importe quoi".into())), Fixed(Ok("[1]".into()))] {
+            let kept = rerank(&llm, "m", "question", hits.clone()).await;
+            assert_eq!(kept.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["a.rs", "b.rs"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn rerank_drops_irrelevant_hits_and_orders_the_rest() {
+        let hits = vec![hit("k", "a.rs", 1, 5, 0.1), hit("k", "b.rs", 1, 5, 0.2), hit("k", "c.rs", 1, 5, 0.3), hit("k", "d.rs", 1, 5, 0.4)];
+        let kept = rerank(&Fixed(Ok("[2, 9, 3, 9]".into())), "m", "question", hits.clone()).await;
+        assert_eq!(kept.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["b.rs", "d.rs", "c.rs"], "score 2 écarté ; à égalité l'ordre d'origine");
+        let none = rerank(&Fixed(Ok("[0, 1, 2, 0]".into())), "m", "question", hits).await;
+        assert!(none.is_empty(), "rien de pertinent : aucun extrait, la réponse le dira");
+    }
+
+    #[test]
+    fn chosen_bases_never_widen_what_the_agent_may_query() {
+        let mine = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(super::effective_kbs(&mine, &[]), mine, "aucun choix : tout");
+        assert_eq!(super::effective_kbs(&mine, &["b".to_owned()]), ["b"]);
+        assert_eq!(super::effective_kbs(&mine, &["b".to_owned(), "étrangère".to_owned()]), ["b"], "l'identifiant étranger est ignoré");
+        assert!(super::effective_kbs(&mine, &["étrangère".to_owned()]).is_empty());
     }
 }
