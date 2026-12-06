@@ -4,6 +4,7 @@ import type { Channel } from '@tauri-apps/api/core'
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 
+import type { AssistantSession, AssistantTurn } from './api'
 import type {
   IndexProgress,
   AgentStep,
@@ -142,6 +143,15 @@ function step(taskId: string, agentId: string, kind: string, content: string, na
 }
 
 const bus = (e: BusEvent) => emit('forge:event', e)
+
+/** Conversations de l'Assistant (aperçu : en mémoire). */
+const assistant = { sessions: [] as AssistantSession[], turns: {} as Record<string, AssistantTurn[]> }
+const addTurn = (sessionId: string, role: 'user' | 'assistant', content: string, taskId: string | null, error = false) => {
+  const list = (assistant.turns[sessionId] ??= [])
+  list.push({ id: nid('turn'), session_id: sessionId, seq: list.length + 1, role, content, task_id: taskId, error, created_at: now() })
+  const s = assistant.sessions.find((x) => x.id === sessionId)
+  if (s) s.updated_at = now()
+}
 
 /** Simule l'exécution d'un pipeline en parcourant ses arêtes. */
 async function simulateRun(task: Task) {
@@ -285,15 +295,48 @@ Tâche : $ARGUMENTS
 ` },
     ]
     case 'package_preview': return JSON.stringify({ format: 'agentforge-pipeline', version: 1 }, null, 2)
+    case 'assistant_session_list': return [...assistant.sessions].sort((x, y) => y.updated_at.localeCompare(x.updated_at))
+    case 'assistant_session_get': {
+      const session = assistant.sessions.find((x) => x.id === a.sessionId)
+      if (!session) throw 'introuvable'
+      return { session, turns: assistant.turns[session.id] ?? [] }
+    }
+    case 'assistant_session_create':
+    case 'assistant_session_import': {
+      const s: AssistantSession = { id: nid('as'), owner: '', title: (a.title as string | undefined) ?? '', provider: a.provider as AssistantSession['provider'], model: a.model as string, running_task: null, created_at: now(), updated_at: now() }
+      assistant.sessions.push(s)
+      for (const t of (a.turns as { role: 'user' | 'assistant'; content: string; error: boolean }[] | undefined) ?? []) addTurn(s.id, t.role, t.content, null, t.error)
+      return s
+    }
+    case 'assistant_session_update': {
+      const s = assistant.sessions.find((x) => x.id === a.sessionId)
+      if (!s) throw 'introuvable'
+      if (typeof a.title === 'string') s.title = a.title
+      if (typeof a.provider === 'string') s.provider = a.provider as AssistantSession['provider']
+      if (typeof a.model === 'string') s.model = a.model
+      return s
+    }
+    case 'assistant_session_delete': assistant.sessions = assistant.sessions.filter((x) => x.id !== a.sessionId); delete assistant.turns[a.sessionId as string]; return null
     case 'assistant_send': {
+      const s = assistant.sessions.find((x) => x.id === a.sessionId)
+      if (!s) throw 'introuvable'
+      if (s.running_task) throw 'L’Assistant travaille encore sur le message précédent.'
       const t: Task = { id: nid('t'), pipeline_id: null, agent_id: null, title: 'Assistant', external_ref: null, status: 'running', input: { input: a.message }, output: null, error: null, created_at: now(), finished_at: null }
       db.tasks.unshift(t)
+      addTurn(s.id, 'user', a.message as string, null)
+      if (!s.title) s.title = (a.message as string).slice(0, 60)
+      s.running_task = t.id
       void (async () => {
-        await sleep(800)
         const out = 'Voici une réponse de démonstration (mode aperçu).'
+        for (const word of out.split(' ')) {
+          await sleep(250)
+          await bus({ type: 'delta', task_id: t.id, agent_id: 'platform-assistant', text: `${word} ` })
+        }
         t.status = 'succeeded'
         t.output = { outputs: { Assistant: out } }
         t.finished_at = now()
+        addTurn(s.id, 'assistant', out, t.id)
+        s.running_task = null
         await bus({ type: 'task_finished', task_id: t.id, status: 'succeeded' })
       })()
       return t

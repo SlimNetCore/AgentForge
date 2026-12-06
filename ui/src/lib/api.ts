@@ -120,6 +120,30 @@ export interface PromptPreview {
   variables: { name: string; description: string }[]
 }
 
+/** Conversation avec l'Assistant. */
+export interface AssistantSession {
+  id: string
+  owner: string
+  title: string
+  provider: LlmProvider
+  model: string
+  /** Tâche du tour en cours, s'il y en a un. */
+  running_task: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AssistantTurn {
+  id: string
+  session_id: string
+  seq: number
+  role: 'user' | 'assistant'
+  content: string
+  task_id: string | null
+  error: boolean
+  created_at: string
+}
+
 /** Membre d'un espace d'équipe. */
 export interface TeamMember {
   id: string
@@ -189,8 +213,15 @@ export const api = {
   // Tâches & dashboard
   taskList: (limit = 100) => invoke<Task[]>('task_list', { limit }),
   workspaceFile: (path: string, taskId?: string) => invoke<{ mime: string; data: string; size: number }>('workspace_file', { path, taskId: taskId ?? null }),
-  assistantSend: (provider: LlmProvider, model: string, history: { role: string; content: string }[], message: string) =>
-    invoke<Task>('assistant_send', { provider, model, history, message }),
+  assistantSessionList: () => invoke<AssistantSession[]>('assistant_session_list'),
+  assistantSessionGet: (sessionId: string) => invoke<{ session: AssistantSession; turns: AssistantTurn[] }>('assistant_session_get', { sessionId }),
+  assistantSessionCreate: (provider: LlmProvider, model: string) => invoke<AssistantSession>('assistant_session_create', { provider, model }),
+  assistantSessionUpdate: (sessionId: string, patch: { title?: string; provider?: LlmProvider; model?: string }) =>
+    invoke<AssistantSession>('assistant_session_update', { sessionId, title: patch.title ?? null, provider: patch.provider ?? null, model: patch.model ?? null }),
+  assistantSessionDelete: (sessionId: string) => invoke<null>('assistant_session_delete', { sessionId }),
+  assistantSessionImport: (provider: LlmProvider, model: string, title: string, turns: { role: string; content: string; error: boolean }[]) =>
+    invoke<AssistantSession>('assistant_session_import', { provider, model, title, turns }),
+  assistantSend: (sessionId: string, message: string) => invoke<Task>('assistant_send', { sessionId, message }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
   /** Prompt système tel qu'il serait envoyé pour cet agent (brouillon compris), découpé par origine. */
   promptPreview: (agent: Agent, pipelineId: string | null, input: string | null) => invoke<PromptPreview>('prompt_preview', { agent, pipelineId, input }),
