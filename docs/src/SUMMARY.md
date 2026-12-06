@@ -15,6 +15,7 @@
 - [Suivi, budget et évaluation](suivi.md)
 - [Export, import et sauvegardes](export-import.md)
 - [Le mode serveur (sans interface, Docker)](serveur.md)
+- [L'espace d'équipe (travailler à plusieurs)](equipe.md)
 
 # Tutoriels
 

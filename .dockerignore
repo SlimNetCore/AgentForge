@@ -1,6 +1,6 @@
 target
 .git
-ui
+ui/dist
 docs
 e2e-resultat
 **/node_modules

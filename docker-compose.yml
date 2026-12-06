@@ -4,6 +4,14 @@
 #   ANTHROPIC_API_KEY=...
 #
 # puis : docker compose up -d --build
+#
+# Espace d'équipe (plusieurs personnes, depuis Internet) : ajoutez à .env
+#
+#   AGENTFORGE_SETUP_TOKEN=jeton-pour-creer-le-premier-compte
+#   AGENTFORGE_MASTER_KEY=longue-chaine-qui-chiffre-les-cles-saisies-dans-l-interface
+#   AGENTFORGE_DOMAIN=agentforge.monequipe.fr
+#
+# puis : docker compose --profile https up -d --build   (HTTPS automatique par Caddy ; ports 80 et 443 ouverts)
 services:
   agentforge:
     build: .
@@ -16,9 +24,30 @@ services:
       AGENTFORGE_API_KEY: ${AGENTFORGE_API_KEY:?definissez AGENTFORGE_API_KEY dans .env}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AGENTFORGE_SETUP_TOKEN: ${AGENTFORGE_SETUP_TOKEN:-}
+      AGENTFORGE_MASTER_KEY: ${AGENTFORGE_MASTER_KEY:-}
       # Jetons des connecteurs, au besoin : AGENTFORGE_SECRET_CONNECTOR_GITHUB, _GITLAB, _JIRA…
       # Fuseau des planifications « à heure fixe ».
       TZ: ${TZ:-Europe/Paris}
     volumes:
       # Doit contenir agentforge.db (copie de la base de l'application de bureau).
       - ./serveur-data:/data
+
+  # HTTPS pour un espace d'équipe : certificat obtenu et renouvelé automatiquement pour AGENTFORGE_DOMAIN.
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${AGENTFORGE_DOMAIN:-localhost} --to agentforge:8788
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - agentforge
+
+volumes:
+  caddy-data:
+  caddy-config:
