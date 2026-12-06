@@ -17,6 +17,10 @@ pub struct AssistantSession {
     pub model: String,
     /// `ask` (demander avant chaque modification), `auto` (agir seul) ou `plan` (lire seulement).
     pub mode: String,
+    /// Résumé des tours les plus anciens (vide tant que l'historique tient dans le contexte).
+    pub summary: String,
+    /// Numéro (`seq`) du dernier tour couvert par le résumé.
+    pub summary_upto: i64,
     /// Tâche du tour en cours, s'il y en a un.
     pub running_task: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -63,6 +67,8 @@ fn session_row(r: &SqliteRow) -> DbResult<AssistantSession> {
         provider: r.try_get("provider")?,
         model: r.try_get("model")?,
         mode: r.try_get("mode")?,
+        summary: r.try_get("summary")?,
+        summary_upto: r.try_get("summary_upto")?,
         running_task: r.try_get("running_task")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
@@ -162,6 +168,12 @@ impl Db {
     /// effacer le suivant.
     pub async fn assistant_session_clear_running(&self, id: &str, task_id: &str) -> DbResult<()> {
         sqlx::query("UPDATE assistant_sessions SET running_task = NULL WHERE id = ? AND running_task = ?").bind(id).bind(task_id).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// Enregistre le résumé des tours jusqu'au numéro `upto`. Usage interne (propriétaire déjà vérifié).
+    pub async fn assistant_session_set_summary(&self, id: &str, summary: &str, upto: i64) -> DbResult<()> {
+        sqlx::query("UPDATE assistant_sessions SET summary = ?, summary_upto = ? WHERE id = ?").bind(summary).bind(upto).bind(id).execute(self.pool()).await?;
         Ok(())
     }
 
@@ -350,6 +362,17 @@ mod tests {
         // Sans mode fourni, il ne bouge pas.
         db.assistant_session_update(&s.id, "sara", Some("Titre"), None, None, None).await?;
         assert_eq!(db.assistant_session_get(&s.id, "sara").await?.mode, "plan");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_summary_is_stored_with_the_last_turn_it_covers() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("", "ollama", "m", "auto").await?;
+        assert_eq!((s.summary.as_str(), s.summary_upto), ("", 0));
+        db.assistant_session_set_summary(&s.id, "S", 4).await?;
+        let got = db.assistant_session_get(&s.id, "").await?;
+        assert_eq!((got.summary.as_str(), got.summary_upto), ("S", 4));
         Ok(())
     }
 
