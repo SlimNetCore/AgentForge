@@ -18,7 +18,29 @@ Les conversations sont enregistrées **par l'application ou le serveur**, pas pa
 
 Sur un espace d'équipe, chaque membre ne voit **que ses propres conversations** dans cette rubrique. Attention : une demande à l'Assistant est aussi une exécution, qui apparaît dans le *Suivi des agents* comme les autres exécutions de l'espace (avec ce qui lui a été demandé) ; ne lui confiez pas ce que vos collègues ne doivent pas lire. L'ancienne conversation gardée dans le navigateur est reprise automatiquement comme première conversation.
 
-> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions et la file d'attente. Les modes de permission (demander avant de modifier), l'avant/après, les points de retour, les mentions `@` et commandes `/`, l'aperçu en direct et le partage de conversation arrivent ensuite.
+## Modes : qui décide des modifications
+
+Chaque conversation a un **mode**, choisi en haut de la page (modifiable à tout moment, même pendant un tour) :
+
+| Mode | Ce que fait l'Assistant |
+|---|---|
+| **Demander** | Avant chaque modification (créer un agent, un skill ou un pipeline, ajouter un agent, relier, changer le mode d'un pipeline), une carte vous montre ce qu'il veut faire et ses arguments : **Autoriser**, **Refuser** (avec une raison facultative que l'Assistant lira) ou **Autoriser tout dans cette conversation** (passe la conversation en « Accepter »). Un refus ne crée rien et l'Assistant en est informé. Lire (inventaire, description d'un pipeline) ne demande rien. |
+| **Accepter les modifications** | Il agit seul. |
+| **Plan seulement** | Il lit et propose, **sans aucun outil qui modifie** : ni agents ou pipelines, ni fichiers, commandes ou git. Il décrit ce qu'il ferait et attend votre accord. |
+
+Par défaut, une conversation d'**équipe** démarre en « Demander » ; en **local**, en « Accepter ». Les conversations créées avant cette version sont en « Accepter ». Passer en « Accepter » pendant qu'une demande attend ne la résout pas : répondez-lui, ou utilisez « Autoriser tout ». Passer en « Plan seulement » pendant un tour refuse les modifications suivantes.
+
+Sur un espace d'équipe, **seul le membre dont l'Assistant travaille répond à ses demandes d'accord**, change le mode de sa conversation ou annule ses tours.
+
+## Annuler un tour
+
+Sous chaque réponse qui a créé ou modifié quelque chose, **Annuler ces changements (N)** liste les changements puis remet la plateforme comme avant ce tour : ce que l'Assistant a créé (agents, skills, pipelines) est supprimé, la structure d'un pipeline qu'il a modifié est restaurée. Un tour ne s'annule qu'une fois.
+
+Ce que quelqu'un d'autre a changé depuis n'est **jamais écrasé** : l'élément est laissé tel quel et le compte rendu le signale (par exemple un agent créé par l'Assistant puis ajouté par un collègue dans son pipeline, ou un pipeline complété depuis). Le journal garde l'état d'avant, jamais de secret.
+
+**Ce que l'annulation ne couvre pas** : les fichiers écrits et les commandes lancées par l'Assistant, l'attribution d'un skill à un agent qui existait déjà, la disposition des nœuds dans le Studio, et un pipeline que l'Assistant a **lancé**.
+
+> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions, la file d'attente, les modes de permission et le retour en arrière. Les mentions `@` et commandes `/`, l'aperçu en direct, la barre d'état (coût, contexte, résumé automatique) et le partage de conversation arrivent ensuite.
 
 ## Ce que l'assistant sait construire
 
