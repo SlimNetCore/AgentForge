@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, ChevronRight, Hammer, Send, Share2, Sparkles, Square, User, Workflow, X } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, Hammer, PanelRight, Send, Share2, Sparkles, Square, User, Workflow, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Markdown } from '@/components/chat/Markdown'
@@ -21,6 +21,8 @@ import { approvalsFor, type AssistantMode } from './approvals'
 import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
 import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, parseCommand, type Mention, type Trigger } from './composer'
 import { MentionMenu } from './MentionMenu'
+import { PipelinePreview } from './PipelinePreview'
+import { previewTarget } from './preview'
 import { SharedReader } from './SharedReader'
 import { splitSuggestions } from './suggestions'
 import { StatusBar } from './StatusBar'
@@ -212,6 +214,17 @@ export function AssistantView() {
     for (const s of [...earlier, ...liveSteps.filter((x) => x.task_id === runningTask)]) byId.set(s.id, s)
     return cardsFromSteps([...byId.values()])
   }, [earlier, liveSteps, runningTask])
+  // Aperçu : le dernier pipeline cité par l'Assistant dans cette conversation, relu à chaque action qui modifie.
+  const [previewName, setPreviewName] = useState<string | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(true)
+  const target = useMemo(() => previewTarget(cards), [cards])
+  useEffect(() => {
+    if (target) setPreviewName(target)
+  }, [target])
+  useEffect(() => {
+    setPreviewName(null)
+  }, [session?.id])
+  const previewTick = cards.filter((c) => c.result !== null && !READ_ONLY_TOOLS.has(c.name)).length + (runningTask ? 0 : 1000)
   // Demandes d'accord du tour en cours (mode « Demander ») : relues à chaque événement, et par sécurité toutes les secondes.
   useEffect(() => {
     if (!runningTask) {
@@ -470,6 +483,11 @@ ${message}` : message))
             <Switch checked={prefs.autoOpen} onCheckedChange={(v) => patchPrefs({ autoOpen: v })} />
             Ouvrir le pipeline construit
           </label>
+          {previewName && (
+            <Button size="sm" variant="outline" onClick={() => setPreviewOpen((o) => !o)} title={previewOpen ? 'Masquer l’aperçu du pipeline' : 'Afficher l’aperçu du pipeline'}>
+              <PanelRight className="size-3.5" /> Aperçu
+            </Button>
+          )}
           {inTeam && session && (
             <Button
               size="sm"
@@ -654,6 +672,7 @@ ${message}` : message))
         <StatusBar model={model} mode={mode} usage={usage} />
       </div>
       )}
+      {!viewingId && previewName && previewOpen && <PipelinePreview target={previewName} refreshKey={previewTick} onOpen={(p) => void openPipeline(p)} onClose={() => setPreviewOpen(false)} />}
     </div>
   )
 }

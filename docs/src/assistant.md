@@ -52,7 +52,17 @@ La barre sous la zone de saisie montre le modèle, le mode, les **jetons** et le
 
 Quand le contexte est plein à **70 %** et que la conversation compte plus de huit tours en attente, l'Assistant **résume les anciens messages** avec le modèle de la conversation (une fois par envoi), garde les six derniers tels quels et enregistre le résumé dans la conversation. Si le résumé échoue, la conversation continue avec l'historique tronqué comme avant.
 
-> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions, la file d'attente, les modes de permission, le retour en arrière, les mentions `@`, les commandes `/`, la barre d'état et le résumé automatique. L'aperçu en direct du pipeline en construction et le partage de conversation en lecture arrivent ensuite.
+## Aperçu du pipeline en construction
+
+Dès que l'Assistant crée un pipeline, y ajoute un agent ou le relie, un panneau **Aperçu** apparaît à droite (écrans assez larges) : le pipeline y est dessiné, de gauche à droite, et se met à jour à chaque action qui modifie quelque chose. Le bouton « Aperçu » de l'en-tête le masque ou le rouvre ; « Ouvrir dans le Studio » l'ouvre pour de bon. L'aperçu ne modifie rien. Si le pipeline visé a été supprimé, il l'indique au lieu d'afficher une erreur.
+
+## Partager une conversation (équipe)
+
+Sur un espace d'équipe, le bouton **Partager** de l'en-tête laisse vos collègues **lire** la conversation. Elle apparaît chez eux sous « Partagées avec moi » : ils la voient se dérouler (messages et actions du tour en cours, relus toutes les 3 secondes), sans pouvoir écrire, renommer, supprimer, annuler ni changer le mode. Ils ne voient pas le détail de vos changements. Cliquez de nouveau sur le bouton pour arrêter : la porte se ferme aussitôt.
+
+Un collègue peut **« Reprendre à mon compte »** : il obtient sa propre copie (le texte des messages, sans les erreurs, ni tâche en cours, ni résumé) en mode « Demander ». L'Assistant y agit ensuite avec **ses** droits, jamais avec les vôtres.
+
+> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions, la file d'attente, les modes de permission, le retour en arrière, les mentions `@`, les commandes `/`, la barre d'état, le résumé automatique, l'aperçu du pipeline et le partage en lecture. Il reste à venir : le chat des bases de connaissance et l'exécution avec l'abonnement de chaque membre.
 
 ## Ce que l'assistant sait construire
 

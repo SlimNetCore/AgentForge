@@ -378,6 +378,16 @@ Tâche : $ARGUMENTS
           else out = 'Action refusée : je n’ai rien modifié.'
         } else if (s.mode === 'auto') changes = 1
         else out = 'Plan : je créerais le pipeline « Démo » avec deux agents. Dites-moi si je peux y aller.'
+        // Une construction montre ses actions : l'aperçu du pipeline s'appuie dessus.
+        if (changes > 0 && db.pipelines[0]) {
+          const name = db.pipelines[0].name
+          for (const [tool, args] of [['create_pipeline', { name }], ['add_agent_to_pipeline', { pipeline: name, agent: 'Alice' }]] as const) {
+            await sleep(400)
+            await bus({ type: 'step', step: step(t.id, 'platform-assistant', 'tool_call', JSON.stringify(args), tool) })
+            await sleep(300)
+            await bus({ type: 'step', step: step(t.id, 'platform-assistant', 'observation', 'ok', tool) })
+          }
+        }
         for (const word of out.split(' ')) {
           await sleep(250)
           await bus({ type: 'delta', task_id: t.id, agent_id: 'platform-assistant', text: `${word} ` })
