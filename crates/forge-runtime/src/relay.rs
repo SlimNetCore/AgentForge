@@ -169,7 +169,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use forge_core::llm::{ChatMessage, ChatRequest, ChatResponse, LlmClient};
+    use forge_core::llm::{ChatMessage, ChatRequest, ChatResponse};
     use forge_db::Db;
     use forge_orchestrator::PersonalLlm;
     use serde_json::Value;
