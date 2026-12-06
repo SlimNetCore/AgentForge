@@ -216,13 +216,18 @@ pub fn find_packages(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-fn unique(taken: &HashSet<String>, name: &str) -> String {
+/// Nom libre : « X (import) » pour un import de fichier, « X (2) », « X (3)… » pour un import sur un espace d'équipe.
+fn unique(taken: &HashSet<String>, name: &str, numbered: bool) -> String {
     if !taken.contains(&name.to_lowercase()) {
         return name.to_owned();
     }
     let mut n = 1;
     loop {
-        let candidate = if n == 1 { format!("{name} (import)") } else { format!("{name} (import {n})") };
+        let candidate = match (numbered, n) {
+            (true, n) => format!("{name} ({})", n + 1),
+            (false, 1) => format!("{name} (import)"),
+            (false, n) => format!("{name} (import {n})"),
+        };
         if !taken.contains(&candidate.to_lowercase()) {
             return candidate;
         }
@@ -245,12 +250,25 @@ fn merge_by(existing: &mut Vec<Value>, incoming: Vec<Value>, key: &str) -> Vec<S
 
 /// Importe un paquet : tout est créé en double sécurité (jamais d'écrasement) ; les agents de même nom reçoivent « (import) ».
 pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mut ImportReport) -> CommandResult<()> {
-    use forge_core::models::Skill as SkillModel;
     let text = tokio::fs::read_to_string(path).await.map_err(|e| CommandError::Invalid(format!("{} : {e}", path.display())))?;
     let pkg: Package = serde_json::from_str(&text).map_err(|e| CommandError::Invalid(format!("paquet illisible ({}) : {e}", path.display())))?;
     if pkg.format != FORMAT {
         return Err(CommandError::Invalid(format!("{} n'est pas un paquet AgentForge", path.display())));
     }
+    import_parsed(state, pkg, report, false, &mut Created::default()).await
+}
+
+/// Ce qu'un import a créé, pour le défaire en cas d'échec.
+#[derive(Default)]
+struct Created {
+    skills: Vec<String>,
+    agents: Vec<String>,
+    pipelines: Vec<String>,
+}
+
+/// `shared` : import sur un espace d'équipe (noms numérotés, aucun réglage global touché).
+async fn import_parsed(state: &Runtime, pkg: Package, report: &mut ImportReport, shared: bool, created_ids: &mut Created) -> CommandResult<()> {
+    use forge_core::models::Skill as SkillModel;
     if !report.formats.iter().any(|f| f == "AgentForge") {
         report.formats.push("AgentForge".into());
     }
@@ -264,6 +282,7 @@ pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mu
             report.skills_reused.push(s.name.clone());
         } else {
             let created = state.db.create_skill(&SkillModel { id: String::new(), agent_id: None, created_at: chrono::Utc::now(), ..s.clone() }).await?;
+            created_ids.skills.push(created.id.clone());
             skill_map.insert(s.id.clone(), created.id);
             report.skills_created.push(s.name.clone());
         }
@@ -273,12 +292,13 @@ pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mu
     let mut taken: HashSet<String> = state.db.list_agents().await?.into_iter().map(|a| a.name.to_lowercase()).collect();
     let mut agent_map: HashMap<String, String> = HashMap::new();
     for pa in &pkg.agents {
-        let name = unique(&taken, &pa.agent.name);
+        let name = unique(&taken, &pa.agent.name, shared);
         taken.insert(name.to_lowercase());
         let created = state
             .db
             .create_agent(&Agent { id: String::new(), name: name.clone(), created_at: chrono::Utc::now(), updated_at: chrono::Utc::now(), ..pa.agent.clone() })
             .await?;
+        created_ids.agents.push(created.id.clone());
         agent_map.insert(pa.agent.id.clone(), created.id.clone());
         report.agents_created.push(name);
         if let Some(tools) = &pa.tools {
@@ -305,12 +325,13 @@ pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mu
     // Pipelines
     let mut pipeline_names: HashSet<String> = state.db.list_pipelines().await?.into_iter().map(|p| p.name.to_lowercase()).collect();
     for pp in &pkg.pipelines {
-        let name = unique(&pipeline_names, &pp.pipeline.name);
+        let name = unique(&pipeline_names, &pp.pipeline.name, shared);
         pipeline_names.insert(name.to_lowercase());
         let created = state
             .db
             .create_pipeline(&Pipeline { id: String::new(), name: name.clone(), created_at: chrono::Utc::now(), ..pp.pipeline.clone() })
             .await?;
+        created_ids.pipelines.push(created.id.clone());
         for aid in &pp.agents {
             if let Some(new) = agent_map.get(aid) {
                 state.db.add_pipeline_agent(&created.id, new).await?;
@@ -340,6 +361,14 @@ pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mu
         report.pipelines_created.push(name);
     }
 
+    // Un import sur un espace d'équipe n'apporte que le pipeline : la configuration globale (serveurs MCP, connexions,
+    // espace de travail) reste l'affaire des administrateurs.
+    if shared {
+        if !pkg.mcp_servers.is_empty() || !pkg.connections.is_empty() {
+            report.warnings.push("Les serveurs MCP et connexions du paquet n'ont pas été importés : un administrateur les ajoute dans Paramètres, avec leurs jetons.".into());
+        }
+        return Ok(());
+    }
     // Configuration globale : on ajoute ce qui manque, sans rien écraser.
     let mut servers = items(state.db.get_setting("mcp_servers").await?, "servers");
     let added = merge_by(&mut servers, pkg.mcp_servers.clone(), "name");
@@ -373,6 +402,48 @@ pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mu
         }
     }
     Ok(())
+}
+
+/// Le pipeline sous forme de paquet à publier ailleurs : sans secret, sans mémoire (des agents comme du pipeline) et
+/// sans réglage de la machine (espace de travail, bac à sable, accès web).
+pub async fn pipeline_export_data(state: &Runtime, pipeline_id: String) -> CommandResult<Value> {
+    let mut pkg = build_package(state, &[pipeline_id], false).await?;
+    pkg.agents.iter_mut().for_each(|a| a.memories.clear());
+    pkg.pipelines.iter_mut().for_each(|p| p.memory.clear());
+    (pkg.workspace, pkg.sandbox, pkg.web) = (None, None, None);
+    serde_json::to_value(&pkg).map_err(|e| CommandError::Invalid(e.to_string()))
+}
+
+const MAX_IMPORT_PIPELINES: usize = 20;
+const MAX_IMPORT_AGENTS: usize = 200;
+
+/// Importe un paquet reçu en mémoire (publication d'un pipeline local vers l'espace). Tout est créé à neuf, sous de
+/// nouveaux identifiants, sans jamais écraser : un nom pris reçoit « (2) ». Tout ou rien : si une étape échoue, ce qui
+/// avait déjà été créé est retiré.
+pub async fn pipeline_import_data(state: &Runtime, package: Value) -> CommandResult<ImportReport> {
+    let pkg: Package = serde_json::from_value(package).map_err(|e| CommandError::Invalid(format!("paquet illisible : {e}")))?;
+    if pkg.format != FORMAT {
+        return Err(CommandError::Invalid("ce n'est pas un paquet AgentForge".into()));
+    }
+    if pkg.pipelines.is_empty() || pkg.pipelines.len() > MAX_IMPORT_PIPELINES || pkg.agents.len() > MAX_IMPORT_AGENTS {
+        return Err(CommandError::Invalid(format!("un import compte de 1 à {MAX_IMPORT_PIPELINES} pipelines et au plus {MAX_IMPORT_AGENTS} agents")));
+    }
+    let mut report = ImportReport { formats: vec!["AgentForge".into()], agents_created: vec![], agents_reused: vec![], skills_created: vec![], skills_reused: vec![], pipelines_created: vec![], warnings: vec![] };
+    let mut created = Created::default();
+    if let Err(e) = import_parsed(state, pkg, &mut report, true, &mut created).await {
+        // Défaire dans l'ordre inverse de la création ; on continue même si un retrait échoue.
+        for id in created.pipelines.iter().rev() {
+            let _ = state.db.delete_pipeline(id).await;
+        }
+        for id in created.agents.iter().rev() {
+            let _ = state.db.delete_agent(id).await;
+        }
+        for id in created.skills.iter().rev() {
+            let _ = state.db.delete_skill(id).await;
+        }
+        return Err(e);
+    }
+    Ok(report)
 }
 
 /// Un paquet trouvé dans un dossier (bibliothèque de pipelines).
@@ -415,4 +486,131 @@ pub(crate) async fn describe(files: &[std::path::PathBuf]) -> Vec<PackageInfo> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::commands::caller::{Caller, Role};
+    use crate::commands::dispatch::dispatch;
+
+    fn who(role: Role) -> Caller {
+        Caller { user_id: Some("u1".into()), name: "Sara".into(), role, team: true, client: None }
+    }
+
+    async fn runtime() -> (Runtime, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        (Runtime::init(dir.path()).await.unwrap(), dir)
+    }
+
+    fn agent(name: &str) -> Agent {
+        serde_json::from_value(json!({ "id": "", "name": name, "role": "dev", "system_prompt": "Instructions", "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" })).unwrap()
+    }
+
+    /// Un pipeline « Support » : deux agents reliés, avec tout ce qui ne doit pas sortir de la machine.
+    async fn seed(rt: &Runtime) -> String {
+        let (a, b) = (rt.db.create_agent(&agent("Rédacteur")).await.unwrap(), rt.db.create_agent(&agent("Relecteur")).await.unwrap());
+        let pipeline: Pipeline = serde_json::from_value(json!({ "id": "", "name": "Support", "description": "d", "enabled": true, "trigger": null, "created_at": "2026-01-01T00:00:00Z" })).unwrap();
+        let p = rt.db.create_pipeline(&pipeline).await.unwrap();
+        for id in [&a.id, &b.id] {
+            rt.db.add_pipeline_agent(&p.id, id).await.unwrap();
+        }
+        let edge: PipelineEdge = serde_json::from_value(json!({ "id": "", "pipeline_id": p.id, "from_agent_id": a.id, "to_agent_id": b.id, "kind": "delegation", "max_iterations": 1 })).unwrap();
+        rt.db.add_edge(&edge).await.unwrap();
+        rt.db.add_memory(&a.id, "NOTE-PRIVEE-AGENT").await.unwrap();
+        rt.db.add_pipeline_memory(&p.id, "NOTE-PRIVEE-PIPELINE", "Vous", None).await.unwrap();
+        rt.db.set_setting("mcp_servers", &json!({ "servers": [{ "name": "gh", "command": "x", "args": [], "env": { "TOKEN": "SECRET-XYZ" } }] })).await.unwrap();
+        rt.db.set_setting("workspace", &json!({ "path": "C:/Users/moi/travail" })).await.unwrap();
+        rt.db.set_setting("web", &json!({ "allow": ["interne.example"] })).await.unwrap();
+        p.id
+    }
+
+    async fn counts(rt: &Runtime) -> (usize, usize, usize) {
+        (rt.db.list_agents().await.unwrap().len(), rt.db.list_pipelines().await.unwrap().len(), rt.db.list_skills().await.unwrap().len())
+    }
+
+    #[tokio::test]
+    async fn export_data_holds_no_secret_and_nothing_of_the_machine() {
+        let (rt, _d) = runtime().await;
+        let id = seed(&rt).await;
+        let data = dispatch(&rt, &who(Role::Viewer), "pipeline_export_data", json!({ "pipelineId": id }), None).await.unwrap();
+        assert_eq!(data["format"], FORMAT);
+        let text = data.to_string();
+        for forbidden in ["SECRET-XYZ", "C:/Users/moi/travail", "NOTE-PRIVEE-AGENT", "NOTE-PRIVEE-PIPELINE", "interne.example"] {
+            assert!(!text.contains(forbidden), "{forbidden} ne doit pas sortir");
+        }
+        assert_eq!(data["agents"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn import_data_remakes_ids_and_keeps_edges() {
+        let (src, _d1) = runtime().await;
+        let id = seed(&src).await;
+        let data = dispatch(&src, &who(Role::Admin), "pipeline_export_data", json!({ "pipelineId": id }), None).await.unwrap();
+        let (dst, _d2) = runtime().await;
+        let report = dispatch(&dst, &who(Role::Editor), "pipeline_import_data", json!({ "package": data }), None).await.unwrap();
+        assert_eq!(report["pipelines_created"], json!(["Support"]));
+        assert_eq!(report["agents_created"].as_array().unwrap().len(), 2);
+        let pipelines = dst.db.list_pipelines().await.unwrap();
+        assert_eq!(pipelines.len(), 1);
+        assert_ne!(pipelines[0].id, id, "nouvel identifiant");
+        let edges = dst.db.list_edges(&pipelines[0].id).await.unwrap();
+        let members = dst.db.list_pipeline_agents(&pipelines[0].id).await.unwrap();
+        assert_eq!(edges.len(), 1);
+        assert!(members.contains(&edges[0].from_agent_id) && members.contains(&edges[0].to_agent_id), "les liens suivent les nouveaux agents");
+        assert!(dst.db.get_setting("workspace").await.unwrap().is_none() && dst.db.get_setting("mcp_servers").await.unwrap().is_none(), "aucun réglage global n'est importé");
+    }
+
+    #[tokio::test]
+    async fn import_data_never_overwrites_a_pipeline_with_the_same_name() {
+        let (rt, _d) = runtime().await;
+        let id = seed(&rt).await;
+        let data = dispatch(&rt, &who(Role::Admin), "pipeline_export_data", json!({ "pipelineId": id }), None).await.unwrap();
+        let first = dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": data }), None).await.unwrap();
+        let second = dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": data }), None).await.unwrap();
+        assert_eq!(first["pipelines_created"], json!(["Support (2)"]));
+        assert_eq!(second["pipelines_created"], json!(["Support (3)"]));
+        assert_eq!(first["agents_created"], json!(["Rédacteur (2)", "Relecteur (2)"]));
+        assert_eq!(rt.db.get_pipeline(&id).await.unwrap().name, "Support", "l'original n'a pas bougé");
+        assert_eq!(counts(&rt).await, (6, 3, 0));
+    }
+
+    #[tokio::test]
+    async fn import_data_is_all_or_nothing() {
+        let (rt, _d) = runtime().await;
+        let id = seed(&rt).await;
+        let before = counts(&rt).await;
+        let mut data = dispatch(&rt, &who(Role::Admin), "pipeline_export_data", json!({ "pipelineId": id }), None).await.unwrap();
+        // Un lien en double : refusé par la base, après que les agents et le pipeline ont été créés.
+        let edge = data["pipelines"][0]["edges"][0].clone();
+        data["pipelines"][0]["edges"].as_array_mut().unwrap().push(edge);
+        let failed = dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": data }), None).await;
+        assert!(failed.is_err());
+        assert_eq!(counts(&rt).await, before, "rien n'est resté de l'import raté");
+        // Un paquet qui n'en est pas un : rien non plus.
+        assert!(dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": { "format": "autre" } }), None).await.is_err());
+        assert_eq!(counts(&rt).await, before);
+    }
+
+    #[tokio::test]
+    async fn import_data_is_allowed_on_a_team_space_for_editors_only() {
+        let (rt, _d) = runtime().await;
+        let id = seed(&rt).await;
+        let data = dispatch(&rt, &who(Role::Admin), "pipeline_export_data", json!({ "pipelineId": id }), None).await.unwrap();
+        for role in [Role::Viewer, Role::Operator] {
+            let r = dispatch(&rt, &who(role), "pipeline_import_data", json!({ "package": data }), None).await;
+            assert!(matches!(r, Err(CommandError::Forbidden(_))), "{role:?}");
+        }
+        assert!(dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": data }), None).await.is_ok());
+        // Une boîte aux lettres surveillée ne se choisit qu'entre administrateurs : un paquet ne la contourne pas.
+        let mut mailbox = data.clone();
+        mailbox["pipelines"][0]["pipeline"]["trigger"] = json!({ "type": "email", "host": "imap.exemple.fr", "user": "x", "folder": "INBOX" });
+        let refused = dispatch(&rt, &who(Role::Editor), "pipeline_import_data", json!({ "package": mailbox }), None).await;
+        assert!(matches!(refused, Err(CommandError::Forbidden(_))), "{refused:?}");
+        assert!(dispatch(&rt, &who(Role::Admin), "pipeline_import_data", json!({ "package": mailbox }), None).await.is_ok());
+    }
 }

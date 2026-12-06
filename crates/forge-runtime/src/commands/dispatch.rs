@@ -120,6 +120,15 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
                 trigger_rules(rt, caller, None, trigger).await?;
             }
         }
+        // Un paquet importé ne contourne pas les règles des déclencheurs.
+        "pipeline_import_data" => {
+            let count = args.pointer("/package/pipelines").and_then(Value::as_array).map_or(0, Vec::len);
+            for n in 0..count {
+                if let Some(trigger) = args.pointer_mut(&format!("/package/pipelines/{n}/pipeline/trigger")) {
+                    trigger_rules(rt, caller, None, trigger).await?;
+                }
+            }
+        }
         "pipeline_update" => {
             let id = args.pointer("/pipeline/id").and_then(Value::as_str).map(str::to_owned);
             if let Some(trigger) = args.pointer_mut("/pipeline/trigger") {

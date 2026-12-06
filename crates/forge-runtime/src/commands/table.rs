@@ -151,6 +151,8 @@ commands! {
     Read state package::package_preview(pipeline_ids: Vec<String>, include_env: bool);
     Admin state package::package_export(pipeline_ids: Vec<String>, include_env: bool, dest: String);
     Read free package::package_list(dir: String);
+    Read state package::pipeline_export_data(pipeline_id: String);
+    Edit state package::pipeline_import_data(package: Value);
     Read state pipelines::pipeline_list();
     Read state pipelines::pipeline_detail(id: String);
     Edit state pipelines::pipeline_create(name: String, description: String, trigger: Value);
