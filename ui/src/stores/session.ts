@@ -34,8 +34,9 @@ function stored(): Stored | null {
 
 /** Adresse du serveur d'équipe, ou `null` en mode local. */
 function initialServer(): string | null {
-  // Essais en développement : `?serveur=http://127.0.0.1:8788`.
-  const asked = params.get('serveur')
+  // Essais en développement seulement : `?serveur=http://127.0.0.1:8788`. Jamais dans l'application livrée : un lien
+  // piégé enverrait sinon la session ou le mot de passe d'un membre vers un autre serveur.
+  const asked = import.meta.env.DEV ? params.get('serveur') : null
   if (asked) return asked
   const saved = stored()?.serverUrl
   if (saved) return saved
@@ -65,9 +66,12 @@ interface SessionState {
 
 const save = (s: Stored | null) => (s ? localStorage.setItem(KEY, JSON.stringify(s)) : localStorage.removeItem(KEY))
 
+const server = initialServer()
+
 export const useSession = create<SessionState>((set, get) => ({
-  serverUrl: initialServer(),
-  token: stored()?.token ?? null,
+  serverUrl: server,
+  // Un jeton n'est présenté qu'au serveur qui l'a délivré.
+  token: stored()?.serverUrl === server ? (stored()?.token ?? null) : null,
   user: null,
   connected: false,
   resyncTick: 0,

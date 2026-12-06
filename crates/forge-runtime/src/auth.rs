@@ -74,6 +74,23 @@ impl LoginLimiter {
         })
     }
 
+    /// Admet une tentative si aucune des clés n'a atteint son plafond, et la compte aussitôt pour chacune :
+    /// des tentatives simultanées ne passent pas toutes avant le premier échec.
+    pub fn admit(&self, keys: &[(&str, usize)]) -> bool {
+        self.with(|m| {
+            let now = Instant::now();
+            m.retain(|_, v| {
+                v.retain(|t| now.duration_since(*t) < WINDOW);
+                !v.is_empty()
+            });
+            if keys.iter().any(|(k, max)| m.get(*k).is_some_and(|v| v.len() >= *max)) {
+                return false;
+            }
+            keys.iter().for_each(|(k, _)| m.entry((*k).to_owned()).or_default().push(now));
+            true
+        })
+    }
+
     pub fn failed(&self, key: &str) {
         self.with(|m| m.entry(key.to_owned()).or_default().push(Instant::now()));
     }
@@ -88,6 +105,20 @@ impl LoginLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attempts_are_counted_when_admitted_and_each_key_has_its_own_ceiling() {
+        let l = LoginLimiter::default();
+        // Cinq tentatives pour la paire, admises et comptées sans attendre leur résultat.
+        for _ in 0..5 {
+            assert!(l.admit(&[("paire", 5), ("adresse", 20)]));
+        }
+        assert!(!l.admit(&[("paire", 5), ("adresse", 20)]));
+        // Une autre provenance garde l'accès au même compte, jusqu'au plafond du compte.
+        assert!(l.admit(&[("autre paire", 5), ("adresse", 20)]));
+        l.succeeded("paire");
+        assert!(l.admit(&[("paire", 5), ("adresse", 20)]));
+    }
 
     #[test]
     fn a_password_verifies_only_against_its_own_hash() -> anyhow::Result<()> {

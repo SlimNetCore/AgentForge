@@ -41,8 +41,71 @@ fn confine(rt: &Runtime, path: &str) -> CommandResult<String> {
     Ok(full.to_string_lossy().into_owned())
 }
 
+fn admin_only(what: &str) -> CommandError {
+    CommandError::Forbidden(format!("{what} : réservé aux administrateurs de l'espace"))
+}
+
+/// Déclencheur d'un pipeline : un dossier surveillé reste dans l'espace de travail du serveur ; une boîte aux
+/// lettres (dont le mot de passe est enregistré) n'est choisie ou déplacée que par un administrateur.
+async fn trigger_rules(rt: &Runtime, caller: &Caller, pipeline_id: Option<&str>, trigger: &mut Value) -> CommandResult<()> {
+    match trigger.get("type").and_then(Value::as_str) {
+        Some("folder_watch") => {
+            let path = trigger.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
+            trigger["path"] = Value::String(confine(rt, &path)?);
+        }
+        Some("email") if !caller.allows(Permission::Admin) => {
+            let stored = match pipeline_id {
+                Some(id) => Some(rt.db.get_pipeline(id).await?.trigger),
+                None => None,
+            };
+            if stored.as_ref() != Some(trigger) {
+                return Err(admin_only("choisir la boîte aux lettres d'un déclencheur"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Masque les valeurs d'environnement des serveurs MCP (souvent des jetons) pour qui n'administre pas l'espace.
+fn mask_mcp_env(settings: &mut Value) {
+    let servers = settings.get_mut("servers").and_then(Value::as_array_mut);
+    for env in servers.into_iter().flatten().filter_map(|s| s.get_mut("env")).filter_map(Value::as_object_mut) {
+        env.values_mut().for_each(|v| *v = Value::String(String::new()));
+    }
+}
+
 /// Ce qu'un espace d'équipe interdit ou réécrit avant d'exécuter une commande.
-fn team_rules(rt: &Runtime, cmd: &str, args: &mut Value) -> CommandResult<()> {
+async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) -> CommandResult<()> {
+    let admin = caller.allows(Permission::Admin);
+    let key = args.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+    match cmd {
+        // Réglages de l'espace (sans « : ») et états internes des déclencheurs : administrateurs. Les réglages
+        // rattachés à un pipeline ou un agent (« pipeline_params:<id> »…) suivent le droit de modifier.
+        "settings_set" if !admin && (!key.contains(':') || key.starts_with("trigger_")) => return Err(admin_only("les réglages de l'espace")),
+        "settings_get" if !admin && (key.starts_with("trigger_seen:") || key.starts_with("trigger_state:")) => return Err(admin_only("l'état interne des déclencheurs")),
+        "package_preview" if !admin => args["includeEnv"] = Value::Bool(false),
+        // L'Assistant de la plateforme crée et modifie agents et pipelines.
+        "agent_test" if !caller.allows(Permission::Edit) && args.pointer("/agent/id").and_then(Value::as_str) == Some(forge_orchestrator::builder_tools::ASSISTANT_ID) => {
+            return Err(CommandError::Forbidden(format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())));
+        }
+        "pipeline_create" => {
+            if let Some(trigger) = args.get_mut("trigger") {
+                trigger_rules(rt, caller, None, trigger).await?;
+            }
+        }
+        "pipeline_update" => {
+            let id = args.pointer("/pipeline/id").and_then(Value::as_str).map(str::to_owned);
+            if let Some(trigger) = args.pointer_mut("/pipeline/trigger") {
+                trigger_rules(rt, caller, id.as_deref(), trigger).await?;
+            }
+        }
+        // Le jeton Confluence est enregistré : l'adresse où il part se choisit entre administrateurs.
+        "kb_create" | "kb_update" if !admin && args.pointer("/source/type").and_then(Value::as_str) == Some("confluence") => {
+            return Err(admin_only("relier une base de connaissance à Confluence"));
+        }
+        _ => {}
+    }
     if LOCAL_ONLY.contains(&cmd) {
         return Err(CommandError::Unavailable("cette action n'existe que dans l'application en mode local".into()));
     }
@@ -91,7 +154,7 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value,
         return Err(CommandError::Forbidden(format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())));
     }
     if caller.team {
-        team_rules(rt, cmd, &mut args)?;
+        team_rules(rt, caller, cmd, &mut args).await?;
     } else if TEAM_ONLY.contains(&cmd) {
         return Err(CommandError::Unavailable("la gestion des membres n'existe que sur un espace d'équipe".into()));
     }
@@ -122,6 +185,14 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value,
             }
             let a: Args = parse(cmd, args)?;
             out(super::pipelines::pipeline_update_checked(rt, a.pipeline).await?)
+        }
+        "settings_get" if caller.team && !caller.allows(Permission::Admin) => {
+            let mcp = args.get("key").and_then(Value::as_str) == Some("mcp_servers");
+            let mut value = Box::pin(table::run(rt, cmd, args)).await?;
+            if mcp {
+                mask_mcp_env(&mut value);
+            }
+            Ok(value)
         }
         "pipeline_run" if caller.team => {
             let task = Box::pin(table::run(rt, cmd, args)).await?;
@@ -196,7 +267,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let rt = Runtime::init(dir.path()).await?;
         // Une commande par permission : lire, lancer, modifier, administrer.
-        let probes = [("agent_list", Permission::Read), ("task_cancel", Permission::Run), ("agent_delete", Permission::Edit), ("settings_set", Permission::Admin)];
+        let probes = [("agent_list", Permission::Read), ("task_cancel", Permission::Run), ("agent_delete", Permission::Edit), ("secret_set", Permission::Admin)];
         for (cmd, needed) in probes {
             assert_eq!(permission_of(cmd), Some(needed), "{cmd}");
         }
@@ -311,5 +382,90 @@ mod tests {
             assert!(permission_of(name).is_some(), "{name}");
         }
         assert!(table::NAMES.len() >= 120);
+    }
+
+    fn forbidden(r: &CommandResult<Value>) -> bool {
+        matches!(r, Err(CommandError::Forbidden(_)))
+    }
+
+    #[tokio::test]
+    async fn a_file_outside_the_workspace_is_never_served() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let elsewhere = tempfile::tempdir()?;
+        std::fs::write(elsewhere.path().join("secret.txt"), "cle-maitresse")?;
+        // L'identifiant d'exécution sert à composer un chemin : un chemin absolu ne doit pas déplacer la racine.
+        for task_id in [elsewhere.path().to_string_lossy().into_owned(), "../..".to_owned(), "a/b".to_owned()] {
+            let read = dispatch(&rt, &member(Role::Viewer), "workspace_file", serde_json::json!({ "path": "secret.txt", "taskId": task_id }), None).await;
+            assert!(matches!(read, Err(CommandError::Invalid(_))), "{task_id}: {read:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_that_reach_the_server_or_its_secrets_need_the_right_role() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let any = serde_json::json!({ "id": "x", "status": "approved", "server": { "name": "x", "command": "sh" }, "pipelineId": "p", "host": "h", "port": 1, "user": "u", "folder": "f",
+            "connection": { "id": "c", "name": "c", "kind": "gitlab" }, "provider": "ollama", "model": "m", "history": [], "message": "x" });
+        // Lance un processus sur le serveur, ou envoie un secret enregistré vers une adresse choisie par l'appelant.
+        for cmd in ["mcp_test", "trigger_email_test", "connection_test", "sandbox_status"] {
+            assert!(forbidden(&dispatch(&rt, &member(Role::Editor), cmd, any.clone(), None).await), "{cmd}");
+        }
+        // L'Assistant crée et modifie agents et pipelines : il demande le droit de modifier.
+        assert!(forbidden(&dispatch(&rt, &member(Role::Operator), "assistant_send", any.clone(), None).await));
+        let as_assistant = serde_json::json!({ "agent": { "id": "platform-assistant", "name": "A", "role": "r", "system_prompt": "", "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" }, "input": "x" });
+        assert!(forbidden(&dispatch(&rt, &member(Role::Operator), "agent_test", as_assistant, None).await));
+        // Valider une skill apprise change ce que les agents reçoivent.
+        assert!(forbidden(&dispatch(&rt, &member(Role::Viewer), "skill_set_status", any.clone(), None).await));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_follow_the_role_and_never_hand_out_tokens() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let set = |key: &str, value: Value| serde_json::json!({ "key": key, "value": value });
+        let get = |key: &str| serde_json::json!({ "key": key });
+        // Réglages d'un pipeline : travail d'éditeur. Réglages de l'espace : administrateur.
+        dispatch(&rt, &member(Role::Editor), "settings_set", set("pipeline_params:p1", serde_json::json!({ "params": [] })), None).await?;
+        assert!(forbidden(&dispatch(&rt, &member(Role::Operator), "settings_set", set("pipeline_params:p1", Value::Null), None).await));
+        let servers = serde_json::json!({ "servers": [{ "name": "git", "command": "mcp-git", "env": { "TOKEN": "jeton-mcp" } }] });
+        assert!(forbidden(&dispatch(&rt, &member(Role::Editor), "settings_set", set("mcp_servers", servers.clone()), None).await));
+        dispatch(&rt, &member(Role::Admin), "settings_set", set("mcp_servers", servers), None).await?;
+        // Les jetons des serveurs MCP ne sortent que pour un administrateur.
+        let seen = dispatch(&rt, &member(Role::Viewer), "settings_get", get("mcp_servers"), None).await?;
+        assert_eq!(seen["servers"][0]["name"], "git");
+        assert!(!seen.to_string().contains("jeton-mcp"), "{seen}");
+        assert!(dispatch(&rt, &member(Role::Admin), "settings_get", get("mcp_servers"), None).await?.to_string().contains("jeton-mcp"));
+        assert!(!dispatch(&rt, &member(Role::Editor), "package_preview", serde_json::json!({ "pipelineIds": [], "includeEnv": true }), None).await?.to_string().contains("jeton-mcp"));
+        // Inventaire d'un dossier surveillé : état interne.
+        assert!(forbidden(&dispatch(&rt, &member(Role::Viewer), "settings_get", get("trigger_seen:p1"), None).await));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn triggers_cannot_point_an_editor_at_the_server_or_at_a_stored_password() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let create = |trigger: Value| serde_json::json!({ "name": "P", "description": "", "trigger": trigger });
+        let outside = if cfg!(windows) { "C:\\Windows" } else { "/etc" };
+        assert!(forbidden(&dispatch(&rt, &member(Role::Admin), "pipeline_create", create(serde_json::json!({ "type": "folder_watch", "path": outside })), None).await));
+        let inside = dispatch(&rt, &member(Role::Editor), "pipeline_create", create(serde_json::json!({ "type": "folder_watch", "path": "arrivees" })), None).await?;
+        assert!(inside["trigger"]["path"].as_str().unwrap_or_default().starts_with(&*rt.default_workspace.to_string_lossy()), "{inside}");
+        // La boîte aux lettres d'un déclencheur a son mot de passe enregistré : seul un administrateur choisit où il part.
+        let mailbox = |host: &str| serde_json::json!({ "type": "email", "host": host, "user": "u" });
+        assert!(forbidden(&dispatch(&rt, &member(Role::Editor), "pipeline_create", create(mailbox("imap.exemple.dz")), None).await));
+        let mut p = dispatch(&rt, &member(Role::Admin), "pipeline_create", create(mailbox("imap.exemple.dz")), None).await?;
+        p["name"] = "Renommé".into();
+        let renamed = dispatch(&rt, &member(Role::Editor), "pipeline_update", serde_json::json!({ "pipeline": p }), None).await?;
+        assert_eq!(renamed["name"], "Renommé");
+        let mut moved = renamed.clone();
+        moved["trigger"] = mailbox("imap.pirate.example");
+        assert!(forbidden(&dispatch(&rt, &member(Role::Editor), "pipeline_update", serde_json::json!({ "pipeline": moved }), None).await));
+        // Même règle pour une base de connaissance Confluence (jeton enregistré, adresse fournie).
+        let kb = serde_json::json!({ "name": "K", "scope": "global", "source": { "type": "confluence", "base_url": "https://pirate.example", "email": "a@b", "space_key": "X" }, "embeddingSpec": "x" });
+        assert!(forbidden(&dispatch(&rt, &member(Role::Editor), "kb_create", kb, None).await));
+        Ok(())
     }
 }

@@ -209,6 +209,9 @@ export function startLiveListener(): Promise<() => void> {
   const stopResync = useSession.subscribe((s) => {
     if (s.resyncTick === seen) return
     seen = s.resyncTick
+    // Ce qui s'est terminé pendant la coupure n'a envoyé aucun événement ici : on repart de l'état du serveur
+    // (sinon des agents resteraient affichés « en cours »).
+    useLiveStore.getState().reset()
     void hydrateLive().catch(() => undefined)
     useLiveStore.setState((l) => ({ finishedCount: l.finishedCount + 1, approvalTick: l.approvalTick + 1 }))
   })

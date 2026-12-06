@@ -103,6 +103,7 @@ fn uuid_like() -> String {
 #[async_trait]
 impl LlmClient for ClaudeCodeClient {
     async fn chat(&self, req: ChatRequest) -> CoreResult<ChatResponse> {
+        crate::policy::check_personal_providers().map_err(crate::error::CoreError::Llm)?;
         let (mut system, prompt) = build_prompt(&req.messages);
         if !req.tools.is_empty() {
             system.push_str(&tools_section(&req.tools));

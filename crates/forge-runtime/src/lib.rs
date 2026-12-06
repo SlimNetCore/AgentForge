@@ -39,13 +39,19 @@ impl ConnectorTools {
 /// Dossier de travail des agents. Par défaut chaque exécution a son propre sous-dossier
 /// (`runs/<tâche>`) pour que deux exécutions ne se marchent pas dessus ; avec un dossier
 /// personnalisé (ex. un dépôt Git), l'isolation n'est active que si elle est demandée.
+/// Un identifiant d'exécution sert de nom de dossier : lettres, chiffres, `-` et `_` seulement.
+pub fn is_task_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 pub async fn workspace_dir(db: &Db, default: &Path, task_id: Option<&str>) -> PathBuf {
     let cfg = db.get_setting("workspace").await.ok().flatten();
     let custom = cfg.as_ref().and_then(|c| text(c, "path"));
     let isolate = cfg.as_ref().and_then(|c| c.get("isolate")).and_then(serde_json::Value::as_bool).unwrap_or(custom.is_none());
     let root = custom.map_or_else(|| default.to_path_buf(), PathBuf::from);
     match task_id {
-        Some(t) if isolate => root.join("runs").join(t),
+        // Un identifiant qui n'en est pas un (chemin absolu, « .. ») déplacerait la racine : il est ignoré.
+        Some(t) if isolate && is_task_id(t) => root.join("runs").join(t),
         _ => root,
     }
 }

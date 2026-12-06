@@ -53,6 +53,9 @@ async fn run() -> anyhow::Result<()> {
     if members > 0 && !allow_host {
         forge_core::policy::set_host_commands(false);
     }
+    if members > 0 {
+        forge_core::policy::set_personal_providers(false);
+    }
     triggers::spawn(runtime.db.clone(), runtime.secrets.clone(), runtime.orchestrator.clone());
 
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|e| anyhow::anyhow!("impossible d'écouter sur {host}:{port} : {e}"))?;
@@ -65,7 +68,7 @@ async fn run() -> anyhow::Result<()> {
     println!("  Secrets      : {}", if master_key.is_some() { "fichier chiffré (AGENTFORGE_MASTER_KEY), saisis depuis l'interface" } else { "variables d'environnement — définissez AGENTFORGE_MASTER_KEY pour les saisir depuis l'interface" });
     println!("  Espace       : {}", if members > 0 { format!("{members} compte(s)") } else if env("AGENTFORGE_SETUP_TOKEN").is_some() { "aucun compte — créez le premier depuis l'interface avec AGENTFORGE_SETUP_TOKEN".to_owned() } else { "aucun compte (définissez AGENTFORGE_SETUP_TOKEN pour ouvrir un espace d'équipe)".to_owned() });
     println!("  API protégée : {}", if api_key.is_some() { "oui (AGENTFORGE_API_KEY)" } else { "non — accessible uniquement depuis cette machine" });
-    axum::serve(listener, router(ServerState { setup_token: env("AGENTFORGE_SETUP_TOKEN"), ui_dir: env("AGENTFORGE_UI").map(PathBuf::from).filter(|d| d.join("index.html").is_file()), lock_host_commands: !allow_host, ..ServerState::new(runtime, api_key.clone()) }))
+    axum::serve(listener, router(ServerState { setup_token: env("AGENTFORGE_SETUP_TOKEN"), ui_dir: env("AGENTFORGE_UI").map(PathBuf::from).filter(|d| d.join("index.html").is_file()), lock_host_commands: !allow_host, ..ServerState::new(runtime, api_key.clone()) }).into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

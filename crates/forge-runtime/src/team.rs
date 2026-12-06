@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -31,6 +32,14 @@ use crate::server::{ApiError, ServerState};
 /// Code de fermeture du WebSocket quand la session n'est pas (ou plus) valide.
 pub const CLOSE_UNAUTHORIZED: u16 = 4401;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Fermeture pour une raison qui n'est pas un refus : le client réessaie au lieu de se déconnecter.
+const CLOSE_RETRY: u16 = 1011;
+/// Échecs admis en un quart d'heure : pour un compte depuis une même provenance, pour un compte, pour une provenance.
+const MAX_PER_PAIR: usize = 5;
+const MAX_PER_EMAIL: usize = 20;
+const MAX_PER_ADDRESS: usize = 50;
+/// Argon2 réserve une vingtaine de Mo par calcul : on en borne le nombre en parallèle.
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const SESSION_RECHECK: Duration = Duration::from_secs(60);
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
@@ -58,7 +67,7 @@ fn caller_of(user: &User) -> Caller {
 }
 
 /// L'appelant d'un jeton : une session de compte, ou la clé d'API du serveur (rôle opérateur).
-async fn authenticate(s: &ServerState, token: &str) -> Result<Caller, ApiError> {
+pub(crate) async fn authenticate(s: &ServerState, token: &str) -> Result<Caller, ApiError> {
     let token = token.trim();
     if token.is_empty() {
         return Err(unauthorized());
@@ -72,7 +81,7 @@ async fn authenticate(s: &ServerState, token: &str) -> Result<Caller, ApiError> 
     }
 }
 
-fn bearer(headers: &HeaderMap) -> &str {
+pub(crate) fn bearer(headers: &HeaderMap) -> &str {
     let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
     value("authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).or_else(|| value("x-api-key")).unwrap_or_default()
 }
@@ -134,6 +143,7 @@ async fn setup(State(s): State<ServerState>, Json(b): Json<Setup>) -> ApiResult<
     let user = s.runtime.db.user_create(&b.email, &b.name, Role::Admin.as_str(), &hash).await?;
     if s.lock_host_commands {
         forge_core::policy::set_host_commands(false);
+        forge_core::policy::set_personal_providers(false);
     }
     open_session(&s, &user).await
 }
@@ -141,6 +151,7 @@ async fn setup(State(s): State<ServerState>, Json(b): Json<Setup>) -> ApiResult<
 /// Argon2 coûte volontairement du temps : hors du fil des requêtes.
 pub(crate) async fn hash_blocking(password: String) -> Result<String, ApiError> {
     let internal = |m: String| ApiError(StatusCode::INTERNAL_SERVER_ERROR, m);
+    let _slot = HASHING.acquire().await.map_err(|e| internal(e.to_string()))?;
     tokio::task::spawn_blocking(move || auth::hash_password(&password)).await.map_err(|e| internal(e.to_string()))?.map_err(|e| internal(e.to_string()))
 }
 
@@ -150,14 +161,32 @@ struct Login {
     password: String,
 }
 
-async fn login(State(s): State<ServerState>, headers: HeaderMap, Json(b): Json<Login>) -> ApiResult<Value> {
-    let email_key = format!("email:{}", b.email.trim().to_lowercase());
-    // Derrière le proxy fourni (Caddy), l'adresse du client est dans X-Forwarded-For.
-    let ip_key = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).map(|ip| format!("ip:{}", ip.trim()));
-    let keys: Vec<&str> = std::iter::once(email_key.as_str()).chain(ip_key.as_deref()).collect();
-    if keys.iter().any(|k| !s.limiter.check(k)) {
+/// Provenance d'une requête. L'en-tête X-Forwarded-For n'est cru que si la connexion vient d'un proxy (machine
+/// elle-même ou réseau privé, comme le Caddy fourni) : un client direct ne choisit pas sa propre adresse.
+fn client_address(parts: &Parts) -> String {
+    let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    let behind_proxy = peer.is_none_or(|ip| match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private()),
+    });
+    let forwarded = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).map(|ip| ip.trim().to_owned()).filter(|ip| !ip.is_empty());
+    match (behind_proxy, forwarded, peer) {
+        (true, Some(ip), _) => ip,
+        (_, _, Some(ip)) => ip.to_string(),
+        _ => "inconnue".into(),
+    }
+}
+
+async fn login(State(s): State<ServerState>, parts: Parts, Json(b): Json<Login>) -> ApiResult<Value> {
+    let email = b.email.trim().to_lowercase();
+    let address = client_address(&parts);
+    // Cinq essais par compte depuis une même provenance ; des plafonds plus larges par compte et par provenance,
+    // pour qu'un tiers ne puisse pas fermer la porte à un membre en se trompant à sa place.
+    let (pair_key, email_key, address_key) = (format!("paire:{email}|{address}"), format!("email:{email}"), format!("ip:{address}"));
+    if !s.limiter.admit(&[(&pair_key, MAX_PER_PAIR), (&email_key, MAX_PER_EMAIL), (&address_key, MAX_PER_ADDRESS)]) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "trop de tentatives, réessayez dans un quart d'heure".into()));
     }
+    let _slot = HASHING.acquire().await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let found = s.runtime.db.user_by_email(&b.email).await?;
     // Même sans compte, on vérifie une empreinte : le temps de réponse ne dit pas si l'adresse existe.
     let hash = found.as_ref().map_or_else(dummy_hash, |(_, h)| h.clone());
@@ -165,13 +194,10 @@ async fn login(State(s): State<ServerState>, headers: HeaderMap, Json(b): Json<L
     let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &hash)).await.unwrap_or(false);
     match found {
         Some((user, _)) if ok && !user.disabled => {
-            keys.iter().for_each(|k| s.limiter.succeeded(k));
+            [&pair_key, &email_key].iter().for_each(|k| s.limiter.succeeded(k));
             open_session(&s, &user).await
         }
-        _ => {
-            keys.iter().for_each(|k| s.limiter.failed(k));
-            Err(ApiError(StatusCode::UNAUTHORIZED, "adresse ou mot de passe incorrect".into()))
-        }
+        _ => Err(ApiError(StatusCode::UNAUTHORIZED, "adresse ou mot de passe incorrect".into())),
     }
 }
 
@@ -216,17 +242,27 @@ enum ClientMessage {
     Stream { id: String, cmd: String, #[serde(default)] args: Value },
 }
 
+/// Code de fermeture pour un échec d'authentification : seul un vrai refus déconnecte le client ; une panne
+/// passagère (base occupée…) le laisse réessayer avec la même session.
+fn close_code(e: &ApiError) -> u16 {
+    if e.0 == StatusCode::UNAUTHORIZED { CLOSE_UNAUTHORIZED } else { CLOSE_RETRY }
+}
+
 async fn live_loop(mut socket: WebSocket, s: ServerState) {
     // 1. Authentification : le navigateur ne peut pas poser d'en-tête sur un WebSocket, et un jeton n'a pas sa place dans une URL.
     let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
     let token = match first {
         Ok(Some(Ok(Message::Text(t)))) => match serde_json::from_str::<ClientMessage>(&t) {
             Ok(ClientMessage::Auth { token }) => token,
-            _ => return close(socket, CLOSE_UNAUTHORIZED).await,
+            _ => return close(socket, CLOSE_RETRY).await,
         },
-        _ => return close(socket, CLOSE_UNAUTHORIZED).await,
+        // Premier message jamais arrivé (réseau lent) : ce n'est pas un refus.
+        _ => return close(socket, CLOSE_RETRY).await,
     };
-    let Ok(caller) = authenticate(&s, &token).await else { return close(socket, CLOSE_UNAUTHORIZED).await };
+    let caller = match authenticate(&s, &token).await {
+        Ok(c) => c,
+        Err(e) => return close(socket, close_code(&e)).await,
+    };
     // Abonné avant de confirmer : aucun événement n'est perdu entre « prêt » et le rattrapage du client.
     let mut bus = s.runtime.bus.subscribe();
     if socket.send(text(&json!({ "t": "ready", "user": { "id": caller.user_id, "name": caller.name, "role": caller.role.as_str() } }))).await.is_err() {
@@ -252,15 +288,18 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                 if socket.send(text(&v)).await.is_err() { break }
             }
             _ = recheck.tick() => {
-                if authenticate(&s, &token).await.is_err() {
-                    return close(socket, CLOSE_UNAUTHORIZED).await;
+                if let Err(e) = authenticate(&s, &token).await {
+                    return close(socket, close_code(&e)).await;
                 }
             }
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => {
                     if let Ok(ClientMessage::Stream { id, cmd, args }) = serde_json::from_str::<ClientMessage>(&t) {
                         // Le rôle a pu changer depuis l'ouverture : on relit la session à chaque commande.
-                        let Ok(caller) = authenticate(&s, &token).await else { return close(socket, CLOSE_UNAUTHORIZED).await };
+                        let caller = match authenticate(&s, &token).await {
+                            Ok(c) => c,
+                            Err(e) => return close(socket, close_code(&e)).await,
+                        };
                         let (rt, tx) = (s.runtime.clone(), out_tx.clone());
                         tokio::spawn(async move {
                             let (chunks, chunk_id) = (tx.clone(), id.clone());
@@ -305,7 +344,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let state = ServerState { setup_token: Some("jeton-installation".into()), ..ServerState::new(runtime.clone(), api_key.map(str::to_owned)) };
-        tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
         (base, runtime, dir)
     }
 
@@ -386,5 +425,53 @@ mod tests {
         }
         // Cinq échecs (dont celui du compte désactivé) : même le bon mot de passe attend.
         assert_eq!(login("amine@exemple.dz", "mot de passe long").await.unwrap().status(), 429);
+    }
+
+    #[tokio::test]
+    async fn the_older_api_routes_follow_accounts_once_the_space_has_some() {
+        let (base, rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        // Serveur sans compte ni clé, sur la machine elle-même : comportement d'avant.
+        assert_eq!(http.get(format!("{base}/api/pipelines")).send().await.unwrap().status(), 200);
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        rt.db.user_create("lecteur@exemple.dz", "Lecteur", "viewer", &hash).await.unwrap();
+        assert_eq!(http.get(format!("{base}/api/pipelines")).send().await.unwrap().status(), 401);
+        let opened: Value = http.post(format!("{base}/api/team/login")).json(&json!({ "email": "lecteur@exemple.dz", "password": "mot de passe long" })).send().await.unwrap().json().await.unwrap();
+        let viewer = opened["token"].as_str().unwrap();
+        assert_eq!(http.get(format!("{base}/api/pipelines")).bearer_auth(viewer).send().await.unwrap().status(), 200);
+        assert_eq!(http.post(format!("{base}/api/pipelines/x/runs")).bearer_auth(viewer).json(&json!({})).send().await.unwrap().status(), 403);
+    }
+
+    #[test]
+    fn only_a_real_refusal_signs_the_client_out() {
+        assert_eq!(close_code(&unauthorized()), CLOSE_UNAUTHORIZED);
+        assert_eq!(close_code(&ApiError(StatusCode::INTERNAL_SERVER_ERROR, "base occupée".into())), CLOSE_RETRY);
+    }
+
+    #[tokio::test]
+    async fn other_origins_only_reach_the_routes_that_need_a_token() {
+        let (base, _rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        let allowed = |path: &str| {
+            let req = http.get(format!("{base}{path}")).header("origin", "https://ailleurs.example").send();
+            async move { req.await.unwrap().headers().contains_key("access-control-allow-origin") }
+        };
+        assert!(allowed("/api/team/info").await);
+        // Sans clé d'API, ces routes sont ouvertes sur la machine : une page web ouverte dans le navigateur ne doit pas les lire.
+        assert!(!allowed("/api/pipelines").await);
+    }
+
+    #[tokio::test]
+    async fn failed_logins_from_one_address_do_not_lock_the_member_out_everywhere() {
+        let (base, rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        rt.db.user_create("sara@exemple.dz", "Sara", "admin", &hash).await.unwrap();
+        let login = |ip: &str, pw: &str| http.post(format!("{base}/api/team/login")).header("x-forwarded-for", ip).json(&json!({ "email": "sara@exemple.dz", "password": pw })).send();
+        for _ in 0..5 {
+            assert_eq!(login("203.0.113.9", "faux").await.unwrap().status(), 401);
+        }
+        assert_eq!(login("203.0.113.9", "mot de passe long").await.unwrap().status(), 429);
+        assert_eq!(login("198.51.100.7", "mot de passe long").await.unwrap().status(), 200);
     }
 }

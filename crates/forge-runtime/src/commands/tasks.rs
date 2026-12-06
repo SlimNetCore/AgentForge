@@ -33,6 +33,9 @@ pub struct WorkspaceFile {
 pub async fn workspace_file(state: &Runtime, path: String, task_id: Option<String>) -> CommandResult<WorkspaceFile> {
     use base64::Engine;
     const MAX_BYTES: usize = 60 * 1024 * 1024;
+    if task_id.as_deref().is_some_and(|t| !crate::is_task_id(t)) {
+        return Err(crate::commands::error::CommandError::Invalid("identifiant d'exécution invalide".into()));
+    }
     // Dossier de l'exécution d'abord (isolation), sinon racine du dossier de travail.
     let mut root = crate::workspace_dir(&state.db, &state.default_workspace, task_id.as_deref()).await;
     if !root.join(path.trim()).is_file() {

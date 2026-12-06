@@ -57,9 +57,9 @@ Paramètres → *Espace d'équipe* → *Membres* (administrateurs seulement) : n
 | Rôle | Peut |
 |---|---|
 | **Lecteur** | Tout consulter : pipelines, agents, exécutions en direct, historique. |
-| **Opérateur** | En plus : lancer et arrêter des exécutions, répondre aux validations, utiliser l'Assistant et le chat. |
-| **Éditeur** | En plus : créer et modifier agents, pipelines, skills et bases de connaissance. |
-| **Administrateur** | En plus : membres, clés des modèles, connecteurs, réglages, sauvegardes. |
+| **Opérateur** | En plus : lancer et arrêter des exécutions, répondre aux validations, interroger les bases de connaissance (chat). |
+| **Éditeur** | En plus : créer et modifier agents, pipelines, skills et bases de connaissance ; utiliser l'Assistant (qui crée et modifie pour vous) ; régler un pipeline (paramètres, garde-fous, évaluations). |
+| **Administrateur** | En plus : membres, clés des modèles, connecteurs et connexions, serveurs MCP, déclencheurs e-mail, bases Confluence, réglages de l'espace, sauvegardes. |
 
 Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses sessions. L'espace garde toujours au moins un administrateur actif.
 
@@ -76,4 +76,6 @@ Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses ses
 - **Les clés ne sont jamais réaffichées** : un administrateur peut les remplacer ou les supprimer, pas les relire.
 - **Commandes sur le serveur** : l'outil `shell_run` et les nœuds *script* sont refusés, car ils s'exécuteraient sur la machine partagée. Un administrateur du serveur peut les rouvrir avec `AGENTFORGE_ALLOW_HOST_COMMANDS=1`.
 - **Fichiers** : import/export de paquets, export en application, restauration d'une sauvegarde et « ouvrir dans l'explorateur » n'existent qu'en mode local pour l'instant. Les dossiers des bases de connaissance sont pris dans l'espace de travail du serveur.
-- **Sécurité** : exposez toujours l'espace en HTTPS (profil `https` fourni). Cinq échecs de connexion bloquent une adresse e-mail un quart d'heure.
+- **Dossiers surveillés** : le dossier d'un déclencheur « dossier » se trouve dans l'espace de travail du serveur, comme ceux des bases de connaissance.
+- **API HTTP** : dès que l'espace a des comptes, les routes `/api/…` du [mode serveur](serveur.md) demandent la clé d'API ou le jeton de session d'un membre.
+- **Sécurité** : exposez toujours l'espace en HTTPS (profil `https` fourni). Cinq échecs de connexion depuis une même provenance bloquent ce compte pour elle pendant un quart d'heure.

@@ -14,6 +14,7 @@ use forge_orchestrator::HumanDecision;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::commands::Permission;
 use crate::Runtime;
 
 #[derive(Clone)]
@@ -71,7 +72,19 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 async fn require_key(State(s): State<ServerState>, req: Request, next: Next) -> Response {
-    let Some(expected) = s.api_key.as_deref() else { return next.run(req).await };
+    // Un membre connecté agit ici avec son rôle : lire pour consulter, lancer pour le reste.
+    let token = crate::team::bearer(req.headers()).to_owned();
+    if let Ok(caller) = crate::team::authenticate(&s, &token).await {
+        let needed = if req.method() == axum::http::Method::GET { Permission::Read } else { Permission::Run };
+        return if caller.allows(needed) { next.run(req).await } else { ApiError(StatusCode::FORBIDDEN, format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())).into_response() };
+    }
+    let Some(expected) = s.api_key.as_deref() else {
+        // Sans clé (serveur joignable de la machine seulement) : ouvert tant que l'espace n'a pas de compte.
+        return match s.runtime.db.user_count().await {
+            Ok(0) => next.run(req).await,
+            _ => ApiError(StatusCode::UNAUTHORIZED, "connexion requise : cet espace a des comptes (jeton de session ou clé d'API)".into()).into_response(),
+        };
+    };
     let allowed = {
         let header_value = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
         let given = header_value("x-api-key").or_else(|| header_value("authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))));
@@ -245,15 +258,16 @@ pub fn router(state: ServerState) -> Router {
         .route("/api/approvals/{task_id}/{from_agent_id}", post(decide))
         .route("/api/questions/{id}", post(answer))
         .layer(middleware::from_fn_with_state(state.clone(), require_key));
-    let app = Router::new().route("/api/health", get(health)).route("/api/hooks/{id}", post(hook)).merge(protected).merge(crate::team::routes());
-    // L'application de bureau appelle le serveur depuis une autre origine. Aucun cookie n'est utilisé : seul un
-    // jeton passé explicitement en en-tête ouvre l'accès, donc toute origine peut être admise.
+    // L'application de bureau appelle l'espace d'équipe depuis une autre origine. Aucun cookie n'est utilisé : seul
+    // un jeton passé explicitement ouvre ces routes, donc toute origine peut y être admise. Les autres routes, qui
+    // peuvent être ouvertes sans clé sur la machine elle-même, restent fermées aux pages web d'autres sites.
     let cors = tower_http::cors::CorsLayer::new().allow_origin(tower_http::cors::Any).allow_methods(tower_http::cors::Any).allow_headers(tower_http::cors::Any);
+    let app = Router::new().route("/api/health", get(health)).route("/api/hooks/{id}", post(hook)).merge(protected).merge(crate::team::routes().layer(cors));
     let app = match &state.ui_dir {
         Some(dir) => app.fallback_service(tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(dir.join("index.html")))),
         None => app,
     };
-    app.layer(cors).with_state(state)
+    app.with_state(state)
 }
 
 /// L'adresse d'écoute est-elle limitée à cette machine ?
