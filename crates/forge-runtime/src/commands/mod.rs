@@ -10,6 +10,7 @@ pub mod kb_chat;
 pub mod knowledge;
 pub mod lab;
 pub mod library;
+pub mod members;
 pub mod package;
 pub mod pipelines;
 pub mod secrets;

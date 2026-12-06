@@ -191,6 +191,13 @@ commands! {
     Read state tasks::approvals_pending();
     Run state tasks::approval_decide(task_id: String, from_agent_id: String, approve: bool, edited: Option<String>, feedback: Option<String>);
     Edit state agents::agent_move(id: String, pos_x: f64, pos_y: f64);
+    Admin state members::invitation_create(role: String, hours: Option<i64>);
+    Admin state members::invitation_list();
+    Admin state members::invitation_revoke(id: String);
+    Admin state members::group_create(name: String);
+    Admin state members::group_list();
+    Admin state members::group_delete(id: String);
+    Admin state members::group_set_members(id: String, user_ids: Vec<String>);
     Admin state users::user_list();
     Admin state users::user_create(email: String, name: String, role: String, password: String);
     Admin state users::user_update(id: String, name: String, role: String, disabled: bool);

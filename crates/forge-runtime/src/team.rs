@@ -233,6 +233,65 @@ async fn login(State(s): State<ServerState>, parts: Parts, Json(b): Json<Login>)
     }
 }
 
+/// Réponse unique pour une invitation inconnue, expirée, révoquée ou déjà utilisée : rien à apprendre sur son état.
+fn invitation_invalid() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "invitation invalide ou expirée".into())
+}
+
+/// Même plafond par adresse que la connexion : un lien se devine mal (244 bits), mais on ne laisse personne essayer.
+fn admit_address(s: &ServerState, parts: &Parts) -> Result<(), ApiError> {
+    let key = format!("ip:{}", client_address(parts));
+    if s.limiter.admit(&[(&key, MAX_PER_ADDRESS)]) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "trop de tentatives, réessayez dans un quart d'heure".into()))
+    }
+}
+
+/// Ce que la page d'arrivée a besoin de savoir d'un lien : valable ou non, et le rôle proposé.
+async fn invitation_info(State(s): State<ServerState>, parts: Parts, UrlPath(token): UrlPath<String>) -> ApiResult<Value> {
+    admit_address(&s, &parts)?;
+    Ok(Json(match s.runtime.db.invitation_get_valid(&auth::token_hash(token.trim())).await? {
+        Some(i) => json!({ "valid": true, "role": i.role }),
+        None => json!({ "valid": false }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct Join {
+    token: String,
+    name: String,
+    email: String,
+    password: String,
+}
+
+/// Crée le compte d'un membre invité, au rôle fixé par l'invitation, et ouvre sa session. L'invitation n'est
+/// consommée que si le compte est créé : une adresse déjà prise la laisse valable.
+async fn join(State(s): State<ServerState>, parts: Parts, Json(b): Json<Join>) -> ApiResult<Value> {
+    admit_address(&s, &parts)?;
+    let hash = auth::token_hash(b.token.trim());
+    if s.runtime.db.invitation_get_valid(&hash).await?.is_none() {
+        return Err(invitation_invalid());
+    }
+    valid_identity(&b.email, &b.name)?;
+    auth::check_password(&b.password).map_err(|m| ApiError(StatusCode::BAD_REQUEST, m))?;
+    // Vérifié après le lien : sans invitation valable, on n'apprend pas quelles adresses ont un compte.
+    if s.runtime.db.user_by_email(&b.email).await?.is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "un compte existe déjà pour cette adresse : connectez-vous".into()));
+    }
+    let password_hash = hash_blocking(b.password).await?;
+    let user = match s.runtime.db.invitation_redeem(&hash, &b.email, &b.name, &password_hash).await {
+        Ok(user) => user,
+        Err(forge_db::DbError::NotFound { .. }) => return Err(invitation_invalid()),
+        Err(e) => return Err(e.into()),
+    };
+    let opened = open_session(&s, &user).await;
+    if opened.is_ok() {
+        crate::commands::activity::record(&s.runtime, forge_db::activity::NewActivity { actor_id: Some(user.id.clone()), actor_name: user.name.clone(), kind: "join".into(), subject_type: "member".into(), subject_id: None, subject_name: String::new(), pipeline_id: None }).await;
+    }
+    opened
+}
+
 /// Empreinte d'un mot de passe que personne ne connaît, pour les adresses sans compte.
 fn dummy_hash() -> String {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -452,6 +511,8 @@ pub fn routes() -> Router<ServerState> {
         .route("/api/team/setup", post(setup))
         .route("/api/team/login", post(login))
         .route("/api/team/logout", post(logout))
+        .route("/api/team/invitation/{token}", get(invitation_info))
+        .route("/api/team/join", post(join))
         .route("/api/team/me", get(me))
         .route("/api/rpc/{cmd}", post(rpc))
         .route("/api/live", get(live))
@@ -740,5 +801,110 @@ mod tests {
             tokio_tungstenite::tungstenite::Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), CLOSE_UNAUTHORIZED),
             other => panic!("fermeture attendue, reçu {other:?}"),
         }
+    }
+
+    /// Espace installé avec son administratrice ; renvoie son jeton de session.
+    async fn installed(base: &str) -> String {
+        let created: Value = reqwest::Client::new().post(format!("{base}/api/team/setup")).json(&owner("jeton-installation")).send().await.unwrap().json().await.unwrap();
+        created["token"].as_str().unwrap().to_owned()
+    }
+
+    fn join_body(token: &str, email: &str) -> Value {
+        json!({ "token": token, "name": "Amine", "email": email, "password": "mot de passe long" })
+    }
+
+    #[tokio::test]
+    async fn an_invitation_creates_one_account_once() {
+        let (base, rt, _dir) = start(None).await;
+        let (http, admin) = (reqwest::Client::new(), installed(&base).await);
+        let made: Value = http.post(format!("{base}/api/rpc/invitation_create")).bearer_auth(&admin).json(&json!({ "role": "operator", "hours": null })).send().await.unwrap().json().await.unwrap();
+        let token = made["token"].as_str().unwrap().to_owned();
+        assert!(token.len() >= 64, "au moins 32 octets, en hexadécimal");
+        let seen: Value = http.get(format!("{base}/api/team/invitation/{token}")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((seen["valid"].as_bool(), seen["role"].as_str()), (Some(true), Some("operator")));
+        let joined = http.post(format!("{base}/api/team/join")).json(&join_body(&token, "amine@exemple.dz")).send().await.unwrap();
+        assert_eq!(joined.status(), 200);
+        let joined: Value = joined.json().await.unwrap();
+        assert_eq!((joined["user"]["role"].as_str(), joined["user"]["name"].as_str()), (Some("operator"), Some("Amine")));
+        let me = http.get(format!("{base}/api/team/me")).bearer_auth(joined["token"].as_str().unwrap()).send().await.unwrap();
+        assert_eq!(me.status(), 200, "la session ouverte à l'arrivée fonctionne");
+        assert_eq!(http.post(format!("{base}/api/team/join")).json(&join_body(&token, "autre@exemple.dz")).send().await.unwrap().status(), 404, "usage unique");
+        assert_eq!(rt.db.user_count().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_admin_invitation_is_refused_and_only_admins_manage_invitations_and_groups() {
+        let (base, rt, _dir) = start(None).await;
+        let (http, admin) = (reqwest::Client::new(), installed(&base).await);
+        let rpc = |cmd: &str| http.post(format!("{base}/api/rpc/{cmd}"));
+        assert_eq!(rpc("invitation_create").bearer_auth(&admin).json(&json!({ "role": "admin", "hours": 24 })).send().await.unwrap().status(), 400);
+        assert_eq!(rpc("invitation_create").bearer_auth(&admin).json(&json!({ "role": "reader", "hours": 24 })).send().await.unwrap().status(), 400);
+        assert_eq!(rpc("invitation_create").bearer_auth(&admin).json(&json!({ "role": "viewer", "hours": 0 })).send().await.unwrap().status(), 400, "moins d'une heure");
+        assert_eq!(rpc("invitation_create").bearer_auth(&admin).json(&json!({ "role": "viewer", "hours": 721 })).send().await.unwrap().status(), 400, "plus de trente jours");
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        rt.db.user_create("editeur@exemple.dz", "Éditeur", "editor", &hash).await.unwrap();
+        let editor: Value = http.post(format!("{base}/api/team/login")).json(&json!({ "email": "editeur@exemple.dz", "password": "mot de passe long" })).send().await.unwrap().json().await.unwrap();
+        let editor = editor["token"].as_str().unwrap();
+        for (cmd, args) in [("invitation_create", json!({ "role": "viewer", "hours": 24 })), ("invitation_list", json!({})), ("invitation_revoke", json!({ "id": "x" })), ("group_create", json!({ "name": "G" })), ("group_list", json!({})), ("group_delete", json!({ "id": "x" })), ("group_set_members", json!({ "id": "x", "userIds": [] }))] {
+            assert_eq!(rpc(cmd).bearer_auth(editor).json(&args).send().await.unwrap().status(), 403, "{cmd}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_or_revoked_invitation_looks_like_an_unknown_one() {
+        let (base, rt, _dir) = start(None).await;
+        let (http, admin) = (reqwest::Client::new(), installed(&base).await);
+        rt.db.invitation_create("viewer", None, chrono::Utc::now() - chrono::Duration::hours(1), &auth::token_hash("perimee")).await.unwrap();
+        let made: Value = http.post(format!("{base}/api/rpc/invitation_create")).bearer_auth(&admin).json(&json!({ "role": "viewer", "hours": 24 })).send().await.unwrap().json().await.unwrap();
+        http.post(format!("{base}/api/rpc/invitation_revoke")).bearer_auth(&admin).json(&json!({ "id": made["id"] })).send().await.unwrap();
+        let revoked = made["token"].as_str().unwrap();
+        let mut answers = Vec::new();
+        for token in ["perimee", revoked, "inconnue"] {
+            let seen = http.get(format!("{base}/api/team/invitation/{token}")).send().await.unwrap();
+            let status = seen.status();
+            let joined = http.post(format!("{base}/api/team/join")).json(&join_body(token, "x@exemple.dz")).send().await.unwrap();
+            answers.push((status, seen.text().await.unwrap(), joined.status(), joined.text().await.unwrap()));
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[1], answers[2]);
+        assert_eq!(answers[0].1, "{\"valid\":false}");
+        assert_eq!(rt.db.user_count().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_taken_email_keeps_the_invitation_valid() {
+        let (base, _rt, _dir) = start(None).await;
+        let (http, admin) = (reqwest::Client::new(), installed(&base).await);
+        let made: Value = http.post(format!("{base}/api/rpc/invitation_create")).bearer_auth(&admin).json(&json!({ "role": "viewer", "hours": 24 })).send().await.unwrap().json().await.unwrap();
+        let token = made["token"].as_str().unwrap();
+        assert_eq!(http.post(format!("{base}/api/team/join")).json(&join_body(token, "SARA@exemple.dz")).send().await.unwrap().status(), 409);
+        assert_eq!(http.post(format!("{base}/api/team/join")).json(&json!({ "token": token, "name": "A", "email": "a@exemple.dz", "password": "court" })).send().await.unwrap().status(), 400, "mot de passe trop court");
+        assert_eq!(http.post(format!("{base}/api/team/join")).json(&join_body(token, "amine@exemple.dz")).send().await.unwrap().status(), 200, "l'invitation n'avait pas été consommée");
+    }
+
+    #[tokio::test]
+    async fn the_token_is_shown_once() {
+        let (base, rt, _dir) = start(None).await;
+        let (http, admin) = (reqwest::Client::new(), installed(&base).await);
+        let made: Value = http.post(format!("{base}/api/rpc/invitation_create")).bearer_auth(&admin).json(&json!({ "role": "viewer", "hours": 24 })).send().await.unwrap().json().await.unwrap();
+        let token = made["token"].as_str().unwrap();
+        let listed = http.post(format!("{base}/api/rpc/invitation_list")).bearer_auth(&admin).send().await.unwrap().text().await.unwrap();
+        assert!(listed.contains(made["id"].as_str().unwrap()));
+        assert!(!listed.contains(token) && !listed.contains(&auth::token_hash(token)), "la liste ne rend ni le jeton ni son empreinte");
+        let stored: String = sqlx::query_scalar("SELECT token_hash FROM invitations").fetch_one(rt.db.pool()).await.unwrap();
+        assert_ne!(stored, token, "la base ne garde pas le jeton");
+        assert_eq!(stored, auth::token_hash(token));
+    }
+
+    #[tokio::test]
+    async fn join_is_rate_limited() {
+        let (base, _rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        let mut statuses = Vec::new();
+        for n in 0..70 {
+            statuses.push(http.post(format!("{base}/api/team/join")).json(&join_body(&format!("jeton-{n}"), "x@exemple.dz")).send().await.unwrap().status().as_u16());
+        }
+        assert!(statuses.contains(&404) && statuses.contains(&429), "{statuses:?}");
+        assert_eq!(http.get(format!("{base}/api/team/invitation/jeton-1")).send().await.unwrap().status(), 429, "la consultation partage le plafond de l'adresse");
     }
 }
