@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { GroupsPanel } from './GroupsPanel'
 import { INVITE_KEY, parseInvite } from './invite'
+import { PublishDialog } from './PublishDialog'
 import { InvitePanel } from './InvitePanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -62,6 +63,9 @@ function JoinCard() {
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </form>
+        <div className="mt-3">
+          <PublishDialog />
+        </div>
       </CardContent>
     </Card>
   )

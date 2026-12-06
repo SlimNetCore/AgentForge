@@ -243,6 +243,7 @@ export interface AccessSubject {
 }
 
 export const api = {
+  pipelineExportData: (pipelineId: string) => invoke<unknown>('pipeline_export_data', { pipelineId }),
   invitationCreate: (role: string, hours: number) => invoke<{ id: string; token: string; role: string; expires_at: string }>('invitation_create', { role, hours }),
   invitationList: () => invoke<InvitationInfo[]>('invitation_list'),
   invitationRevoke: (id: string) => invoke<void>('invitation_revoke', { id }),

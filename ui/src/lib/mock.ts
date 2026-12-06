@@ -643,6 +643,7 @@ Tâche : $ARGUMENTS
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
     case 'chat_cancel': return true
+    case 'pipeline_export_data': return { format: 'agentforge-pipeline', version: 1, exported_at: new Date().toISOString(), pipelines: [], agents: [], skills: [] }
     case 'activity_list': return mockActivity.slice(0, (a.limit as number) ?? 100)
     case 'task_started_by': return 'Sara'
     case 'kb_conv_list': return kbConvs.filter((c) => c.agent_id === a.agentId).map((c) => ({ ...c, data: '' })).sort((x, y) => y.updated_at.localeCompare(x.updated_at))
