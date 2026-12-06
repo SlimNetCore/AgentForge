@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentOptions, LlmProvider } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null, fallback_provider: null, fallback_model: null }
+const DEFAULTS: AgentOptions = { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null, fallback_provider: null, fallback_model: null, output_schema: null }
 
 /** Outils qui agissent hors de l'application ou de façon difficile à annuler : proposés en premier pour la confirmation. */
 const RISKY = ['shell_run', 'git_push', 'pr_create', 'pr_comment', 'pr_line_comment', 'issue_comment', 'issue_transition', 'issue_create_subtask', 'git_commit', 'run_tests', 'fs_write']
@@ -175,7 +177,67 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
             : 'Si le fournisseur de l’agent échoue (erreur, clé absente, délai dépassé, refus de répondre), l’agent est relancé une fois sur ce modèle, après ses nouvelles tentatives. Le repli apparaît dans le suivi de l’exécution.'}
         </p>
       </div>
+      <OutputSchema key={agent.id} value={opts.output_schema ?? ''} onSave={(v) => save({ output_schema: v || null })} />
       {error && <p className="text-xs text-destructive">{error}</p>}
+    </div>
+  )
+}
+
+const SCHEMA_EXAMPLE = `{
+  "type": "object",
+  "required": ["resume", "priorite", "taches"],
+  "properties": {
+    "resume": { "type": "string" },
+    "priorite": { "enum": ["basse", "moyenne", "haute"] },
+    "taches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["titre"],
+        "properties": { "titre": { "type": "string" }, "jours": { "type": "number" } }
+      }
+    }
+  }
+}`
+
+/** Sortie structurée : schéma JSON que la réponse finale de l'agent doit respecter. */
+function OutputSchema({ value, onSave }: { value: string; onSave: (schema: string) => void }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  const problem = useMemo(() => {
+    if (!text.trim()) return null
+    try {
+      const v: unknown = JSON.parse(text)
+      return v && typeof v === 'object' && !Array.isArray(v) ? null : 'Le schéma doit être un objet JSON.'
+    } catch (e) {
+      return `JSON illisible : ${e instanceof Error ? e.message : String(e)}`
+    }
+  }, [text])
+  const dirty = text.trim() !== value.trim()
+  return (
+    <div className="grid gap-1.5" data-testid="output-schema">
+      <span className="text-xs font-medium text-muted-foreground">Sortie structurée (schéma JSON de la réponse)</span>
+      <Textarea className="min-h-24 font-mono text-xs" spellCheck={false} placeholder="Vide : réponse libre." aria-label="Schéma JSON de la réponse" value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className="h-7" disabled={!dirty || !!problem} onClick={() => onSave(text.trim())}>
+          Enregistrer le schéma
+        </Button>
+        {!text.trim() && (
+          <Button size="sm" variant="outline" className="h-7" onClick={() => setText(SCHEMA_EXAMPLE)}>
+            Insérer un exemple
+          </Button>
+        )}
+        {value && (
+          <Button size="sm" variant="ghost" className="h-7" onClick={() => onSave('')}>
+            Retirer
+          </Button>
+        )}
+        {problem && <span className="text-xs text-destructive">{problem}</span>}
+        {!problem && value && !dirty && <span className="text-xs text-emerald-300">Schéma actif</span>}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        L’agent doit rendre un JSON conforme (types, champs obligatoires, listes de valeurs). Une réponse non conforme lui est renvoyée avec la liste des écarts, deux fois au plus ; les agents suivants reçoivent le JSON seul, sans texte autour.
+      </p>
     </div>
   )
 }

@@ -275,10 +275,41 @@ impl LlmAgentExecutor {
                 opts.timeout_secs = 0;
                 opts.retries = 0;
             }
+            // Sortie structurée : la réponse doit être un JSON conforme au schéma de l'agent, sinon il la corrige.
+            let Some(schema) = crate::structured::schema_of(&opts).filter(|_| req.delegates.is_none()) else {
+                return self.run_resilient(&req, depth, &opts).await;
+            };
+            let mut base = req.clone();
+            base.input.push_str(&crate::structured::instruction(&schema));
+            let mut current = base.clone();
+            for round in 0..=crate::structured::MAX_CORRECTIONS {
+                let out = self.run_resilient(&current, depth, &opts).await?;
+                match crate::structured::check(&schema, &out) {
+                    Ok(json) => return Ok(json),
+                    Err(problems) if round < crate::structured::MAX_CORRECTIONS => {
+                        self.note_step(&req.task_id, agent, "schema", &format!("Réponse non conforme au schéma de sortie :\n{problems}\n\nCorrection demandée à l'agent."), true).await;
+                        current.input = crate::structured::correction(&base.input, &out, &problems);
+                    }
+                    Err(problems) => {
+                        return Err(OrchestratorError::Agent {
+                            agent: agent.name.clone(),
+                            message: format!("réponse non conforme au schéma de sortie après {} correction(s) :\n{problems}", crate::structured::MAX_CORRECTIONS),
+                        });
+                    }
+                }
+            }
+            Err(OrchestratorError::Internal("no attempt was made".into()))
+        })
+    }
+
+    /// Exécute l'agent avec ses nouvelles tentatives, puis son modèle de secours si le fournisseur est en panne.
+    async fn run_resilient(&self, req: &AgentRequest, depth: u32, opts: &AgentOptions) -> OrchestratorResult<String> {
+        let agent = &req.agent;
+        {
             let attempts = opts.retries.min(3) + 1;
             let mut last = None;
             for attempt in 1..=attempts {
-                match self.run_timed(&req, depth, &opts).await {
+                match self.run_timed(req, depth, opts).await {
                     Ok(out) => return Ok(out),
                     Err(e) => {
                         if attempt < attempts {
@@ -290,7 +321,7 @@ impl LlmAgentExecutor {
             }
             let last = last.unwrap_or_else(|| OrchestratorError::Internal("no attempt was made".into()));
             // Repli : le fournisseur de l'agent est en panne, on relance une fois sur le modèle de secours.
-            let Some((provider, model)) = fallback_of(&opts, agent).filter(|_| provider_failure(&last)) else { return Err(last) };
+            let Some((provider, model)) = fallback_of(opts, agent).filter(|_| provider_failure(&last)) else { return Err(last) };
             self.note_step(
                 &req.task_id,
                 agent,
@@ -305,7 +336,7 @@ impl LlmAgentExecutor {
             // Le modèle léger appartient au fournisseur d'origine.
             let alt_opts = AgentOptions { light_model: None, ..opts.clone() };
             self.run_timed(&alt, depth, &alt_opts).await
-        })
+        }
     }
 
     /// Une tentative, bornée par le délai maximal de l'agent.

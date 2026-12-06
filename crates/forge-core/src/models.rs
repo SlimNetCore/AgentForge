@@ -292,6 +292,10 @@ pub struct AgentOptions {
     pub fallback_provider: Option<LlmProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
+    /// Schéma JSON de la réponse finale : l'agent doit rendre un JSON conforme ; sinon une correction lui est
+    /// demandée. Vide = réponse libre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<String>,
 }
 
 /// Activité d'une journée (date UTC) : exécutions par état et consommation.

@@ -34,4 +34,9 @@ light_model: string | null,
  * Modèle de secours : si le fournisseur de l'agent est en panne (erreur, délai dépassé, refus), l'agent
  * est relancé une fois sur ce fournisseur et ce modèle. Les deux doivent être renseignés.
  */
-fallback_provider?: LlmProvider | null, fallback_model?: string | null, };
+fallback_provider?: LlmProvider | null, fallback_model?: string | null, 
+/**
+ * Schéma JSON de la réponse finale : l'agent doit rendre un JSON conforme ; sinon une correction lui est
+ * demandée. Vide = réponse libre.
+ */
+output_schema?: string | null, };

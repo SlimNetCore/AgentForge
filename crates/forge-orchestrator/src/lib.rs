@@ -11,6 +11,7 @@ pub mod events;
 pub mod executor;
 pub mod graph;
 pub mod scheduler;
+pub mod structured;
 
 pub use human::{HumanGate, HumanRequest};
 pub use engine::{HumanDecision, Orchestrator, PendingApproval, ORCHESTRATOR_ID, ORCHESTRATOR_NAME};

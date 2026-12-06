@@ -1,5 +1,5 @@
 import { BudgetMeter } from './BudgetMeter'
-import { AlertTriangle, Brain, FoldVertical, Gavel, LifeBuoy, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Rewind, Wrench } from 'lucide-react'
+import { AlertTriangle, Braces, Brain, FoldVertical, Gavel, LifeBuoy, MessageCircleQuestion, RotateCw, Users, CheckCircle2, ChevronDown, ChevronRight, CircleDot, ListChecks, LogIn, Printer, Rewind, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { DiffView, diffStats } from '@/components/DiffView'
@@ -56,6 +56,7 @@ const STEP_META: Record<string, { label: string; icon: typeof Brain; color: stri
   delegation: { label: 'Délégation à', icon: Users, color: 'text-indigo-300' },
   retry: { label: 'Nouvelle tentative', icon: RotateCw, color: 'text-orange-300' },
   fallback: { label: 'Repli sur le modèle de secours', icon: LifeBuoy, color: 'text-orange-300' },
+  schema: { label: 'Réponse non conforme au schéma', icon: Braces, color: 'text-orange-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
   compaction: { label: 'Compaction', icon: FoldVertical, color: 'text-emerald-300' },
@@ -236,7 +237,7 @@ function ErrorsList({ steps, nameOf, colorOf }: { steps: AgentStep[]; nameOf: (i
 
 /** Sortie d'un agent encore au travail : ce qu'il écrit en ce moment, sinon son dernier message et sa dernière action. */
 function LiveOutput({ turn, stream }: { turn: Turn; stream?: string }) {
-  const textual = [...turn.steps].reverse().find((s) => !['tool_call', 'observation', 'input', 'usage', 'retry', 'fallback'].includes(s.kind) && s.content.trim())
+  const textual = [...turn.steps].reverse().find((s) => !['tool_call', 'observation', 'input', 'usage', 'retry', 'fallback', 'schema'].includes(s.kind) && s.content.trim())
   const lastCall = [...turn.steps].reverse().find((s) => s.kind === 'tool_call')
   return (
     <div className="grid gap-2">

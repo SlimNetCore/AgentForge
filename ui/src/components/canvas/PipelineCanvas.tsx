@@ -72,6 +72,8 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
             ? 'Nouvelle tentative…'
           : s.kind === 'fallback'
             ? 'Repli sur le modèle de secours…'
+          : s.kind === 'schema'
+            ? 'Corrige le format de sa réponse…'
           : s.kind === 'decision'
             ? `Décision : ${first}`
             : s.kind === 'plan'
