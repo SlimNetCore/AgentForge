@@ -47,6 +47,17 @@ pub async fn connector_test(state: &Runtime, kind: String) -> CommandResult<Stri
                 GitLabClient::new(&field(&cfg, "base_url")?, &token(&state.secrets, "gitlab").await?, &field(&cfg, "project")?);
             Ok(format!("Projet accessible : {}", client.ping().await.map_err(CommandError::from)?))
         }
+        "github" => {
+            let repo = field(&cfg, "repo")?;
+            let (owner, name) = repo.trim().split_once('/').ok_or_else(|| CommandError::Invalid("format attendu : propriétaire/dépôt, par exemple acme/site".into()))?;
+            let client = forge_connectors::github::GitHubClient::new("https://api.github.com", &token(&state.secrets, "github").await?, owner, name);
+            Ok(format!("Dépôt accessible : {}", client.ping().await.map_err(CommandError::from)?))
+        }
+        "confluence" => {
+            let client = forge_connectors::confluence::ConfluenceClient::new(&field(&cfg, "base_url")?, &field(&cfg, "email")?, &token(&state.secrets, "confluence").await?);
+            let n = client.ping().await.map_err(CommandError::from)?;
+            Ok(format!("Connecté : {n} espace(s) visible(s)"))
+        }
         other => Err(CommandError::Invalid(format!("unknown connector '{other}'"))),
     }
 }

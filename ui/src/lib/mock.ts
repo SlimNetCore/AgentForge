@@ -671,7 +671,11 @@ Tâche : $ARGUMENTS
     case 'secret_set': db.secrets.add(a.key as string); return null
     case 'secret_exists': return db.secrets.has(a.key as string)
     case 'secret_delete': db.secrets.delete(a.key as string); return null
-    case 'connector_test': return a.kind === 'jira' ? 'Connecté en tant que Bot Acme (simulation)' : 'Projet accessible : acme/api (simulation)'
+    case 'connector_test':
+      return a.kind === 'jira' ? 'Connecté en tant que Bot Acme (simulation)'
+        : a.kind === 'github' ? 'Dépôt accessible : acme/site (simulation)'
+        : a.kind === 'confluence' ? 'Connecté : 3 espace(s) visible(s) (simulation)'
+        : 'Projet accessible : acme/api (simulation)'
     default: throw new Error(`mock: commande non gérée « ${cmd} »`)
   }
 }

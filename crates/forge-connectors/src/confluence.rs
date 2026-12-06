@@ -27,10 +27,21 @@ impl ConfluenceClient {
     pub fn new(base_url: &str, email: &str, api_token: &str) -> Self {
         Self {
             http: Client::new(),
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url: normalize_base(base_url),
             email: email.to_owned(),
             api_token: api_token.to_owned(),
         }
+    }
+
+    /// Vérifie l'adresse, l'e-mail et le jeton ; renvoie le nombre d'espaces visibles.
+    pub async fn ping(&self) -> ConnectorResult<usize> {
+        let rb = self
+            .http
+            .get(format!("{}/wiki/rest/api/space", self.base_url))
+            .basic_auth(&self.email, Some(&self.api_token))
+            .query(&[("limit", "50")]);
+        let v = send_json(rb).await?;
+        Ok(v.get("results").and_then(Value::as_array).map_or(0, Vec::len))
     }
 
     /// Toutes les pages d'un espace (pagination automatique).
@@ -69,6 +80,12 @@ impl ConfluenceClient {
     }
 }
 
+/// Racine du site : on tolère une adresse saisie avec le suffixe `/wiki` (ajouté ensuite par le client).
+fn normalize_base(base_url: &str) -> String {
+    let b = base_url.trim().trim_end_matches('/');
+    b.strip_suffix("/wiki").unwrap_or(b).to_owned()
+}
+
 /// Conversion minimale XHTML -> texte : balises supprimées, blocs séparés par des sauts de ligne.
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
@@ -102,6 +119,12 @@ pub fn html_to_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wiki_suffix_is_tolerated_in_the_site_address() {
+        assert_eq!(normalize_base("https://acme.atlassian.net/wiki/"), "https://acme.atlassian.net");
+        assert_eq!(normalize_base("https://acme.atlassian.net"), "https://acme.atlassian.net");
+    }
 
     #[test]
     fn strips_tags_and_keeps_blocks() {

@@ -17,21 +17,36 @@ export function ModelPicker({ provider, value, onChange }: { provider: LlmProvid
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setModels(await api.llmModels(provider))
-    } catch (e) {
-      setModels(null)
-      setError(errorMessage(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [provider])
+  // `quiet` : tentative automatique à l'ouverture. Les clés et la session peuvent ne pas être
+  // prêtes à cet instant ; on réessaie une fois en silence avant d'afficher une erreur.
+  const load = useCallback(
+    async (quiet = false) => {
+      setLoading(true)
+      if (!quiet) setError(null)
+      const attempt = () => api.llmModels(provider)
+      try {
+        let list: string[]
+        try {
+          list = await attempt()
+        } catch (first) {
+          if (!quiet) throw first
+          await new Promise((r) => setTimeout(r, 1500))
+          list = await attempt()
+        }
+        setModels(list)
+        setError(null)
+      } catch (e) {
+        setModels(null)
+        setError(errorMessage(e))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [provider],
+  )
 
   useEffect(() => {
-    void load()
+    void load(true)
   }, [load])
 
   const options = models ? (models.includes(value) || !value ? models : [value, ...models]) : []

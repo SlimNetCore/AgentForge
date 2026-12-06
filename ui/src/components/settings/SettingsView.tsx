@@ -93,6 +93,8 @@ interface FieldDef {
   placeholder?: string
 }
 
+type ConnectorKind = 'jira' | 'gitlab' | 'github' | 'confluence'
+
 /** Carte de connecteur : champs non secrets (table settings) + jeton (trousseau) + test. */
 function ConnectorCard({
   id,
@@ -130,7 +132,7 @@ function ConnectorCard({
     setResult(null)
     try {
       await api.settingsSet(id, cfg)
-      setResult({ ok: true, text: await api.connectorTest(id as 'jira' | 'gitlab') })
+      setResult({ ok: true, text: await api.connectorTest(id as ConnectorKind) })
     } catch (e) {
       setResult({ ok: false, text: errorMessage(e) })
     }
@@ -565,10 +567,10 @@ export function SettingsView() {
         <ConnectorCard
           id="github"
           title="GitHub"
-          description="Alternative à GitLab pour les pull requests."
-          fields={[{ key: 'repo', label: 'Dépôt', placeholder: 'propriétaire/dépôt' }]}
-          tokenLabel="Jeton GitHub"
-          testable={false}
+          description="Alternative à GitLab pour les pull requests. Le « propriétaire » est le compte ou l’organisation qui possède le dépôt : c’est la première partie de son adresse. Pour github.com/acme/site, saisissez acme/site."
+          fields={[{ key: 'repo', label: 'Dépôt (propriétaire/nom)', placeholder: 'acme/site' }]}
+          tokenLabel="Jeton GitHub (jeton d’accès personnel, droit « Pull requests » en écriture)"
+          testable
         />
         <ConnectorCard
           id="confluence"
@@ -579,7 +581,7 @@ export function SettingsView() {
             { key: 'email', label: 'E-mail du compte' },
           ]}
           tokenLabel="Jeton API Confluence"
-          testable={false}
+          testable
         />
         <WorkspaceCard />
         <TelemetryCard />

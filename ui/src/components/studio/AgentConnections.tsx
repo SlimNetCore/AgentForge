@@ -1,9 +1,10 @@
-import { Plug } from 'lucide-react'
+import { Database, Plug } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { CONNECTION_KINDS, connectionSummary, loadConnections, type Connection } from '@/components/settings/ConnectionsCard'
 import { Label } from '@/components/ui/label'
 import { api, errorMessage } from '@/lib/api'
+import type { KnowledgeBase } from '@/lib/types'
 
 /** Les serveurs MCP choisis pour un agent sont rangés avec ses connexions, sous ce préfixe (`mcp:-` = aucun). */
 const MCP = 'mcp:'
@@ -14,16 +15,20 @@ type McpMode = 'all' | 'some' | 'none'
 /** Connexions propres à l'agent : cochez celles qu'il utilise. Aucune = connecteurs globaux des Paramètres. */
 export function AgentConnections({ agentId, onChanged }: { agentId: string; onChanged: () => void }) {
   const [all, setAll] = useState<Connection[]>([])
+  const [kbs, setKbs] = useState<KnowledgeBase[]>([])
+  const [kbLinks, setKbLinks] = useState<Record<string, string[]>>({})
   const [servers, setServers] = useState<string[]>([])
   const [mine, setMine] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all([loadConnections(), api.agentConnectionsGet(agentId), api.settingsGet<{ servers?: { name: string }[] }>('mcp_servers')])
-      .then(([a, m, s]) => {
+    void Promise.all([loadConnections(), api.agentConnectionsGet(agentId), api.settingsGet<{ servers?: { name: string }[] }>('mcp_servers'), api.kbList(), api.kbAgentsAll()])
+      .then(([a, m, s, k, links]) => {
         if (cancelled) return
         setAll(a)
+        setKbs(k)
+        setKbLinks(links)
         setMine(m)
         setServers((s?.servers ?? []).map((x) => x.name).filter(Boolean))
       })
@@ -32,6 +37,13 @@ export function AgentConnections({ agentId, onChanged }: { agentId: string; onCh
       cancelled = true
     }
   }, [agentId])
+
+  const toggleKb = (kbId: string) => {
+    const cur = kbLinks[kbId] ?? []
+    const next = cur.includes(agentId) ? cur.filter((x) => x !== agentId) : [...cur, agentId]
+    setKbLinks({ ...kbLinks, [kbId]: next })
+    api.kbAgentsSet(kbId, next).then(onChanged).catch((e) => setError(errorMessage(e)))
+  }
 
   const save = (next: string[]) => {
     setMine(next)
@@ -94,6 +106,26 @@ export function AgentConnections({ agentId, onChanged }: { agentId: string; onCh
         </p>
         {writable.length > 1 && <p className="text-xs text-state-waiting">Plusieurs dossiers modifiables cochés : seul « {writable[0].name} » sert de dossier de travail.</p>}
         {forges.length > 1 && <p className="text-xs text-state-waiting">Plusieurs dépôts cochés : seul « {forges[0].name} » est utilisé.</p>}
+      </div>
+
+      <div className="grid gap-2" data-testid="agent-kbs">
+        <Label>Bases de connaissance de l’agent</Label>
+        {kbs.length === 0 ? (
+          <p className="text-xs text-muted-foreground">Aucune base de connaissance. Créez-en dans l’onglet « Connaissance » : une fois indexée, elle apparaît ici.</p>
+        ) : (
+          kbs.map((kb) => {
+            const own = kb.scope === 'agent' && kb.owner_id === agentId
+            const checked = own || (kbLinks[kb.id] ?? []).includes(agentId)
+            return (
+              <label key={kb.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
+                <input type="checkbox" checked={checked} disabled={own} onChange={() => toggleKb(kb.id)} />
+                <Database className="size-4 shrink-0 text-muted-foreground" />
+                <span className="truncate font-medium">{kb.name}</span>
+                {own && <span className="text-xs text-muted-foreground">propre à cet agent</span>}
+              </label>
+            )
+          })
+        )}
       </div>
 
       <div className="grid gap-2" data-testid="agent-mcp">
