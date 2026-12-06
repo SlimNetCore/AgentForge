@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { versionName } from '@/components/VersionHistory'
 import { api, type TaskVersion } from '@/lib/api'
+import { isTeam } from '@/stores/session'
 import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Task } from '@/lib/types'
 import { MESSAGE_COLORS, MESSAGE_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
@@ -409,6 +410,12 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
     setVersion(null)
     void api.taskVersion(task.id).then(setVersion).catch(() => undefined)
   }, [task.id])
+  // Espace d'équipe : le membre qui a lancé l'exécution (vide pour un déclencheur ou une clé d'API).
+  const [startedBy, setStartedBy] = useState<string | null>(null)
+  useEffect(() => {
+    setStartedBy(null)
+    if (isTeam()) void api.taskStartedBy(task.id).then(setStartedBy).catch(() => undefined)
+  }, [task.id])
   const [selected, setSelected] = useState<string | null>(null)
   const [tab, setTab] = useState('agents')
   const approvalTick = useLiveStore((s) => s.approvalTick)
@@ -469,6 +476,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <TaskBadge status={status} />
         {task.external_ref && <span>{task.external_ref}</span>}
+        {startedBy && <span data-testid="task-started-by">Lancée par {startedBy}</span>}
         {version && (
           <Badge variant="outline" data-testid="task-version" title="Version du pipeline utilisée par cette exécution. Ouvrez « Historique » dans le Studio pour la comparer ou la restaurer.">
             {versionName(version)}

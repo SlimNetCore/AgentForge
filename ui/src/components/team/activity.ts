@@ -1,0 +1,53 @@
+// Fil d'activité de l'espace d'équipe : phrases et fusion du direct. Aucun contenu, seulement qui a fait quoi.
+
+export interface ActivityEntry {
+  id: string
+  at: string
+  actor_id: string | null
+  actor_name: string
+  kind: string
+  subject_type: string
+  subject_id: string | null
+  subject_name: string
+  pipeline_id: string | null
+}
+
+const NATURE: Record<string, string> = {
+  agent: "l'agent",
+  pipeline: 'le pipeline',
+  skill: 'la compétence',
+  knowledge: 'la base de connaissance',
+  task: "l'exécution",
+  setting: 'un réglage',
+  member: 'un membre',
+}
+
+const ACTION: Record<string, string> = { create: 'a créé', update: 'a modifié', delete: 'a supprimé', save: 'a enregistré', import: 'a importé', restore: 'a restauré' }
+
+function subject(e: ActivityEntry): string {
+  const nature = NATURE[e.subject_type] ?? e.subject_type
+  return e.subject_name ? `${nature} « ${e.subject_name} »` : nature
+}
+
+/** Phrase française d'une ligne du fil (« Sara a lancé le pipeline « X » »). */
+export function describe(e: ActivityEntry): string {
+  const who = e.actor_name || 'Un membre'
+  switch (e.kind) {
+    case 'login': return `${who} s'est connecté`
+    case 'pipeline_run': return `${who} a lancé ${e.subject_name ? `le pipeline « ${e.subject_name} »` : 'un pipeline'}`
+    case 'task_cancel': return `${who} a arrêté ${e.subject_name ? `une exécution de « ${e.subject_name} »` : 'une exécution'}`
+    case 'task_resume': return `${who} a repris ${e.subject_name ? `une exécution de « ${e.subject_name} »` : 'une exécution'}`
+    case 'approval_decide': return `${who} a répondu à une demande de validation${e.subject_name ? ` de « ${e.subject_name} »` : ''}`
+    case 'human_answer': return `${who} a répondu à une question d'un agent`
+  }
+  // Écritures : « <entité>_<verbe> » (agent_update, pipeline_create…).
+  const verb = e.kind.slice(e.kind.lastIndexOf('_') + 1)
+  const action = ACTION[verb]
+  return action ? `${who} ${action} ${subject(e)}` : `${who} a modifié ${subject(e)}`
+}
+
+/** Ajoute une entrée reçue en direct en tête, sans doublon, en gardant au plus `max` lignes. */
+export function mergeLive(list: ActivityEntry[], entry: ActivityEntry, max: number): ActivityEntry[] {
+  if (list.some((e) => e.id === entry.id)) return list
+  return [entry, ...list].slice(0, max)
+}

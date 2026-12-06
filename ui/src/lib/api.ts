@@ -1,5 +1,6 @@
 // Appels typés vers le moteur (application de bureau ou serveur d'équipe, voir `transport.ts`). Les noms d'arguments sont en camelCase
 // (conversion automatique vers les paramètres snake_case des commandes Rust).
+import type { ActivityEntry } from '@/components/team/activity'
 import { isTeam } from '@/stores/session'
 import { call as invoke, stream } from './transport'
 
@@ -424,6 +425,10 @@ export const api = {
   },
   /** Arrête une réponse en cours (seul son demandeur le peut) ; `false` si elle est déjà finie. */
   chatCancel: (requestId: string) => invoke<boolean>('chat_cancel', { requestId }),
+  /** Fil d'activité de l'équipe (récent d'abord) ; `before` : identifiant de la dernière ligne déjà reçue. */
+  activityList: (limit: number, before?: string) => invoke<ActivityEntry[]>('activity_list', { limit, before: before ?? null }),
+  /** Nom du membre qui a lancé l'exécution (`null` : déclencheur ou clé d'API). */
+  taskStartedBy: (taskId: string) => invoke<string | null>('task_started_by', { taskId }),
   kbConvList: (agentId: string) => invoke<KbConversation[]>('kb_conv_list', { agentId }),
   kbConvGet: (id: string) => invoke<KbConversation>('kb_conv_get', { id }),
   kbConvSave: (agentId: string, id: string | null, title: string, data: unknown) => invoke<KbConversation>('kb_conv_save', { agentId, id, title, data }),

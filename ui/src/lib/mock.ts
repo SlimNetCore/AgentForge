@@ -66,6 +66,11 @@ const agent = (id: string, name: string, role: string, x: number, y: number, pro
 })
 
 /** Conversations du chat de connaissance (démonstration) : les miennes et celle d'une collègue. */
+const mockActivity = [
+  { id: 'a3', at: new Date(Date.now() - 120_000).toISOString(), actor_id: 'u2', actor_name: 'Amine', kind: 'pipeline_run', subject_type: 'pipeline', subject_id: 'p1', subject_name: 'Support', pipeline_id: 'p1' },
+  { id: 'a2', at: new Date(Date.now() - 900_000).toISOString(), actor_id: 'u1', actor_name: 'Sara', kind: 'agent_update', subject_type: 'agent', subject_id: 'ag1', subject_name: 'Rédacteur', pipeline_id: null },
+  { id: 'a1', at: new Date(Date.now() - 3_600_000).toISOString(), actor_id: 'u1', actor_name: 'Sara', kind: 'login', subject_type: 'member', subject_id: null, subject_name: '', pipeline_id: null },
+]
 const kbConvs: { id: string; owner: string; agent_id: string; title: string; shared: boolean; data: string; created_at: string; updated_at: string }[] = []
 const kbConvShared = (agentId: string) => ({
   conversation: { id: 'kc-partagee', owner: 'sara', agent_id: agentId, title: 'Comment déployer en production ?', shared: true, created_at: now(), updated_at: now(),
@@ -638,6 +643,8 @@ Tâche : $ARGUMENTS
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
     case 'chat_cancel': return true
+    case 'activity_list': return mockActivity.slice(0, (a.limit as number) ?? 100)
+    case 'task_started_by': return 'Sara'
     case 'kb_conv_list': return kbConvs.filter((c) => c.agent_id === a.agentId).map((c) => ({ ...c, data: '' })).sort((x, y) => y.updated_at.localeCompare(x.updated_at))
     case 'kb_conv_get': { const c = kbConvs.find((x) => x.id === a.id); if (!c) throw 'introuvable'; return c }
     case 'kb_conv_save': {

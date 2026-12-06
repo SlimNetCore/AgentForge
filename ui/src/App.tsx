@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Hammer, Command, LayoutDashboard, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Hammer, Command, History, LayoutDashboard, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, Workflow } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { AssistantView } from '@/components/assistant/AssistantView'
@@ -11,6 +11,7 @@ import { CommandPalette } from '@/components/CommandPalette'
 import { FirstRunGuide } from '@/components/FirstRunGuide'
 import { InboxButton, InboxDialog } from '@/components/Inbox'
 import { AccountMenu } from '@/components/team/AccountMenu'
+import { ActivityView } from '@/components/team/ActivityView'
 import { ROLE_LABELS, useCan, useSession } from '@/stores/session'
 import { announce } from '@/stores/presence'
 import { SystemBanner } from '@/components/SystemBanner'
@@ -21,12 +22,13 @@ import { cn } from '@/lib/utils'
 import { useAppStore, type View } from '@/stores/app'
 import { startLiveListener } from '@/stores/live'
 
-const NAV: { view: View; label: string; icon: typeof Workflow }[] = [
+const NAV: { view: View; label: string; icon: typeof Workflow; team?: boolean }[] = [
   { view: 'studio', label: 'Studio', icon: Workflow },
   { view: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { view: 'monitor', label: 'Suivi des agents', icon: Activity },
   { view: 'assistant', label: 'Assistant', icon: Hammer },
   { view: 'knowledge', label: 'Connaissance & Chat', icon: BookOpen },
+  { view: 'activity', label: 'Activité', icon: History, team: true },
   { view: 'settings', label: 'Connecteurs & Paramètres', icon: Settings },
 ]
 
@@ -38,6 +40,7 @@ export default function App() {
   const canEdit = useCan('edit')
   const canRun = useCan('run')
   const role = useSession((s) => s.user?.role)
+  const team = useSession((s) => s.serverUrl !== null)
   const togglePanel = usePrefs((p) => p.togglePanel)
   // Réduit par choix, ou d'office sur une fenêtre étroite.
   const wide = navCollapsed ? 'hidden' : 'max-lg:hidden'
@@ -69,7 +72,7 @@ export default function App() {
           <span className={wide}>AgentForge</span>
           <span className={narrow}>AF</span>
         </div>
-        {NAV.map(({ view: v, label, icon: Icon }) => (
+        {NAV.filter((n) => !n.team || team).map(({ view: v, label, icon: Icon }) => (
           <button
             key={v}
             type="button"
@@ -136,6 +139,7 @@ export default function App() {
           {view === 'monitor' && <MonitorView />}
           {view === 'assistant' && <AssistantView />}
           {view === 'knowledge' && <KnowledgeView />}
+          {view === 'activity' && team && <ActivityView />}
           {view === 'settings' && <SettingsView />}
         </div>
       </main>

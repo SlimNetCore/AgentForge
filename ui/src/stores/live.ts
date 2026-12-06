@@ -83,8 +83,8 @@ export const useLiveStore = create<LiveState>((set) => ({
   raiseConsole: (id) => set((s) => (s.consoles[s.consoles.length - 1] === id ? s : { consoles: [...s.consoles.filter((x) => x !== id), id] })),
   handle: (e) =>
     set((s) => {
-      // Modification d'une donnée par un collègue : traitée par l'écouteur, pas par l'affichage des exécutions.
-      if (e.type === 'changed') return {}
+      // Modification d'une donnée par un collègue, ligne du fil d'activité : traitées par l'écouteur ou la vue, pas par l'affichage des exécutions.
+      if (e.type === 'changed' || e.type === 'activity') return {}
       // Pendant un rejeu, le canevas montre une exécution passée : le direct ne doit pas s'y mêler.
       if (useReplayStore.getState().active) {
         if (e.type === 'task_finished') return { taskStatus: { ...s.taskStatus, [e.task_id]: e.status }, finishedCount: s.finishedCount + 1, approvalTick: s.approvalTick + 1 }

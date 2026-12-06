@@ -4,7 +4,7 @@ import { api } from '@/lib/api'
 import { keepSame } from '@/lib/merge'
 import type { Agent, Pipeline } from '@/lib/types'
 
-export type View = 'studio' | 'dashboard' | 'monitor' | 'knowledge' | 'assistant' | 'settings'
+export type View = 'studio' | 'dashboard' | 'monitor' | 'knowledge' | 'assistant' | 'activity' | 'settings'
 
 interface AppState {
   view: View
