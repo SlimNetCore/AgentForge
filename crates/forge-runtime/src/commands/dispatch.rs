@@ -208,11 +208,26 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sin
     let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_") && !cmd.starts_with("kb_conv_");
     let entity = changed_entity(cmd);
     let known_id = if writes { changed_id(entity, &args) } else { None };
+    // Actions que le fil d'activité garde : les écritures (sauf le glissement d'un agent) et les actions sur les exécutions.
+    let run_action = matches!(cmd, "pipeline_run" | "task_cancel" | "task_resume" | "approval_decide" | "human_answer");
+    let recorded = caller.team && (run_action || (writes && cmd != "agent_move"));
+    let task_arg = if run_action && cmd != "pipeline_run" { args.get("taskId").and_then(Value::as_str).map(str::to_owned) } else { None };
+    let pipeline_arg = if cmd == "pipeline_run" { args.get("pipelineId").and_then(Value::as_str).map(str::to_owned) } else { None };
     let mut result = execute(rt, caller, cmd, args, sink).await?;
     // La liste des tâches ne montre pas les conversations des collègues.
     if caller.team && cmd == "task_list" && let Some(items) = result.as_array_mut() {
         let hidden = rt.db.assistant_foreign_tasks(&caller.user_id.clone().unwrap_or_default()).await?;
         items.retain(|t| t.get("id").and_then(Value::as_str).is_none_or(|id| !hidden.contains(id)));
+    }
+    // Une demande de validation sans rien en attente (autre membre arrivé avant) n'a rien changé : pas de ligne.
+    if recorded && !(cmd == "approval_decide" && result == Value::Bool(false)) {
+        let id = known_id.clone().or_else(|| result.get("id").and_then(Value::as_str).map(str::to_owned));
+        let (kind_of, id, name, pipeline) = match (&task_arg, &pipeline_arg) {
+            (Some(task), _) => super::activity::subject(rt, cmd, entity, None, Some(task)).await,
+            (None, Some(p)) => super::activity::subject(rt, cmd, "pipeline", Some(p), None).await,
+            _ => super::activity::subject(rt, cmd, entity, id.as_deref(), None).await,
+        };
+        super::activity::record(rt, forge_db::activity::NewActivity { actor_id: caller.user_id.clone(), actor_name: caller.name.clone(), kind: cmd.to_owned(), subject_type: kind_of, subject_id: id, subject_name: name, pipeline_id: pipeline }).await;
     }
     if writes {
         // Une création ne connaît son identifiant qu'après coup.
@@ -442,6 +457,83 @@ mod tests {
         Ok(())
     }
 
+    fn draft(name: &str, prompt: &str) -> Value {
+        serde_json::json!({ "id": "", "name": name, "role": "dev", "system_prompt": prompt, "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" })
+    }
+
+    fn member_named(id: &str, name: &str, role: Role) -> Caller {
+        Caller { user_id: Some(id.into()), name: name.into(), role, team: true, client: None }
+    }
+
+    async fn team_rt() -> anyhow::Result<(Runtime, tempfile::TempDir)> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        Ok((rt, dir))
+    }
+
+    #[tokio::test]
+    async fn a_write_is_recorded_with_its_author_and_object_name_and_never_its_content() -> anyhow::Result<()> {
+        let (rt, _dir) = team_rt().await?;
+        let sara = member_named("u1", "Sara", Role::Editor);
+        let mut bus = rt.bus.subscribe();
+        dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft("Dev", "SECRET-XYZ") }), None).await?;
+        let list = rt.db.activity_list(10, None).await?;
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].actor_name.as_str(), list[0].kind.as_str(), list[0].subject_type.as_str(), list[0].subject_name.as_str()), ("Sara", "agent_create", "agent", "Dev"));
+        assert!(!format!("{list:?}").contains("SECRET-XYZ"), "jamais le contenu");
+        let mut live = false;
+        while let Ok(e) = bus.try_recv() {
+            live |= matches!(e, forge_orchestrator::events::BusEvent::Activity { ref kind, .. } if kind == "agent_create");
+        }
+        assert!(live, "l'entrée est aussi diffusée");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_and_a_cancel_are_recorded_and_an_unanswered_approval_is_not() -> anyhow::Result<()> {
+        let (rt, _dir) = team_rt().await?;
+        let amine = member_named("u2", "Amine", Role::Operator);
+        let p = rt.db.create_pipeline(&forge_core::models::Pipeline { version: 1, id: String::new(), name: "Support".into(), description: String::new(), enabled: true, trigger: serde_json::json!({}), created_at: chrono::Utc::now() }).await?;
+        let task = dispatch(&rt, &amine, "pipeline_run", serde_json::json!({ "pipelineId": p.id, "title": "t", "input": "x" }), None).await?;
+        let task_id = task["id"].as_str().unwrap_or_default().to_owned();
+        dispatch(&rt, &amine, "task_cancel", serde_json::json!({ "taskId": task_id }), None).await?;
+        let no_approval = dispatch(&rt, &amine, "approval_decide", serde_json::json!({ "taskId": task_id, "fromAgentId": "a", "approve": true }), None).await?;
+        assert_eq!(no_approval, Value::Bool(false));
+        let kinds: Vec<(String, String, Option<String>)> = rt.db.activity_list(10, None).await?.into_iter().map(|e| (e.kind, e.subject_name, e.pipeline_id)).collect();
+        assert_eq!(kinds, [("task_cancel".into(), "Support".into(), Some(p.id.clone())), ("pipeline_run".into(), "Support".into(), Some(p.id.clone()))]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nothing_is_recorded_in_local_mode_nor_for_conversations_nor_for_dragging() -> anyhow::Result<()> {
+        let (rt, _dir) = team_rt().await?;
+        dispatch(&rt, &Caller::local(), "agent_create", serde_json::json!({ "agent": draft("Dev", "x") }), None).await?;
+        assert!(rt.db.activity_list(10, None).await?.is_empty(), "mode local");
+        let sara = member_named("u1", "Sara", Role::Editor);
+        dispatch(&rt, &sara, "kb_conv_save", serde_json::json!({ "agentId": "a", "title": "t", "data": { "msgs": [] } }), None).await?;
+        let agent = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft("Dev", "x") }), None).await?;
+        dispatch(&rt, &sara, "agent_move", serde_json::json!({ "id": agent["id"], "posX": 5.0, "posY": 6.0 }), None).await?;
+        let kinds: Vec<String> = rt.db.activity_list(10, None).await?.into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["agent_create"], "ni conversation ni glissement");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_identical_edits_makes_one_entry() -> anyhow::Result<()> {
+        let (rt, _dir) = team_rt().await?;
+        let sara = member_named("u1", "Sara", Role::Editor);
+        let created = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft("Dev", "v1") }), None).await?;
+        let mut a = created.clone();
+        for prompt in ["v2", "v3", "v4"] {
+            a["system_prompt"] = prompt.into();
+            let updated = dispatch(&rt, &sara, "agent_update", serde_json::json!({ "agent": a }), None).await?;
+            a = updated;
+        }
+        let kinds: Vec<String> = rt.db.activity_list(10, None).await?.into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["agent_update", "agent_create"], "trois enregistrements d'affilée : une seule ligne");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn resuming_a_run_makes_the_resuming_member_its_starter() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -655,32 +747,39 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let rt = Runtime::init(dir.path()).await?;
         let mut bus = rt.bus.subscribe();
+        // Le fil d'activité a ses propres tests : ici, on ne regarde que les « changed ».
+        let mut next = || loop {
+            match bus.try_recv() {
+                Ok(BusEvent::Activity { .. }) => continue,
+                other => break other,
+            }
+        };
         let sara = Caller { user_id: Some("u1".into()), name: "Sara".into(), role: Role::Admin, team: true, client: Some("page-1".into()) };
         let draft = serde_json::json!({ "id": "", "name": "Dev", "role": "dev", "system_prompt": "", "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
         let created = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft.clone() }), None).await?;
         let id = created["id"].as_str().unwrap_or_default().to_owned();
-        match bus.try_recv() {
+        match next() {
             Ok(BusEvent::Changed { entity, id: changed, by, client, version }) => assert_eq!((entity.as_str(), changed, by.as_str(), client.as_deref(), version), ("agent", Some(id.clone()), "Sara", Some("page-1"), Some(1))),
             other => panic!("événement « changed » attendu, reçu {other:?}"),
         }
         // Lire ne prévient personne.
         dispatch(&rt, &sara, "agent_list", Value::Null, None).await?;
-        assert!(bus.try_recv().is_err());
+        assert!(next().is_err());
         // Un déplacement sur le canevas est une modification de l'agent, retrouvée par son identifiant.
         dispatch(&rt, &sara, "agent_move", serde_json::json!({ "id": id, "posX": 5.0, "posY": 6.0 }), None).await?;
-        assert!(matches!(bus.try_recv(), Ok(BusEvent::Changed { entity, id: Some(moved), .. }) if entity == "agent" && moved == id));
+        assert!(matches!(next(), Ok(BusEvent::Changed { entity, id: Some(moved), .. }) if entity == "agent" && moved == id));
         // Un réglage : sa clé, jamais sa valeur.
         dispatch(&rt, &sara, "settings_set", serde_json::json!({ "key": "pipeline_params:p1", "value": { "secret": "valeur-privee" } }), None).await?;
-        let event = bus.try_recv()?;
+        let event = next()?;
         assert!(matches!(&event, BusEvent::Changed { entity, id: Some(key), .. } if entity == "setting" && key == "pipeline_params:p1"), "{event:?}");
         assert!(!serde_json::to_string(&event)?.contains("valeur-privee"));
         // Une commande refusée ou en échec ne prévient personne.
         assert!(dispatch(&rt, &member(Role::Viewer), "agent_delete", serde_json::json!({ "id": id }), None).await.is_err());
         assert!(dispatch(&rt, &sara, "agent_delete", serde_json::json!({ "id": "absent" }), None).await.is_err());
-        assert!(bus.try_recv().is_err());
+        assert!(next().is_err());
         // En local, personne à prévenir.
         dispatch(&rt, &Caller::local(), "agent_create", serde_json::json!({ "agent": draft }), None).await?;
-        assert!(bus.try_recv().is_err());
+        assert!(next().is_err());
         Ok(())
     }
 }

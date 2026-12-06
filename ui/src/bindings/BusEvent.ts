@@ -11,4 +11,4 @@ by: string,
 /**
  * Page d'où vient la modification, pour qu'elle ignore son propre écho.
  */
-client: string | null, version: number | null, };
+client: string | null, version: number | null, } | { "type": "activity", id: string, at: string, actor_id: string | null, actor_name: string, kind: string, subject_type: string, subject_id: string | null, subject_name: string, pipeline_id: string | null, };

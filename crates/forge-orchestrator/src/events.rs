@@ -34,6 +34,18 @@ pub enum BusEvent {
         client: Option<String>,
         version: Option<i64>,
     },
+    /// Espace d'équipe : une ligne du fil d'activité (qui a fait quoi). Jamais de contenu.
+    Activity {
+        id: String,
+        at: String,
+        actor_id: Option<String>,
+        actor_name: String,
+        kind: String,
+        subject_type: String,
+        subject_id: Option<String>,
+        subject_name: String,
+        pipeline_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]

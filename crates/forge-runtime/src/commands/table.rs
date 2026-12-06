@@ -73,6 +73,8 @@ commands! {
     Edit state knowledge::kb_agents_set(kb_id: String, agent_ids: Vec<String>);
     Edit state knowledge::kb_delete(kb_id: String);
     Read state knowledge::chat_files(agent_id: String);
+    Read state activity::activity_list(limit: Option<i64>, before: Option<String>);
+    Read state activity::task_started_by(task_id: String);
     Read state kb_chat::kb_conv_list(agent_id: String, owner: Option<String>);
     Read state kb_chat::kb_conv_get(id: String, owner: Option<String>);
     Run state kb_chat::kb_conv_save(agent_id: String, id: Option<String>, title: String, data: Value, owner: Option<String>);

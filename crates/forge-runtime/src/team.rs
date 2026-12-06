@@ -223,7 +223,11 @@ async fn login(State(s): State<ServerState>, parts: Parts, Json(b): Json<Login>)
     match found {
         Some((user, _)) if ok && !user.disabled => {
             [&pair_key, &email_key].iter().for_each(|k| s.limiter.succeeded(k));
-            open_session(&s, &user).await
+            let opened = open_session(&s, &user).await;
+            if opened.is_ok() {
+                crate::commands::activity::record(&s.runtime, forge_db::activity::NewActivity { actor_id: Some(user.id.clone()), actor_name: user.name.clone(), kind: "login".into(), subject_type: "member".into(), subject_id: None, subject_name: String::new(), pipeline_id: None }).await;
+            }
+            opened
         }
         _ => Err(ApiError(StatusCode::UNAUTHORIZED, "adresse ou mot de passe incorrect".into())),
     }
