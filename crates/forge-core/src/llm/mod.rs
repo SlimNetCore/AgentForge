@@ -69,7 +69,7 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRequest {
     pub model: String,
     pub temperature: f64,
@@ -77,7 +77,7 @@ pub struct ChatRequest {
     pub tools: Vec<ToolSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatResponse {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,

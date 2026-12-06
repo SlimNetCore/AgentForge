@@ -5,6 +5,7 @@ pub mod auth;
 pub mod commands;
 pub mod email;
 pub mod presence;
+pub mod relay;
 pub mod server;
 pub mod slack;
 pub mod team;
@@ -291,6 +292,8 @@ pub struct Runtime {
     pub tools: Arc<ConnectorTools>,
     /// Questions et demandes de confirmation des agents en attente d'une réponse humaine.
     pub human: Arc<forge_orchestrator::HumanGate>,
+    /// Relais de l'abonnement personnel des membres (espace d'équipe).
+    pub relay: Arc<relay::RelayHub>,
 }
 
 /// Nombre de sauvegardes automatiques conservées.
@@ -376,6 +379,7 @@ impl Runtime {
             rag: rag.clone(),
         });
         let human = forge_orchestrator::HumanGate::new(Some(bus.clone()));
+        let relay = relay::RelayHub::new(db.clone());
         let executor = LlmAgentExecutor {
             db: db.clone(),
             secrets: secrets.clone(),
@@ -385,11 +389,11 @@ impl Runtime {
             auto_approve_skills,
             bus: Some(bus.clone()),
             human: Some(human.clone()),
-            personal: None,
+            personal: Some(relay.clone()),
         };
         // Observabilité : chaque exécution terminée part vers le collecteur OpenTelemetry, s'il est configuré.
         telemetry::spawn(db.clone(), secrets.clone(), &bus);
         let orchestrator = Orchestrator::new(db.clone(), Arc::new(executor), bus.clone(), max_concurrent);
-        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), data_dir: data_dir.to_path_buf(), tools, human })
+        Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), data_dir: data_dir.to_path_buf(), tools, human, relay })
     }
 }

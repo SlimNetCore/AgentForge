@@ -139,7 +139,10 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
         return Err(CommandError::Unavailable("le serveur n'accepte pas de secrets depuis l'interface : démarrez-le avec AGENTFORGE_MASTER_KEY".into()));
     }
     let provider = |v: &Value| v.get("provider").and_then(Value::as_str) == Some(PERSONAL_PROVIDER);
-    if provider(args) || args.get("agent").is_some_and(provider) {
+    // Enregistrer un agent « abonnement » est permis : ses exécutions passent par l'application du membre qui les lance.
+    // Les appels directs du serveur (test d'agent, liste des modèles, chat…) restent refusés : ils n'ont pas de lanceur.
+    let saving_agent = matches!(cmd, "agent_create" | "agent_update");
+    if !saving_agent && (provider(args) || args.get("agent").is_some_and(provider)) {
         return Err(CommandError::Unavailable("« Claude Code (abonnement) » n'est pas disponible sur un espace d'équipe : choisissez un fournisseur avec une clé d'API".into()));
     }
     if matches!(cmd, "kb_create" | "kb_update")
@@ -269,6 +272,9 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
             let task = Box::pin(table::run(rt, cmd, args)).await?;
             if let Some(id) = task.get("id").and_then(Value::as_str) {
                 rt.db.set_task_started_by(id, &caller.name).await?;
+                if let Some(user) = &caller.user_id {
+                    rt.db.set_task_started_user(id, user).await?;
+                }
             }
             Ok(task)
         }
@@ -401,6 +407,38 @@ mod tests {
         }
         let kb = serde_json::json!({ "name": "K", "scope": "global", "source": { "type": "folder", "path": "../x" }, "embeddingSpec": "x" });
         assert!(matches!(dispatch(&rt, &member(Role::Editor), "kb_create", kb, None).await, Err(CommandError::Forbidden(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_started_by_a_member_remembers_the_member_account_and_an_api_key_run_does_not() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = rt.db.user_create("sara@x.fr", "Sara", "operator", "h").await?;
+        let p = rt.db.create_pipeline(&forge_core::models::Pipeline { version: 1, id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger: serde_json::json!({}), created_at: chrono::Utc::now() }).await?;
+        let by = |id: Option<&str>, name: &str| Caller { user_id: id.map(str::to_owned), name: name.into(), role: Role::Operator, team: true, client: None };
+        let run = |who: Caller| {
+            let (rt, pid) = (&rt, p.id.clone());
+            async move { dispatch(rt, &who, "pipeline_run", serde_json::json!({ "pipelineId": pid, "title": "t", "input": "x" }), None).await }
+        };
+        let mine = run(by(Some(&sara.id), "Sara")).await?;
+        let task_id = mine["id"].as_str().unwrap_or_default().to_owned();
+        assert_eq!(rt.db.task_started_user(&task_id).await?.as_deref(), Some(sara.id.as_str()));
+        let api = run(by(None, "API")).await?;
+        assert_eq!(rt.db.task_started_user(api["id"].as_str().unwrap_or_default()).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_personal_agent_can_be_saved_but_not_tested_on_the_server() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = member(Role::Editor);
+        let draft = serde_json::json!({ "id": "", "name": "Perso", "role": "dev", "system_prompt": "v1", "provider": "claude_code", "model": "sonnet", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
+        let saved = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft.clone() }), None).await?;
+        assert_eq!(saved["provider"], "claude_code", "l'agent s'enregistre : ses exécutions seront relayées");
+        let tested = dispatch(&rt, &sara, "agent_test", serde_json::json!({ "agent": draft, "input": "x" }), None).await;
+        assert!(matches!(tested, Err(CommandError::Unavailable(_))), "le serveur n'appelle jamais l'abonnement lui-même");
         Ok(())
     }
 

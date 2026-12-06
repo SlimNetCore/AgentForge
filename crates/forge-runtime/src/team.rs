@@ -276,6 +276,19 @@ enum ClientMessage {
     Cursor { x: f64, y: f64 },
     /// Agent en cours de glissement.
     Drag { agent: String, x: f64, y: f64 },
+    /// L'application de bureau offre l'abonnement Claude de son membre (CLI installé et connecté).
+    RelayReady,
+    /// Réponse à une requête `llm_request` relayée.
+    LlmReply { id: String, #[serde(default)] response: Option<forge_core::llm::ChatResponse>, #[serde(default)] error: Option<String> },
+}
+
+/// Retire l'offre de relais d'une connexion quand elle se termine, quelle qu'en soit la raison.
+struct RelayOffer(Arc<crate::relay::RelayHub>, u64);
+
+impl Drop for RelayOffer {
+    fn drop(&mut self) {
+        self.0.unregister(self.1);
+    }
 }
 
 /// Retire la personne de la présence quand sa connexion se termine, quelle qu'en soit la raison.
@@ -318,6 +331,7 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
     let mut signals = s.presence.subscribe();
     let me = Present(s.presence.clone(), s.presence.join(caller.user_id.clone(), caller.name.clone()));
     let mut my_pipeline: Option<String> = None;
+    let mut relay: Option<RelayOffer> = None;
     let mut can_edit = caller.allows(Permission::Edit);
     let with_me = |mut peers: Value| {
         peers["you"] = json!(me.1);
@@ -382,6 +396,21 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                             s.presence.update(me.1, view.clone(), pipeline.clone(), selected.clone());
                         }
                         Ok(ClientMessage::Cursor { x, y }) => s.presence.cursor(me.1, *x, *y),
+                        // L'offre ne vaut que pour son propre compte (jamais pour une clé d'API) et avec le droit de lancer.
+                        Ok(ClientMessage::RelayReady) if relay.is_none() && caller.allows(Permission::Run) => {
+                            if let Some(user) = &caller.user_id {
+                                relay = Some(RelayOffer(s.runtime.relay.clone(), s.runtime.relay.register(user, out_tx.clone())));
+                            }
+                        }
+                        Ok(ClientMessage::LlmReply { id, response, error }) => {
+                            if let Some(offer) = &relay {
+                                let result = match (response, error) {
+                                    (Some(r), _) => Ok(r.clone()),
+                                    (None, e) => Err(e.clone().unwrap_or_else(|| "réponse vide".into())),
+                                };
+                                s.runtime.relay.reply(offer.1, id, result);
+                            }
+                        }
                         // Déplacer un agent demande le droit de modifier.
                         Ok(ClientMessage::Drag { agent, x, y }) if can_edit => s.presence.drag(me.1, agent.clone(), *x, *y),
                         _ => {}
@@ -637,6 +666,38 @@ mod tests {
         drop(a);
         let left = next_where(&mut b, &["peers"], count(1)).await;
         assert_eq!(left["peers"][0]["name"], "Amine");
+    }
+
+    /// Le serveur relaie un appel au modèle à l'application du membre qui a lancé l'exécution, et seulement à elle.
+    #[tokio::test]
+    async fn a_subscription_call_is_relayed_to_the_starters_app_only() {
+        use forge_core::llm::{ChatMessage, ChatRequest};
+        use forge_orchestrator::PersonalLlm;
+        let (base, rt, _dir) = start(None).await;
+        let sara = member_token(&base, &rt, "sara@exemple.dz", "Sara", "operator").await;
+        let amine = member_token(&base, &rt, "amine@exemple.dz", "Amine", "operator").await;
+        let sara_id = rt.db.user_by_email("sara@exemple.dz").await.unwrap().unwrap().0.id;
+        let task = rt.db.create_task(&forge_core::models::Task { id: String::new(), pipeline_id: None, agent_id: None, title: "t".into(), external_ref: None, status: forge_core::models::TaskStatus::Pending, input: json!({}), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None }).await.unwrap();
+        rt.db.set_task_started_user(&task.id, &sara_id).await.unwrap();
+        let mut a = open(&base, &sara).await;
+        let mut b = open(&base, &amine).await;
+        say(&mut a, json!({ "t": "relay_ready" })).await;
+        say(&mut b, json!({ "t": "relay_ready" })).await;
+        // Laisse au serveur le temps d'enregistrer les deux offres.
+        let client = loop {
+            match rt.relay.client(&task.id).await {
+                Ok(c) => break c,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        let call = tokio::spawn(async move { client.chat(ChatRequest { model: "m".into(), temperature: 0.0, messages: vec![ChatMessage::user("salut")], tools: vec![] }).await });
+        let asked = next_where(&mut a, &["llm_request"], |_| true).await;
+        assert_eq!(asked["req"]["messages"][0]["content"], "salut");
+        // Amine répond à la requête de Sara : sans effet. Celle de Sara aboutit.
+        say(&mut b, json!({ "t": "llm_reply", "id": asked["id"], "response": { "content": "usurpée", "tool_calls": [] } })).await;
+        say(&mut a, json!({ "t": "llm_reply", "id": asked["id"], "response": { "content": "bonjour de Sara", "tool_calls": [] } })).await;
+        assert_eq!(call.await.unwrap().unwrap().content, "bonjour de Sara");
+        assert_eq!(rt.relay.pending_count(), 0);
     }
 
     #[tokio::test]
