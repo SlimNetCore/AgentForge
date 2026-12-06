@@ -9,7 +9,7 @@ On y accède de deux façons, au choix de chacun :
 
 Vos données locales ne sont jamais envoyées ni modifiées : l'application de bureau affiche soit vos données, soit celles de l'espace. *Revenir au mode local* vous ramène aux vôtres.
 
-> **Où en est-on ?** Comptes, rôles, données partagées, exécutions visibles par tous, et Studio en temps réel (qui est là, pointeurs, modifications en direct). Le fil d'activité, les invitations par lien et les groupes arrivent dans les versions suivantes.
+> **Où en est-on ?** Tout est là : comptes et rôles, données partagées, Studio en temps réel, abonnement personnel de chaque membre, fil d'activité, invitations par lien, groupes, pipelines réservés à certains membres, et publication d'un pipeline local vers l'espace.
 
 ## 1. Ouvrir un espace
 
@@ -63,6 +63,19 @@ Paramètres → *Espace d'équipe* → *Membres* (administrateurs seulement) : n
 
 Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses sessions. L'espace garde toujours au moins un administrateur actif.
 
+### Inviter par un lien
+
+Paramètres → *Espace d'équipe* → *Invitations par lien* : choisissez le rôle (éditeur, opérateur ou lecteur — jamais administrateur : on le nomme depuis la liste des membres) et la durée (1, 7 ou 30 jours), puis *Créer un lien*.
+
+- **Ouvrez l'espace par son adresse publique** (celle en HTTPS de votre nom de domaine, pas `localhost`) avant de créer le lien : il reprend l'adresse par laquelle vous êtes connecté. Le jeton est dans la partie après le `#`, que le navigateur n'envoie pas au serveur.
+- **Copiez le lien tout de suite** : il n'est affiché qu'une fois. Le serveur n'en garde qu'une empreinte et ne peut pas le retrouver.
+- La personne ouvre le lien (ou, dans l'application de bureau, le colle dans *Espace d'équipe* → *Rejoindre*), choisit son nom, son e-mail et son mot de passe : son compte est créé avec le rôle prévu et elle est connectée.
+- **Un lien ne sert qu'une fois.** Utilisé, expiré ou révoqué, il répond la même chose qu'un lien qui n'a jamais existé. Une adresse e-mail déjà prise ne consomme pas le lien. L'administrateur voit les invitations en attente et peut les *révoquer*.
+
+### Groupes
+
+*Groupes* (même carte) : créez un groupe, cochez ses membres. Un groupe sert à réserver un pipeline à une équipe sans citer chaque personne.
+
 ## 3. Travailler à plusieurs
 
 - **Exécutions** : lancées par n'importe quel membre, elles s'affichent en direct chez tous (canevas, console, suivi, notifications, validations en attente).
@@ -72,7 +85,26 @@ Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses ses
 - **Même agent, à deux** : chacun enregistre ses champs. Si vous modifiez le nom pendant qu'un collègue enregistre les instructions, les deux sont conservés, et ses instructions s'affichent chez vous sans toucher à votre saisie. Si vous modifiez tous les deux le même champ, un bandeau vous le dit (« Amine vient de modifier le nom… ») : *Garder ma version* ou *Prendre la sienne*. Rien n'est écrasé en silence.
 - **Pipelines** : si deux personnes modifient les réglages du même pipeline, la seconde à enregistrer est prévenue et choisit de recharger ou d'enregistrer quand même.
 - **Coupure de réseau** : l'indicateur à côté de votre nom passe à « Hors ligne… » ; la liaison reprend seule et l'affichage se remet à jour.
+- **Activité** : la vue *Activité* (menu de gauche) liste en direct qui a fait quoi — « Sara a lancé le pipeline « Support » », « Amine a modifié l'agent « Dev » »… — avec *Charger plus* pour remonter. Seules les actions sont gardées (2000 au plus), jamais le contenu des échanges, des instructions ni des réglages. Dans le détail d'une exécution, « Lancée par Sara » dit qui l'a démarrée.
 - **Session** : 30 jours. Passé ce délai, ou si un administrateur ferme votre session, l'écran de connexion revient sans que la page soit rechargée.
+
+## Réserver un pipeline à certains membres
+
+Dans le Studio, un administrateur ouvre *Accès* sur un pipeline et coche les membres ou les groupes qui peuvent le voir. Tant que rien n'est coché, tout l'espace le voit.
+
+- Pour les autres membres, le pipeline **n'existe pas** : il manque aux listes, répond « introuvable » si on le demande par son identifiant, et ses exécutions, étapes, notifications, mémoire et lignes d'activité ne leur parviennent pas non plus (ni en direct, ni par l'API HTTP).
+- Les **administrateurs voient toujours tout**, listés ou non, ainsi que la clé d'API.
+- La restriction ne porte que sur le pipeline : les agents, skills et bases de connaissance restent communs. Les chiffres globaux du tableau de bord (nombre d'exécutions, coût total) comptent tout l'espace.
+- Retirer un accès prend effet en quelques secondes, sans reconnexion. *Ouvrir à tous* lève la restriction.
+
+## Publier un pipeline local vers l'espace
+
+Vous avez construit un pipeline sur votre machine et voulez le donner à l'équipe : dans l'application de bureau, en mode local, Paramètres → *Espace d'équipe* → *Publier un pipeline vers un espace*. Choisissez le pipeline, saisissez l'adresse de l'espace, votre e-mail et votre mot de passe (non conservés : la connexion ne dure que le temps de l'envoi).
+
+- L'espace reçoit une **copie** (pipeline, agents, compétences, liens, réglages du pipeline) sous de nouveaux identifiants. Votre pipeline local ne bouge pas. Si le nom existe déjà dans l'espace, la copie s'appelle « Support (2) » : rien n'est jamais écrasé.
+- **Tout ou rien** : si l'envoi échoue en route, rien n'est resté dans l'espace.
+- **Ne partent pas** : les clés API et jetons, les mémoires des agents et du pipeline, et les réglages de votre machine (espace de travail, bac à sable, accès web). Les serveurs MCP et connexions ne sont pas importés : un administrateur les ajoute dans Paramètres avec leurs jetons. Saisissez les clés des modèles dans les Paramètres de l'espace.
+- Il faut le droit de modifier (éditeur ou administrateur). Un pipeline déclenché par une boîte aux lettres ne peut être publié que par un administrateur.
 
 ## Votre propre abonnement Claude
 
@@ -90,7 +122,7 @@ Chaque membre peut faire tourner ses exécutions avec **son** abonnement Claude,
 - **Claude Code (abonnement)** : voir « Votre propre abonnement Claude » ci-dessus. Hors pipelines lancés par un membre (test d'agent, Assistant, chat de connaissance, déclencheurs), utilisez un fournisseur avec clé d'API.
 - **Les clés ne sont jamais réaffichées** : un administrateur peut les remplacer ou les supprimer, pas les relire.
 - **Commandes sur le serveur** : l'outil `shell_run` et les nœuds *script* sont refusés, car ils s'exécuteraient sur la machine partagée. Un administrateur du serveur peut les rouvrir avec `AGENTFORGE_ALLOW_HOST_COMMANDS=1`.
-- **Fichiers** : import/export de paquets, export en application, restauration d'une sauvegarde et « ouvrir dans l'explorateur » n'existent qu'en mode local pour l'instant. Les dossiers des bases de connaissance sont pris dans l'espace de travail du serveur.
+- **Fichiers** : import/export de paquets, export en application, restauration d'une sauvegarde et « ouvrir dans l'explorateur » n'existent qu'en mode local pour l'instant. Les dossiers des bases de connaissance sont pris dans l'espace de travail du serveur. Pour donner un pipeline à l'équipe, utilisez plutôt « Publier un pipeline vers un espace » (ci-dessus).
 - **Dossiers surveillés** : le dossier d'un déclencheur « dossier » se trouve dans l'espace de travail du serveur, comme ceux des bases de connaissance.
 - **API HTTP** : dès que l'espace a des comptes, les routes `/api/…` du [mode serveur](serveur.md) demandent la clé d'API ou le jeton de session d'un membre.
 - **Sécurité** : exposez toujours l'espace en HTTPS (profil `https` fourni). Cinq échecs de connexion depuis une même provenance bloquent ce compte pour elle pendant un quart d'heure.
