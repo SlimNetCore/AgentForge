@@ -14,6 +14,12 @@ export interface TeamUser {
 export const ROLE_LABELS: Record<TeamRole, string> = { admin: 'Administrateur', editor: 'Éditeur', operator: 'Opérateur', viewer: 'Lecteur' }
 
 const inTauri = () => '__TAURI_INTERNALS__' in window
+
+/** Appels locaux de l'application de bureau pour le relais de l'abonnement (jamais dans un navigateur). */
+const desktopRelay = {
+  available: async () => (await import('@tauri-apps/api/core')).invoke<boolean>('llm_relay_available'),
+  run: async (request: unknown) => (await import('@tauri-apps/api/core')).invoke<unknown>('llm_relay_run', { request }),
+}
 const params = new URLSearchParams(window.location.search)
 // `?profil=b` : une seconde session dans le même navigateur (essais à deux comptes).
 const KEY = `agentforge.team${params.get('profil') ? `:${params.get('profil')}` : ''}`
@@ -52,6 +58,8 @@ interface SessionState {
   user: TeamUser | null
   /** Lien en direct avec le serveur. */
   connected: boolean
+  /** Abonnement Claude de ce poste offert à l'espace : actif, CLI introuvable, ou pas d'offre. */
+  relay: 'on' | 'missing' | 'off'
   /** Incrémenté quand l'état en direct doit être relu (reprise après coupure). */
   resyncTick: number
   /** Vérifie la session enregistrée ; à appeler une fois au démarrage. */
@@ -74,6 +82,7 @@ export const useSession = create<SessionState>((set, get) => ({
   token: stored()?.serverUrl === server ? (stored()?.token ?? null) : null,
   user: null,
   connected: false,
+  relay: 'off',
   resyncTick: 0,
   restore: async () => {
     const { serverUrl, token } = get()
@@ -87,6 +96,8 @@ export const useSession = create<SessionState>((set, get) => ({
           set({ token: null, user: null, connected: false })
         },
         onStatus: (connected) => set({ connected }),
+        onRelay: (relay) => set({ relay }),
+        relay: inTauri() ? desktopRelay : undefined,
         onResync: () => set((s) => ({ resyncTick: s.resyncTick + 1 })),
       }),
     )

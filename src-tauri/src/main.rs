@@ -4,6 +4,7 @@
 mod background;
 mod error;
 mod events;
+mod relay;
 mod rpc;
 mod state;
 mod triggers;
@@ -53,7 +54,7 @@ fn main() -> anyhow::Result<()> {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc::rpc, rpc::rpc_stream, background::background_status, background::background_set])
+        .invoke_handler(tauri::generate_handler![rpc::rpc, rpc::rpc_stream, background::background_status, background::background_set, relay::llm_relay_available, relay::llm_relay_run])
         .run(tauri::generate_context!())
         .context("error while running AgentForge")
 }

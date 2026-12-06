@@ -74,9 +74,20 @@ Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses ses
 - **Coupure de réseau** : l'indicateur à côté de votre nom passe à « Hors ligne… » ; la liaison reprend seule et l'affichage se remet à jour.
 - **Session** : 30 jours. Passé ce délai, ou si un administrateur ferme votre session, l'écran de connexion revient sans que la page soit rechargée.
 
+## Votre propre abonnement Claude
+
+Chaque membre peut faire tourner ses exécutions avec **son** abonnement Claude, sans clé d'API partagée.
+
+- Choisissez le fournisseur **Claude Code (abonnement)** pour un agent. Sur le poste, installez Claude Code et connectez-vous une fois (`claude` puis `/login`).
+- Ouvrez l'**application de bureau** et connectez-la à l'espace : sous votre nom apparaît « Abonnement Claude : actif » (ou « CLI claude introuvable »).
+- Quand vous lancez un pipeline, le serveur envoie chaque appel au modèle de **votre** exécution à **votre** application, qui l'exécute avec votre CLI. L'abonnement d'un collègue ne sert jamais à votre exécution, ni l'inverse.
+- Laissez l'application ouverte tant que l'exécution tourne : si elle se ferme ou perd le lien, l'exécution échoue tout de suite avec un message clair.
+- Les **déclencheurs** (webhook, planification, e-mail, dossier) et les exécutions lancées par la clé d'API n'ont pas de membre : un agent « abonnement » y échoue avec un message clair. Donnez à ces pipelines des agents avec un fournisseur à clé d'API.
+- Un navigateur seul ne peut pas relayer : il faut l'application de bureau.
+
 ## Limites d'un espace d'équipe
 
-- **Claude Code (abonnement)** n'est pas proposé : il passerait par l'abonnement personnel d'une seule machine. Utilisez un fournisseur avec clé d'API.
+- **Claude Code (abonnement)** : voir « Votre propre abonnement Claude » ci-dessous. Hors pipelines lancés par un membre (test d'agent, Assistant, chat de connaissance, déclencheurs), utilisez un fournisseur avec clé d'API.
 - **Les clés ne sont jamais réaffichées** : un administrateur peut les remplacer ou les supprimer, pas les relire.
 - **Commandes sur le serveur** : l'outil `shell_run` et les nœuds *script* sont refusés, car ils s'exécuteraient sur la machine partagée. Un administrateur du serveur peut les rouvrir avec `AGENTFORGE_ALLOW_HOST_COMMANDS=1`.
 - **Fichiers** : import/export de paquets, export en application, restauration d'une sauvegarde et « ouvrir dans l'explorateur » n'existent qu'en mode local pour l'instant. Les dossiers des bases de connaissance sont pris dans l'espace de travail du serveur.
