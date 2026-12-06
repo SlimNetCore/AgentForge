@@ -1,7 +1,8 @@
-import { Activity, BookOpen, Bot, Hammer, LayoutDashboard, Moon, Rocket, Rows3, Search, Settings, Sun, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Bot, Hammer, Inbox, LayoutDashboard, Moon, Rocket, Rows3, Search, Settings, Sun, Workflow } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
+import { useInbox } from '@/stores/inbox'
 import { useOnboarding } from '@/stores/onboarding'
 import { useAppStore, type View } from '@/stores/app'
 import { usePrefs } from '@/stores/prefs'
@@ -80,6 +81,7 @@ export function CommandPalette() {
         },
       })),
       ...agents.map((a) => ({ id: `agent:${a.id}`, group: 'Agents', label: a.name, hint: a.role, icon: Bot, run: () => focusAgent(a.id) })),
+      { id: 'inbox', group: 'Aller à', label: 'Validations en attente', icon: Inbox, run: () => useInbox.getState().setOpen(true) },
       { id: 'guide', group: 'Aide', label: 'Afficher le guide de premiers pas', icon: Rocket, run: () => useOnboarding.getState().reopen() },
       { id: 'theme', group: 'Affichage', label: theme === 'dark' ? 'Passer au thème clair' : 'Passer au thème sombre', icon: theme === 'dark' ? Sun : Moon, run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
       { id: 'density', group: 'Affichage', label: density === 'compact' ? 'Densité confortable' : 'Densité compacte', icon: Rows3, run: () => setDensity(density === 'compact' ? 'comfortable' : 'compact') },

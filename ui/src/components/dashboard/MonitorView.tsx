@@ -30,6 +30,16 @@ export function MonitorView() {
   const [statusFilter, setStatusFilter] = useState<'all' | Task['status'] | 'waiting'>('all')
   const [pipelineFilter, setPipelineFilter] = useState('all')
   const approvalTick = useLiveStore((s) => s.approvalTick)
+  // Exécution demandée depuis la boîte des validations : on la montre, filtres levés.
+  const focusTaskId = useAppStore((s) => s.focusTaskId)
+  useEffect(() => {
+    if (!focusTaskId) return
+    setSelected(focusTaskId)
+    setQuery('')
+    setStatusFilter('all')
+    setPipelineFilter('all')
+    useAppStore.getState().openTask(null)
+  }, [focusTaskId])
   const [waiting, setWaiting] = useState<Set<string>>(new Set())
   useEffect(() => {
     void Promise.all([api.approvalsPending(), api.humanPending()]).then(([a, h]) => setWaiting(new Set([...a.map((x) => x.task_id), ...h.map((x) => x.task_id)])))

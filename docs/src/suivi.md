@@ -71,3 +71,19 @@ La section **Coûts et résultats** du tableau de bord sert à décider où agir
 - **Économies** :
   - *Cache de prompt* : jetons d'entrée que le cache a évité de facturer (90 % des lectures du cache, moins le surcoût de 25 % des écritures) et leur valeur au tarif du modèle. Mesuré pour les modèles Anthropic, à partir des exécutions lancées après la mise à jour qui l'a introduit.
   - *Compaction* : jetons retirés de l'historique quand il a été résumé. C'est un minimum, chaque appel suivant de l'agent en profite aussi.
+
+## Validations : une seule boîte
+
+L'entrée **Validations** du menu rassemble tout ce qui attend votre réponse, toutes exécutions confondues. Une pastille indique le nombre de demandes ; la boîte s'ouvre aussi depuis la palette de commandes (Ctrl+K, « Validations en attente »).
+
+| Demande | Réponse en un clic | Dans « Détail et autres réponses » |
+| --- | --- | --- |
+| Question d'un agent | saisir la réponse, Entrée | laisser l'agent décider |
+| Accord pour une action (outil à confirmer) | Autoriser, Refuser | autoriser pour la session, donner la raison du refus |
+| Validation d'une étape du pipeline | Approuver | corriger la sortie avant de la transmettre, refuser avec un retour |
+| Point d'arrêt du débogueur | Pas suivant, Continuer | corriger la consigne, arrêter |
+| Skill appris | Approuver, Rejeter | lire le contenu du skill |
+
+Chaque ligne indique l'agent, l'exécution, le pipeline et depuis quand la demande attend ; les plus anciennes sont en tête. La flèche ouvre l'exécution dans le suivi.
+
+Quand une demande arrive, le message à l'écran et la notification système (si la fenêtre n'est pas au premier plan) disent qui demande quoi et pour quelle exécution. Le bouton **Répondre** du message ouvre la boîte. Les notifications système se désactivent dans les paramètres.

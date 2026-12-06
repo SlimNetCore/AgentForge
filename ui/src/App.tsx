@@ -9,6 +9,7 @@ import { SettingsView } from '@/components/settings/SettingsView'
 import { StudioView } from '@/components/studio/StudioView'
 import { CommandPalette } from '@/components/CommandPalette'
 import { FirstRunGuide } from '@/components/FirstRunGuide'
+import { InboxButton, InboxDialog } from '@/components/Inbox'
 import { SystemBanner } from '@/components/SystemBanner'
 import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
@@ -73,6 +74,7 @@ export default function App() {
             <span className={cn('truncate', wide)}>{label}</span>
           </button>
         ))}
+        <InboxButton wide={wide} />
         <div className="mt-auto flex flex-col gap-1">
           <button
             type="button"
@@ -106,6 +108,7 @@ export default function App() {
         </div>
       </nav>
       <CommandPalette />
+      <InboxDialog />
       <Toaster />
       <main className="flex min-w-0 flex-1 flex-col">
         <SystemBanner />

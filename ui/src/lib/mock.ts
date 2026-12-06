@@ -9,6 +9,7 @@ import type {
   AgentStep,
   AgentOptions,
   HumanRequest,
+  PendingApproval,
   AgentMemory,
   Version,
   Agent,
@@ -99,7 +100,13 @@ const db = {
   agentConnections: {} as Record<string, string[]>,
   kbAgents: {} as Record<string, string[]>,
   agentOptions: {} as Record<string, AgentOptions>,
-  human: [] as HumanRequest[],
+  human: [
+    { id: 'h-1', task_id: 't-2', agent_id: 'a-dev', kind: 'confirmation', title: 'git_push', detail: '{\n  "branch": "fix/cache-leak",\n  "remote": "origin"\n}', requested_at: new Date(Date.now() - 9 * 60000).toISOString() },
+    { id: 'h-2', task_id: 't-1', agent_id: 'a-po', kind: 'question', title: 'Le endpoint /health doit-il vérifier la base de données ?', detail: 'Sans réponse, je me limite à un 200 statique.', requested_at: new Date(Date.now() - 3 * 60000).toISOString() },
+  ] as HumanRequest[],
+  approvals: [
+    { task_id: 't-1', from_agent_id: 'a-po', to_agent_id: 'a-dev', content: 'Spécification : une route GET /health qui répond 200 avec la version et l’état de la base.', requested_at: new Date(Date.now() - 6 * 60000).toISOString() },
+  ] as PendingApproval[],
   versions: [] as Version[],
   taskVersions: {} as Record<string, string>,
   memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
@@ -484,8 +491,8 @@ Tâche : $ARGUMENTS
     case 'trigger_email_test': return `Connexion réussie à ${a.host as string} (dossier ${a.folder as string}, dernier message n° 42).`
     case 'task_cancel': return false
     case 'task_resume': return null
-    case 'approvals_pending': return []
-    case 'approval_decide': return true
+    case 'approvals_pending': return db.approvals
+    case 'approval_decide': db.approvals = db.approvals.filter((x) => !(x.task_id === a.taskId && x.from_agent_id === a.fromAgentId)); void bus({ type: 'approval', task_id: a.taskId as string, from_agent_id: a.fromAgentId as string, to_agent_id: '', pending: false }); return true
     case 'decisions_recent': return Object.values(db.steps).flat().filter((x) => x.kind === 'decision').slice(-30).reverse()
     case 'task_steps': return db.steps[a.taskId as string] ?? []
     case 'llm_models': return a.provider === 'anthropic' ? ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] : a.provider === 'openai' ? ['gpt-5', 'gpt-5-mini'] : a.provider === 'gemini' ? ['models/gemini-3.5-flash', 'models/gemini-3.5-flash-lite-preview-06-17', 'models/gemini-3.5-pro-preview-tts', 'models/gemini-3.8-flash-native-audio-thinking-dialog'] : ['qwen2.5-coder', 'llama3.1']

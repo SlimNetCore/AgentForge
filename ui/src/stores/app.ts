@@ -20,6 +20,9 @@ interface AppState {
   /** Demande d'ouvrir les modèles de pipeline du Studio (guide de premier lancement). */
   templatesRequested: boolean
   requestTemplates: (on: boolean) => void
+  /** Exécution à afficher dans le suivi (demandée depuis la boîte des validations). */
+  focusTaskId: string | null
+  openTask: (id: string | null) => void
   refreshAgents: () => Promise<void>
   refreshPipelines: () => Promise<void>
 }
@@ -37,6 +40,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   focusAgent: (id) => set(id ? { focusAgentId: id, view: 'studio' } : { focusAgentId: null }),
   templatesRequested: false,
   requestTemplates: (on) => set(on ? { templatesRequested: true, view: 'studio' } : { templatesRequested: false }),
+  focusTaskId: null,
+  openTask: (id) => set(id ? { focusTaskId: id, view: 'monitor' } : { focusTaskId: null }),
   refreshAgents: async () => set({ agents: await api.agentList() }),
   refreshPipelines: async () => {
     const pipelines = await api.pipelineList()

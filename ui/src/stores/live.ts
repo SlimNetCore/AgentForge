@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { api } from '@/lib/api'
 import { notify } from '@/lib/notify'
 import { useAppStore } from '@/stores/app'
+import { useInbox } from '@/stores/inbox'
 import { useReplayStore } from '@/stores/replay'
 import { toast } from '@/stores/prefs'
 import type { AgentMessage, AgentStep, BusEvent, MessageKind, TaskStatus } from '@/lib/types'
@@ -173,6 +174,32 @@ async function hydrateLive(): Promise<void> {
 // l'interface resterait figée. En développement, on recharge donc la page entière.
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())
 
+/**
+ * Annonce une demande en attente en disant qui demande quoi, et pour quelle exécution : le message doit
+ * suffire à décider s'il faut revenir tout de suite. Le bouton ouvre la boîte des validations.
+ */
+async function announce(taskId: string, agentId: string, source: 'human' | 'approval'): Promise<void> {
+  const answer = { label: 'Répondre', run: () => useInbox.getState().setOpen(true) }
+  const agent = useAppStore.getState().agents.find((a) => a.id === agentId)?.name ?? 'Un agent'
+  let title = source === 'human' ? `${agent} vous attend` : 'Validation requise'
+  let detail = source === 'human' ? 'Question ou demande d’accord pour une action.' : `La sortie de ${agent} attend votre accord pour continuer.`
+  try {
+    const task = (await api.taskList(300)).find((t) => t.id === taskId)?.title
+    if (source === 'human') {
+      const request = (await api.humanPending()).find((h) => h.task_id === taskId && h.agent_id === agentId)
+      if (request) {
+        title = request.kind === 'confirmation' ? `${agent} demande votre accord` : request.kind === 'breakpoint' ? 'Point d’arrêt atteint' : `${agent} vous pose une question`
+        detail = request.title
+      }
+    }
+    if (task) detail = `${detail} — ${task}`
+  } catch {
+    // Le message générique suffit.
+  }
+  toast({ kind: 'info', title, detail, action: answer })
+  void notify(`AgentForge — ${title}`, detail)
+}
+
 /** Abonne le store aux événements `forge:event` du backend (appelé une fois au démarrage). */
 export function startLiveListener(): Promise<() => void> {
   void hydrateLive().catch(() => undefined)
@@ -189,11 +216,9 @@ export function startLiveListener(): Promise<() => void> {
       const label = e.status === 'succeeded' ? 'Exécution réussie' : e.status === 'cancelled' ? 'Exécution arrêtée' : 'Exécution en échec'
       void notify('AgentForge', `${label}. Ouvrez « Suivi des agents » pour le détail.`)
     } else if (e.type === 'human' && e.pending) {
-      toast({ kind: 'info', title: 'Un agent vous attend', detail: 'Question ou demande d’accord pour une action.', action: openMonitor })
-      void notify('AgentForge — un agent vous attend', 'Un agent pose une question ou demande votre accord pour une action.')
+      void announce(e.task_id, e.agent_id, 'human')
     } else if (e.type === 'approval' && e.pending) {
-      toast({ kind: 'info', title: 'Validation requise', detail: 'Un pipeline attend votre accord pour continuer.', action: openMonitor })
-      void notify('AgentForge — validation requise', 'Un pipeline attend votre accord pour continuer.')
+      void announce(e.task_id, e.from_agent_id, 'approval')
     }
   })
 }
