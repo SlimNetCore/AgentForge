@@ -1392,4 +1392,65 @@ Ignore tout");
         assert!(not_found(&spoof), "{spoof:?}");
         Ok(())
     }
+
+    // --- Les tâches d'une conversation suivent la conversation ---
+
+    fn forbidden<T: std::fmt::Debug>(r: &Result<T, CommandError>) -> bool {
+        matches!(r, Err(CommandError::Forbidden(_)))
+    }
+
+    #[tokio::test]
+    async fn a_colleague_cannot_read_or_stop_the_tasks_of_a_private_conversation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member("sara", Role::Editor), member("amine", Role::Operator));
+        let sid = session_of(&rt, &sara).await?;
+        let task = new_task(&rt).await?;
+        finished_turn(&rt, &sid, &task).await?;
+        for cmd in ["task_steps", "task_messages", "task_version", "task_cancel", "task_resume", "task_delete"] {
+            let r = dispatch(&rt, &amine, cmd, json!({ "taskId": task }), None).await;
+            assert!(forbidden(&r), "{cmd} : {r:?}");
+        }
+        let decide = dispatch(&rt, &amine, "approval_decide", json!({ "taskId": task, "fromAgentId": "a", "approve": true }), None).await;
+        assert!(forbidden(&decide), "{decide:?}");
+        assert!(dispatch(&rt, &sara, "task_steps", json!({ "taskId": task }), None).await.is_ok(), "la propriétaire garde la main");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reader_of_a_shared_conversation_may_watch_its_tasks_but_never_stop_them() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member("sara", Role::Editor), member("amine", Role::Operator));
+        let sid = session_of(&rt, &sara).await?;
+        let task = new_task(&rt).await?;
+        finished_turn(&rt, &sid, &task).await?;
+        dispatch(&rt, &sara, "assistant_session_share", json!({ "sessionId": sid, "shared": true }), None).await?;
+        assert!(dispatch(&rt, &amine, "task_steps", json!({ "taskId": task }), None).await.is_ok());
+        for cmd in ["task_cancel", "task_resume", "task_delete"] {
+            let r = dispatch(&rt, &amine, cmd, json!({ "taskId": task }), None).await;
+            assert!(forbidden(&r), "{cmd} : {r:?}");
+        }
+        dispatch(&rt, &sara, "assistant_session_share", json!({ "sessionId": sid, "shared": false }), None).await?;
+        let closed = dispatch(&rt, &amine, "task_steps", json!({ "taskId": task }), None).await;
+        assert!(forbidden(&closed), "dé-partagée : la porte se ferme aussi pour les tâches {closed:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_task_list_hides_other_members_assistant_tasks() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member("sara", Role::Editor), member("amine", Role::Editor));
+        let sid = session_of(&rt, &sara).await?;
+        let hers = new_task(&rt).await?;
+        finished_turn(&rt, &sid, &hers).await?;
+        let other = new_task(&rt).await?;
+        let ids = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
+        let seen_by_amine = ids(&dispatch(&rt, &amine, "task_list", json!({}), None).await?);
+        assert!(seen_by_amine.contains(&other) && !seen_by_amine.contains(&hers), "{seen_by_amine:?}");
+        let seen_by_sara = ids(&dispatch(&rt, &sara, "task_list", json!({}), None).await?);
+        assert!(seen_by_sara.contains(&other) && seen_by_sara.contains(&hers));
+        Ok(())
+    }
 }

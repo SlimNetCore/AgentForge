@@ -157,20 +157,39 @@ struct ListQuery {
     limit: Option<i64>,
 }
 
-async fn tasks(State(s): State<ServerState>, Query(q): Query<ListQuery>) -> ApiResult<Vec<Task>> {
-    Ok(Json(s.runtime.db.list_tasks(q.limit.unwrap_or(50).clamp(1, 500)).await?))
+/// Identifiant du membre qui appelle (vide : clé d'API ou appel anonyme), pour les tâches des conversations de l'Assistant.
+async fn viewer(s: &ServerState, headers: &axum::http::HeaderMap) -> String {
+    match crate::team::authenticate(s, crate::team::bearer(headers)).await {
+        Ok(caller) => caller.user_id.unwrap_or_default(),
+        Err(_) => String::new(),
+    }
 }
 
-async fn task(State(s): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult<Task> {
+/// Une tâche d'une conversation de l'Assistant ne se lit (ou ne se pilote) que selon le droit de sa conversation.
+async fn task_access(s: &ServerState, headers: &axum::http::HeaderMap, id: &str, write: bool) -> Result<(), ApiError> {
+    crate::commands::lab::ensure_task_access(&s.runtime, &viewer(s, headers).await, id, write).await.map_err(|e| ApiError(StatusCode::FORBIDDEN, e.to_string()))
+}
+
+async fn tasks(State(s): State<ServerState>, headers: axum::http::HeaderMap, Query(q): Query<ListQuery>) -> ApiResult<Vec<Task>> {
+    let mut list = s.runtime.db.list_tasks(q.limit.unwrap_or(50).clamp(1, 500)).await?;
+    let hidden = s.runtime.db.assistant_foreign_tasks(&viewer(&s, &headers).await).await?;
+    list.retain(|t| !hidden.contains(&t.id));
+    Ok(Json(list))
+}
+
+async fn task(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(id): UrlPath<String>) -> Result<Json<Task>, ApiError> {
+    task_access(&s, &headers, &id, false).await?;
     Ok(Json(s.runtime.db.get_task(&id).await?))
 }
 
-async fn steps(State(s): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult<Vec<AgentStep>> {
+async fn steps(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(id): UrlPath<String>) -> Result<Json<Vec<AgentStep>>, ApiError> {
+    task_access(&s, &headers, &id, false).await?;
     s.runtime.db.get_task(&id).await?;
     Ok(Json(s.runtime.db.list_steps(&id).await?))
 }
 
-async fn cancel(State(s): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult<Value> {
+async fn cancel(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(id): UrlPath<String>) -> Result<Json<Value>, ApiError> {
+    task_access(&s, &headers, &id, true).await?;
     s.runtime.db.get_task(&id).await?;
     Ok(Json(json!({ "cancelled": s.runtime.orchestrator.cancel(&id) })))
 }
@@ -182,7 +201,8 @@ struct ResumeBody {
     from_agent_id: Option<String>,
 }
 
-async fn resume(State(s): State<ServerState>, UrlPath(id): UrlPath<String>, body: Option<Json<ResumeBody>>) -> Result<Response, ApiError> {
+async fn resume(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(id): UrlPath<String>, body: Option<Json<ResumeBody>>) -> Result<Response, ApiError> {
+    task_access(&s, &headers, &id, true).await?;
     s.runtime.db.get_task(&id).await?;
     if s.runtime.orchestrator.is_running(&id) {
         return Err(ApiError(StatusCode::CONFLICT, "cette exécution est déjà en cours".into()));

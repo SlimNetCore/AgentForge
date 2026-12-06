@@ -408,6 +408,18 @@ pub async fn ensure_may_answer(state: &Runtime, user_id: &str, request_id: &str)
     Ok(())
 }
 
+/// Une tâche de l'Assistant suit sa conversation : seul son propriétaire la pilote (arrêt, reprise, suppression,
+/// décision) ; un collègue ne la lit que si la conversation est partagée. Les autres tâches ne sont pas concernées.
+pub async fn ensure_task_access(state: &Runtime, user_id: &str, task_id: &str, write: bool) -> CommandResult<()> {
+    if let Some((owner, shared)) = state.db.assistant_task_access(task_id).await?
+        && owner != user_id
+        && (write || !shared)
+    {
+        return Err(crate::commands::error::CommandError::Forbidden("cette tâche appartient à la conversation d'un autre membre".into()));
+    }
+    Ok(())
+}
+
 /// Débogueur : la prochaine exécution de ce pipeline s'arrêtera avant chaque agent (pas à pas).
 pub async fn debug_arm(pipeline_id: String) -> CommandResult<()> {
     forge_orchestrator::debug::arm(&pipeline_id);

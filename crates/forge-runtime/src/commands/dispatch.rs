@@ -100,6 +100,16 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
                 args["mode"] = Value::String("ask".into());
             }
         }
+        // Les tâches d'une conversation de l'Assistant suivent la conversation, quelle que soit la commande.
+        "task_steps" | "task_messages" | "task_version" | "workspace_file" => {
+            if let Some(task) = args.get("taskId").and_then(Value::as_str) {
+                super::lab::ensure_task_access(rt, &caller.user_id.clone().unwrap_or_default(), task, false).await?;
+            }
+        }
+        "task_cancel" | "task_resume" | "task_delete" | "approval_decide" => {
+            let task = args.get("taskId").and_then(Value::as_str).unwrap_or_default();
+            super::lab::ensure_task_access(rt, &caller.user_id.clone().unwrap_or_default(), task, true).await?;
+        }
         // Seul le membre dont l'Assistant travaille répond à ses demandes d'accord.
         "human_answer" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -195,7 +205,12 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sin
     let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_");
     let entity = changed_entity(cmd);
     let known_id = if writes { changed_id(entity, &args) } else { None };
-    let result = execute(rt, caller, cmd, args, sink).await?;
+    let mut result = execute(rt, caller, cmd, args, sink).await?;
+    // La liste des tâches ne montre pas les conversations des collègues.
+    if caller.team && cmd == "task_list" && let Some(items) = result.as_array_mut() {
+        let hidden = rt.db.assistant_foreign_tasks(&caller.user_id.clone().unwrap_or_default()).await?;
+        items.retain(|t| t.get("id").and_then(Value::as_str).is_none_or(|id| !hidden.contains(id)));
+    }
     if writes {
         // Une création ne connaît son identifiant qu'après coup.
         let id = known_id.or_else(|| result.get("id").and_then(Value::as_str).map(str::to_owned));

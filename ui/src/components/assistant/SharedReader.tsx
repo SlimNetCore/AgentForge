@@ -33,7 +33,13 @@ export function SharedReader({ sessionId, onForked, onGone }: Props) {
       void api
         .assistantSessionSharedGet(sessionId)
         .then((v) => !cancelled && setView(v))
-        .catch(() => !cancelled && onGone())
+        .then(() => !cancelled && setError(null))
+        .catch((e) => {
+          if (cancelled) return
+          // Seule la disparition du partage ferme la vue ; une panne passagère se réessaie au tick suivant.
+          if (/not found|introuvable/i.test(errorMessage(e))) onGone()
+          else setError(errorMessage(e))
+        })
     load()
     const timer = window.setInterval(load, 3000)
     return () => {

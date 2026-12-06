@@ -220,6 +220,27 @@ impl Db {
         row.map(|r| r.try_get("owner")).transpose().map_err(Into::into)
     }
 
+    /// Propriétaire d'une tâche d'Assistant et partage de sa conversation ; `None` si ce n'est pas une tâche d'Assistant.
+    pub async fn assistant_task_access(&self, task_id: &str) -> DbResult<Option<(String, bool)>> {
+        let row = sqlx::query("SELECT s.owner, s.shared FROM assistant_sessions s WHERE s.running_task = ?1 OR EXISTS (SELECT 1 FROM assistant_turns t WHERE t.session_id = s.id AND t.task_id = ?1)")
+            .bind(task_id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.map(|r| Ok((r.try_get("owner")?, r.try_get::<i64, _>("shared")? != 0))).transpose()
+    }
+
+    /// Les tâches des conversations des autres membres (en cours ou d'un tour passé) : à cacher des listes.
+    pub async fn assistant_foreign_tasks(&self, viewer: &str) -> DbResult<std::collections::HashSet<String>> {
+        let rows = sqlx::query(
+            "SELECT s.running_task AS t FROM assistant_sessions s WHERE s.owner <> ?1 AND s.running_task IS NOT NULL
+             UNION SELECT t.task_id AS t FROM assistant_turns t JOIN assistant_sessions s ON s.id = t.session_id WHERE s.owner <> ?1 AND t.task_id IS NOT NULL",
+        )
+        .bind(viewer)
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(|r| r.try_get::<String, _>("t").map_err(Into::into)).collect()
+    }
+
     /// Note qu'un tour a touché à un élément. Le premier « avant » et le dernier « après » sont conservés ; l'action
     /// (créé ou modifié) vient du premier contact.
     pub async fn assistant_journal_touch(&self, task_id: &str, entity_type: &str, entity_id: &str, label: &str, before: Option<&str>, after: &str) -> DbResult<()> {

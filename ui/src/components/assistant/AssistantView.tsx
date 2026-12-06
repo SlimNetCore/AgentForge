@@ -207,23 +207,27 @@ export function AssistantView() {
   const [earlier, setEarlier] = useState<AgentStep[]>([])
   useEffect(() => {
     setEarlier([])
-    if (runningTask) void api.taskSteps(runningTask).then(setEarlier).catch(() => undefined)
+    if (!runningTask) return
+    let cancelled = false
+    void api.taskSteps(runningTask).then((s) => !cancelled && setEarlier(s)).catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
   }, [runningTask])
   const cards = useMemo(() => {
     const byId = new Map<string, AgentStep>()
-    for (const s of [...earlier, ...liveSteps.filter((x) => x.task_id === runningTask)]) byId.set(s.id, s)
+    for (const s of [...earlier.filter((x) => x.task_id === runningTask), ...liveSteps.filter((x) => x.task_id === runningTask)]) byId.set(s.id, s)
     return cardsFromSteps([...byId.values()])
   }, [earlier, liveSteps, runningTask])
   // Aperçu : le dernier pipeline cité par l'Assistant dans cette conversation, relu à chaque action qui modifie.
-  const [previewName, setPreviewName] = useState<string | null>(null)
+  // Rattaché à sa conversation : revenir sur une conversation en cours retrouve son aperçu, en changer ne le garde pas.
+  const [preview, setPreview] = useState<{ sessionId: string | null; name: string } | null>(null)
   const [previewOpen, setPreviewOpen] = useState(true)
   const target = useMemo(() => previewTarget(cards), [cards])
   useEffect(() => {
-    if (target) setPreviewName(target)
-  }, [target])
-  useEffect(() => {
-    setPreviewName(null)
-  }, [session?.id])
+    if (target) setPreview({ sessionId: session?.id ?? null, name: target })
+  }, [target, session?.id])
+  const previewName = preview && preview.sessionId === (session?.id ?? null) ? preview.name : null
   const previewTick = cards.filter((c) => c.result !== null && !READ_ONLY_TOOLS.has(c.name)).length + (runningTask ? 0 : 1000)
   // Demandes d'accord du tour en cours (mode « Demander ») : relues à chaque événement, et par sécurité toutes les secondes.
   useEffect(() => {
@@ -423,6 +427,7 @@ ${message}` : message))
   }
 
   const startNew = () => {
+    setViewingId(null)
     setSession(null)
     setTurns([])
     setError(null)
