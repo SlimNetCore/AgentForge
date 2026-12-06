@@ -204,6 +204,29 @@ pub async fn webhook_info(state: State<'_, AppState>) -> CommandResult<WebhookIn
     })
 }
 
+/// Dernière erreur du déclencheur d'un pipeline (`null` quand tout va bien).
+#[tauri::command]
+pub async fn trigger_status(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<Option<serde_json::Value>> {
+    Ok(state.db.get_setting(&forge_runtime::triggers::status_key(&pipeline_id)).await?.filter(|v| !v.is_null()))
+}
+
+/// Vérifie l'accès au canal Slack avec le jeton de bot enregistré.
+#[tauri::command]
+pub async fn trigger_slack_test(state: State<'_, AppState>, channel: String) -> CommandResult<String> {
+    forge_runtime::slack::test(&state.secrets, &channel).await.map_err(|e| CommandError::Invalid(e.to_string()))
+}
+
+/// Vérifie l'accès à la boîte aux lettres ; sans mot de passe fourni, celui du trousseau est utilisé.
+#[tauri::command]
+pub async fn trigger_email_test(state: State<'_, AppState>, pipeline_id: String, host: String, port: u16, user: String, folder: String, password: Option<String>) -> CommandResult<String> {
+    let password = match password.filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => state.secrets.get(&forge_runtime::email::secret_key(&pipeline_id)).await.map_err(|_| CommandError::Invalid("Saisissez le mot de passe de la boîte.".into()))?,
+    };
+    let t = forge_runtime::email::EmailTrigger { host: &host, port, user: &user, folder: &folder, from_contains: "", subject_contains: "" };
+    forge_runtime::email::test(&t, &password).await.map_err(|e| CommandError::Invalid(e.to_string()))
+}
+
 /// Crée (ou remplace) le jeton du webhook. Il n'est montré qu'à ce moment : il est ensuite gardé dans le trousseau.
 #[tauri::command]
 pub async fn webhook_token_generate(state: State<'_, AppState>) -> CommandResult<String> {

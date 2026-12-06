@@ -2,7 +2,7 @@
 
 `agentforge-server` fait tourner AgentForge **sans fenêtre** : sur un serveur, dans un conteneur, ou en tâche de fond. Il exécute les mêmes pipelines que l'application de bureau, avec le même moteur :
 
-- les **planifications et déclencheurs** des pipelines (heure fixe, intervalle, dossier surveillé, Jira) tournent en continu ;
+- les **planifications et déclencheurs** des pipelines (heure fixe, intervalle, dossier surveillé, Jira, Slack, e-mail) tournent en continu ;
 - une **API HTTP** lance des pipelines, suit les exécutions et répond aux validations.
 
 On conçoit et on met au point ses pipelines dans l'application de bureau ; le serveur les exécute.
@@ -72,6 +72,7 @@ Toutes les routes sauf `/api/health` exigent la clé, dans l'en-tête `X-API-Key
 | `GET /api/approvals` | Validations et questions en attente d'une personne |
 | `POST /api/approvals/{tâche}/{agent}` | Décide d'une validation : `{"approve": true, "edited": "…"}` ou `{"approve": false, "feedback": "…"}` |
 | `POST /api/questions/{id}` | Répond à une question d'un agent : `{"answer": "…"}` |
+| `POST /api/hooks/{id du pipeline}` | **Webhook** : le corps de la requête devient la consigne. S'ouvre avec le jeton de webhook, pas avec la clé de l'API (voir ci-dessous) |
 
 Exemple :
 
@@ -87,11 +88,27 @@ curl -X POST http://127.0.0.1:8788/api/pipelines/<id>/runs -H "X-API-Key: $AGENT
 curl http://127.0.0.1:8788/api/tasks/<id de la tâche> -H "X-API-Key: $AGENTFORGE_API_KEY"
 ```
 
+## 5. Webhook : laisser un service tiers lancer un pipeline
+
+La clé de l'API donne tous les droits. Pour un service extérieur (Teams via Power Automate, Zapier, GitHub, un formulaire…), utilisez plutôt le **webhook** : il ne peut que lancer les pipelines dont le déclencheur est « Webhook ».
+
+1. Dans le studio, donnez au pipeline le déclencheur **Webhook** et créez le jeton (il est commun à tous les pipelines).
+2. Sur le serveur, fournissez ce jeton dans la variable `AGENTFORGE_SECRET_WEBHOOK_TOKEN`.
+3. Appelez la route, le texte de la requête étant la consigne :
+
+```sh
+curl -X POST https://votre-serveur/api/hooks/<id du pipeline>   -H "X-AgentForge-Token: $JETON" --data "Résume la demande suivante : …"
+```
+
+La réponse (202) contient `task_id`. Avec **Teams**, créez dans Power Automate un flux « Lorsqu'un nouveau message est publié dans un canal » suivi d'une action **HTTP** `POST` vers cette adresse, avec l'en-tête `X-AgentForge-Token` et le texte du message pour corps.
+
+Les déclencheurs **Slack** et **e-mail (IMAP)** n'ont besoin d'aucune adresse publique : le serveur interroge lui-même le canal ou la boîte. Leurs secrets se fournissent par `AGENTFORGE_SECRET_CONNECTOR_SLACK` (jeton du bot) et `AGENTFORGE_SECRET_TRIGGER_EMAIL_<ID DU PIPELINE>` (mot de passe de la boîte ; l'identifiant en majuscules, tirets remplacés par `_`).
+
 ## À savoir
 
 - **Validations humaines** : un pipeline qui contient un lien « validation », ou un agent autorisé à poser une question, attend une réponse. Sur un serveur, donnez-la par l'API (`/api/approvals`, `/api/questions`), sinon l'exécution reste en attente.
 - **Dossier de travail** : par défaut `/data/workspace`. Un chemin Windows enregistré dans les Paramètres du poste n'existe pas dans le conteneur : montez un volume et réglez le dossier de travail en conséquence avant de copier la base.
-- **Webhook local** : le déclencheur « webhook » de l'application n'écoute que sur la machine elle-même ; depuis l'extérieur d'un conteneur, utilisez `POST /api/pipelines/{id}/runs`.
+- **Webhook local** : le petit serveur de webhook de l'application de bureau (`/hook/<id>`) n'écoute que sur la machine elle-même ; depuis l'extérieur, utilisez `POST /api/hooks/{id}` du mode serveur.
 - **Serveurs MCP et scripts** : les commandes configurées doivent exister dans l'image (ajoutez-les à votre propre `Dockerfile` basé sur celui-ci).
 - **Bac à sable Docker des agents** : il demande l'accès au démon Docker de l'hôte ; il est inactif dans le conteneur par défaut.
 - **Droits sur le volume** : dans le conteneur, le serveur tourne sous un compte sans privilèges (uid 10001). Sous Linux, donnez-lui le dossier monté : `sudo chown -R 10001 serveur-data`.

@@ -206,6 +206,19 @@ async fn answer(State(s): State<ServerState>, UrlPath(id): UrlPath<String>, Json
     }
 }
 
+/// Webhook : `POST /api/hooks/{id du pipeline}`, le corps de la requête devient la consigne.
+/// Il s'ouvre avec le jeton de webhook (`X-AgentForge-Token` ou `Authorization: Bearer`), pas avec la clé de l'API :
+/// un service tiers peut ainsi lancer un pipeline précis sans pouvoir lire ni piloter le reste.
+async fn hook(State(s): State<ServerState>, UrlPath(id): UrlPath<String>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Result<Response, ApiError> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let given = header("x-agentforge-token").or_else(|| header("authorization").and_then(|a| a.strip_prefix("Bearer "))).unwrap_or_default();
+    let r = &s.runtime;
+    match crate::triggers::fire_webhook(&r.db, &r.secrets, &r.orchestrator, &id, given, &body).await {
+        Ok(task_id) => Ok((StatusCode::ACCEPTED, Json(json!({ "task_id": task_id }))).into_response()),
+        Err((code, error)) => Err(ApiError(StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error)),
+    }
+}
+
 pub fn router(state: ServerState) -> Router {
     let protected = Router::new()
         .route("/api/pipelines", get(pipelines))
@@ -219,7 +232,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/api/approvals/{task_id}/{from_agent_id}", post(decide))
         .route("/api/questions/{id}", post(answer))
         .layer(middleware::from_fn_with_state(state.clone(), require_key));
-    Router::new().route("/api/health", get(health)).merge(protected).with_state(state)
+    Router::new().route("/api/health", get(health)).route("/api/hooks/{id}", post(hook)).merge(protected).with_state(state)
 }
 
 /// L'adresse d'écoute est-elle limitée à cette machine ?
@@ -254,6 +267,8 @@ mod tests {
         let ok = http.get(format!("{base}/api/pipelines")).bearer_auth("secret").send().await.unwrap();
         assert_eq!(ok.status(), 200);
         assert_eq!(ok.json::<Value>().await.unwrap(), json!([]));
+        // Le webhook ne s'ouvre pas avec la clé de l'API : il a son propre jeton.
+        assert_eq!(http.post(format!("{base}/api/hooks/p1")).bearer_auth("secret").body("x").send().await.unwrap().status(), 401);
     }
 
     #[tokio::test]

@@ -41,8 +41,39 @@ pub enum Trigger {
     },
     /// Un fichier nouveau ou modifié dans `path` lance une exécution.
     FolderWatch { path: String },
-    /// Lancement par requête HTTP locale (`POST /hook/<id>`).
+    /// Lancement par requête HTTP (`POST /hook/<id>` en local, `POST /api/hooks/<id>` en mode serveur).
     Webhook {},
+    /// Un message posté dans un canal Slack lance une exécution.
+    Slack {
+        channel: String,
+        /// Mot ou expression exigé dans le message ; vide = tous les messages.
+        #[serde(default)]
+        keyword: String,
+        /// Poster le résultat dans le fil du message.
+        #[serde(default)]
+        reply: bool,
+    },
+    /// Un e-mail reçu dans une boîte IMAP lance une exécution.
+    Email {
+        host: String,
+        #[serde(default = "default_imap_port")]
+        port: u16,
+        user: String,
+        #[serde(default = "default_folder")]
+        folder: String,
+        #[serde(default)]
+        from_contains: String,
+        #[serde(default)]
+        subject_contains: String,
+    },
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+
+fn default_folder() -> String {
+    "INBOX".into()
 }
 
 impl Trigger {
@@ -137,5 +168,19 @@ mod tests {
         );
         assert_eq!(Trigger::parse(&json!({})), Trigger::Manual);
         assert_eq!(Trigger::parse(&json!({"type": "manual"})), Trigger::Manual);
+    }
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    #[test]
+    fn slack_and_email_triggers_are_read_with_their_defaults() {
+        let slack = Trigger::parse(&serde_json::json!({ "type": "slack", "channel": "C1" }));
+        assert_eq!(slack, Trigger::Slack { channel: "C1".into(), keyword: String::new(), reply: false });
+        let email = Trigger::parse(&serde_json::json!({ "type": "email", "host": "imap.exemple.fr", "user": "moi@exemple.fr" }));
+        assert_eq!(email, Trigger::Email { host: "imap.exemple.fr".into(), port: 993, user: "moi@exemple.fr".into(), folder: "INBOX".into(), from_contains: String::new(), subject_contains: String::new() });
+        assert_eq!(Trigger::parse(&serde_json::json!({ "type": "inconnu" })), Trigger::Manual);
     }
 }

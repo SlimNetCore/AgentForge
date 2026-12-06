@@ -261,7 +261,7 @@ export function ModeDialog({ pipeline, agents }: { pipeline: Pipeline; agents: A
 
 // ---------------------------------------------------------------- déclencheur
 
-type TriggerType = 'manual' | 'schedule' | 'folder_watch' | 'webhook' | 'jira_poll'
+type TriggerType = 'manual' | 'schedule' | 'folder_watch' | 'webhook' | 'jira_poll' | 'slack' | 'email'
 interface TriggerDraft {
   type: TriggerType
   every_minutes?: number | null
@@ -270,13 +270,29 @@ interface TriggerDraft {
   path?: string
   jql?: string
   interval_secs?: number
+  channel?: string
+  keyword?: string
+  reply?: boolean
+  host?: string
+  port?: number
+  user?: string
+  folder?: string
+  from_contains?: string
+  subject_contains?: string
 }
+
+/** Jeton du bot Slack, commun à tous les pipelines. */
+const SLACK_KEY = 'connector:slack'
+/** Mot de passe de la boîte aux lettres, propre au pipeline. */
+const emailKey = (pipelineId: string) => `trigger:email:${pipelineId}`
 
 const TRIGGERS: { value: TriggerType; label: string }[] = [
   { value: 'manual', label: 'Manuel uniquement' },
   { value: 'schedule', label: 'Planifié' },
   { value: 'folder_watch', label: 'Nouveau fichier dans un dossier' },
-  { value: 'webhook', label: 'Webhook (requête HTTP locale)' },
+  { value: 'webhook', label: 'Webhook (requête HTTP, Teams, Zapier…)' },
+  { value: 'slack', label: 'Message dans un canal Slack' },
+  { value: 'email', label: 'E-mail reçu (IMAP)' },
   { value: 'jira_poll', label: 'Tickets Jira (JQL)' },
 ]
 
@@ -292,14 +308,52 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
   const [hook, setHook] = useState<{ port: number; has_token: boolean } | null>(null)
   const [token, setToken] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Secrets : seule leur présence est connue ; une saisie les remplace.
+  const [stored, setStored] = useState({ slack: false, email: false })
+  const [slackToken, setSlackToken] = useState('')
+  const [password, setPassword] = useState('')
+  const [check, setCheck] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<{ at: string; error: string } | null>(null)
 
   useEffect(() => {
     if (!open) return
     const cur = pipeline.trigger as TriggerDraft | null
     setT(cur && TRIGGERS.some((x) => x.value === cur.type) ? cur : { type: 'manual' })
     setToken(null)
+    setSlackToken('')
+    setPassword('')
+    setCheck(null)
+    setError(null)
     void api.webhookInfo().then(setHook).catch(() => setHook(null))
+    void Promise.all([api.secretExists(SLACK_KEY), api.secretExists(emailKey(pipeline.id))])
+      .then(([slack, email]) => setStored({ slack, email }))
+      .catch(() => setStored({ slack: false, email: false }))
+    void api.triggerStatus(pipeline.id).then(setFailure).catch(() => setFailure(null))
   }, [open, pipeline])
+
+  /** Enregistre le jeton ou le mot de passe saisi, s'il y en a un. */
+  const storeSecrets = async () => {
+    if (t.type === 'slack' && slackToken.trim()) {
+      await api.secretSet(SLACK_KEY, slackToken.trim())
+      setSlackToken('')
+      setStored((s) => ({ ...s, slack: true }))
+    }
+    if (t.type === 'email' && password) {
+      await api.secretSet(emailKey(pipeline.id), password)
+      setPassword('')
+      setStored((s) => ({ ...s, email: true }))
+    }
+  }
+
+  const tryOut = (fn: () => Promise<string>) => {
+    setBusy(true)
+    setCheck(null)
+    fn()
+      .then((text) => setCheck({ ok: true, text }))
+      .catch((e) => setCheck({ ok: false, text: errorMessage(e) }))
+      .finally(() => setBusy(false))
+  }
 
   const save = async () => {
     setError(null)
@@ -311,11 +365,28 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
             ? { type: 'folder_watch', path: (t.path ?? '').trim() }
             : t.type === 'jira_poll'
               ? { type: 'jira_poll', jql: (t.jql ?? '').trim(), interval_secs: t.interval_secs || 60 }
-              : { type: t.type }
+              : t.type === 'slack'
+                ? { type: 'slack', channel: (t.channel ?? '').trim(), keyword: (t.keyword ?? '').trim(), reply: t.reply ?? true }
+                : t.type === 'email'
+                  ? {
+                      type: 'email',
+                      host: (t.host ?? '').trim(),
+                      port: t.port || 993,
+                      user: (t.user ?? '').trim(),
+                      folder: (t.folder ?? '').trim() || 'INBOX',
+                      from_contains: (t.from_contains ?? '').trim(),
+                      subject_contains: (t.subject_contains ?? '').trim(),
+                    }
+                  : { type: t.type }
       if (trigger.type === 'schedule' && !trigger.every_minutes && !trigger.at) throw 'Indiquez un intervalle ou une heure.'
       if (trigger.type === 'schedule' && !(trigger.input ?? '').trim()) throw 'Indiquez la consigne à exécuter.'
       if (trigger.type === 'folder_watch' && !trigger.path) throw 'Indiquez le dossier à surveiller.'
       if (trigger.type === 'jira_poll' && !trigger.jql) throw 'Indiquez la requête JQL.'
+      if (trigger.type === 'slack' && !trigger.channel) throw 'Indiquez l’identifiant du canal Slack.'
+      if (trigger.type === 'slack' && !stored.slack && !slackToken.trim()) throw 'Indiquez le jeton du bot Slack.'
+      if (trigger.type === 'email' && (!trigger.host || !trigger.user)) throw 'Indiquez le serveur IMAP et l’identifiant de la boîte.'
+      if (trigger.type === 'email' && !stored.email && !password) throw 'Indiquez le mot de passe de la boîte.'
+      await storeSecrets()
       await api.pipelineUpdate({ ...pipeline, trigger })
       setOpen(false)
       onSaved()
@@ -336,9 +407,14 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Déclencheur — {pipeline.name}</DialogTitle>
-            <DialogDescription>Le pipeline doit être « Actif » et l’application ouverte pour qu’un déclencheur automatique parte.</DialogDescription>
+            <DialogDescription>Le pipeline doit être « Actif » et l’application ouverte (ou le serveur lancé) pour qu’un déclencheur automatique parte.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
+            {failure && (
+              <p className="rounded-md border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-300" data-testid="trigger-failure">
+                Dernier passage en échec ({new Date(failure.at).toLocaleString('fr-FR')}) : {failure.error}
+              </p>
+            )}
             <div className="grid gap-1.5">
               <Label>Type</Label>
               <SimpleSelect<TriggerType> value={t.type} onChange={(type) => setT({ ...t, type })} options={TRIGGERS} />
@@ -388,6 +464,109 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
               </div>
             )}
 
+            {t.type === 'slack' && (
+              <div className="grid gap-3" data-testid="trigger-slack">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-channel">Identifiant du canal</Label>
+                    <Input id="tr-channel" className="font-mono text-xs" value={t.channel ?? ''} placeholder="C0123ABCDEF" onChange={(e) => setT({ ...t, channel: e.target.value })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-keyword">Mot-clé exigé (facultatif)</Label>
+                    <Input id="tr-keyword" value={t.keyword ?? ''} placeholder="ex. @agent" onChange={(e) => setT({ ...t, keyword: e.target.value })} />
+                  </div>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="tr-slack-token">Jeton du bot (xoxb-…)</Label>
+                  <Input
+                    id="tr-slack-token"
+                    type="password"
+                    autoComplete="off"
+                    className="font-mono text-xs"
+                    value={slackToken}
+                    placeholder={stored.slack ? 'Un jeton est enregistré — saisir pour le remplacer' : 'xoxb-…'}
+                    onChange={(e) => setSlackToken(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">Gardé dans le trousseau du système, commun à tous les pipelines.</p>
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <Switch checked={t.reply ?? true} onCheckedChange={(reply) => setT({ ...t, reply })} />
+                  Répondre dans le fil du message avec le résultat
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={busy || !(t.channel ?? '').trim() || (!stored.slack && !slackToken.trim())} onClick={() => tryOut(async () => (await storeSecrets(), api.triggerSlackTest((t.channel ?? '').trim())))}>
+                    {busy ? 'Essai…' : 'Tester l’accès au canal'}
+                  </Button>
+                  {check && <span className={`text-xs ${check.ok ? 'text-emerald-400' : 'text-destructive'}`}>{check.text}</span>}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Créez une application Slack avec les droits <code>channels:history</code> (ou <code>groups:history</code> pour un canal privé) et <code>chat:write</code>, installez-la, puis invitez le bot dans le canal. L’identifiant du canal se
+                  lit dans « Afficher les détails du canal ». Le canal est lu une fois par minute ; les messages déjà présents, ceux des bots et les réponses dans un fil ne déclenchent rien.
+                </p>
+              </div>
+            )}
+
+            {t.type === 'email' && (
+              <div className="grid gap-3" data-testid="trigger-email">
+                <div className="grid grid-cols-[1fr_6rem] gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-host">Serveur IMAP</Label>
+                    <Input id="tr-host" className="font-mono text-xs" value={t.host ?? ''} placeholder="imap.gmail.com" onChange={(e) => setT({ ...t, host: e.target.value })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-port">Port</Label>
+                    <Input id="tr-port" type="number" min={1} max={65535} value={t.port ?? 993} onChange={(e) => setT({ ...t, port: Number(e.target.value) || 993 })} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-user">Identifiant (adresse e-mail)</Label>
+                    <Input id="tr-user" autoComplete="off" value={t.user ?? ''} placeholder="support@exemple.fr" onChange={(e) => setT({ ...t, user: e.target.value })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-pass">Mot de passe</Label>
+                    <Input
+                      id="tr-pass"
+                      type="password"
+                      autoComplete="new-password"
+                      value={password}
+                      placeholder={stored.email ? 'Enregistré — saisir pour le remplacer' : 'Mot de passe d’application'}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-folder">Dossier</Label>
+                    <Input id="tr-folder" value={t.folder ?? 'INBOX'} onChange={(e) => setT({ ...t, folder: e.target.value })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-from">Expéditeur contient</Label>
+                    <Input id="tr-from" value={t.from_contains ?? ''} placeholder="facultatif" onChange={(e) => setT({ ...t, from_contains: e.target.value })} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="tr-subject">Objet contient</Label>
+                    <Input id="tr-subject" value={t.subject_contains ?? ''} placeholder="facultatif" onChange={(e) => setT({ ...t, subject_contains: e.target.value })} />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !(t.host ?? '').trim() || !(t.user ?? '').trim() || (!stored.email && !password)}
+                    onClick={() => tryOut(() => api.triggerEmailTest({ pipelineId: pipeline.id, host: (t.host ?? '').trim(), port: t.port || 993, user: (t.user ?? '').trim(), folder: (t.folder ?? '').trim() || 'INBOX', password: password || null }))}
+                  >
+                    {busy ? 'Connexion…' : 'Tester la connexion'}
+                  </Button>
+                  {check && <span className={`text-xs ${check.ok ? 'text-emerald-400' : 'text-destructive'}`}>{check.text}</span>}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Connexion chiffrée (TLS, port 993). Chaque nouveau message lance une exécution : expéditeur, objet et texte sont passés en consigne (les pièces jointes sont ignorées). La boîte est lue une fois par minute, en lecture seule : rien
+                  n’est marqué comme lu ni déplacé, et les messages déjà présents ne déclenchent rien. Gmail, Outlook et la plupart des fournisseurs exigent un « mot de passe d’application » ; il est gardé dans le trousseau du système.
+                </p>
+              </div>
+            )}
+
             {t.type === 'webhook' && (
               <div className="grid gap-2 rounded-md border p-3 text-sm">
                 <div>
@@ -411,6 +590,10 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">Le corps de la requête devient la consigne. Le serveur n’écoute que sur cette machine (127.0.0.1) ; enregistrez pour activer ce déclencheur.</p>
+                <p className="text-xs text-muted-foreground">
+                  Depuis l’extérieur (Teams via Power Automate, Zapier, GitHub…) : lancez AgentForge en mode serveur et appelez <code>POST /api/hooks/{pipeline.id}</code> avec le même jeton. Il ne donne accès qu’au lancement des pipelines à
+                  déclencheur webhook, pas au reste de l’API.
+                </p>
               </div>
             )}
           </div>

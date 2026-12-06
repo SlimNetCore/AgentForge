@@ -20,9 +20,28 @@ Le Studio est l'écran de conception. À gauche, la liste des **agents** ; au ce
 | **Évaluer** | Jeux d'essais et notation du pipeline |
 | **Modèle pour tous** | Mettre tous les agents sur le même fournisseur/modèle d'un coup |
 | **Mode d'exécution** | Graphe fixe ou harnais autonome |
-| **Déclencheur** | Lancer automatiquement (ex. nouveaux tickets Jira par JQL) |
+| **Déclencheur** | Lancer automatiquement : planification, dossier, webhook, Slack, e-mail, Jira ([détail](#déclencheurs)) |
 | **Historique** | Versions du pipeline, retour en arrière |
 | **Paramètres** | Paramètres d'entrée du pipeline, budget, options |
+
+## Déclencheurs
+
+Un pipeline « Actif » peut partir tout seul. Le bouton **Déclencheur** propose :
+
+| Type | Ce qui lance une exécution |
+|---|---|
+| **Planifié** | Un intervalle en minutes et/ou une heure fixe chaque jour |
+| **Nouveau fichier dans un dossier** | Un fichier nouveau ou modifié ; son chemin et son contenu deviennent la consigne |
+| **Webhook** | Une requête HTTP portant le jeton ; en mode serveur, utilisable depuis Teams (Power Automate), Zapier, GitHub… ([voir](serveur.md)) |
+| **Message dans un canal Slack** | Un message posté dans le canal (filtrable par mot-clé) ; le résultat peut être renvoyé dans le fil |
+| **E-mail reçu (IMAP)** | Un nouveau message dans la boîte (filtrable par expéditeur et objet) ; expéditeur, objet et texte deviennent la consigne |
+| **Tickets Jira (JQL)** | Un ticket correspondant à la requête, une seule fois par ticket |
+
+**Slack** : créez une application sur api.slack.com avec les droits `channels:history` (`groups:history` pour un canal privé) et `chat:write`, installez-la dans l'espace de travail, invitez le bot dans le canal, puis collez son jeton (`xoxb-…`) et l'identifiant du canal. Le canal est lu une fois par minute.
+
+**E-mail** : indiquez le serveur IMAP (connexion chiffrée, port 993), l'identifiant et un mot de passe — Gmail, Outlook et la plupart des fournisseurs exigent un « mot de passe d'application ». La boîte est lue une fois par minute en lecture seule : rien n'est marqué comme lu, ni déplacé, ni supprimé. Les pièces jointes sont ignorées.
+
+Dans les deux cas, les messages déjà présents au moment de l'activation ne déclenchent rien, un même message n'est jamais traité deux fois, et le bouton de test vérifie l'accès avant d'enregistrer. Si un passage échoue (jeton refusé, serveur injoignable…), l'erreur s'affiche en haut de la fenêtre Déclencheur.
 
 ## Contrôles avant lancement
 

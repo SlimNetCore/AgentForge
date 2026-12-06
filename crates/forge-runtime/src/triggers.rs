@@ -1,5 +1,5 @@
 //! Déclencheurs automatiques des pipelines : planification, surveillance d'un dossier,
-//! sondage Jira et webhook local.
+//! sondage Jira, messages Slack, e-mails et webhook.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,6 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// Période de la boucle des déclencheurs.
 const TICK: Duration = Duration::from_secs(20);
+/// Intervalle entre deux lectures d'un canal Slack ou d'une boîte aux lettres.
+const POLL: Duration = Duration::from_secs(60);
 /// Fenêtre pendant laquelle une planification « à heure fixe » peut encore partir.
 const DAILY_WINDOW_MIN: i64 = 10;
 const MAX_FILE_BYTES: u64 = 200 * 1024;
@@ -41,6 +43,9 @@ pub fn spawn(db: Db, secrets: SecretStore, orch: Arc<Orchestrator>) {
     tokio::spawn(async move {
         let mut interval_last: HashMap<String, Instant> = HashMap::new();
         let mut jira_last: HashMap<String, Instant> = HashMap::new();
+        let mut poll_last: HashMap<String, Instant> = HashMap::new();
+        // Pipelines dont le dernier passage a réussi (leur éventuelle erreur affichée est déjà effacée).
+        let mut healthy: HashSet<String> = HashSet::new();
         let mut ticker = tokio::time::interval(TICK);
         loop {
             ticker.tick().await;
@@ -62,14 +67,39 @@ pub fn spawn(db: Db, secrets: SecretStore, orch: Arc<Orchestrator>) {
                         has_jira = true;
                         Ok(())
                     }
+                    Trigger::Slack { channel, keyword, reply } => {
+                        if !poll_due(&mut poll_last, &p.id) {
+                            continue;
+                        }
+                        let t = crate::slack::SlackTrigger { channel: &channel, keyword: &keyword, reply };
+                        crate::slack::tick(&db, &secrets, &orch, p, &t).await.map(|_| ())
+                    }
+                    Trigger::Email { host, port, user, folder, from_contains, subject_contains } => {
+                        if !poll_due(&mut poll_last, &p.id) {
+                            continue;
+                        }
+                        let t = crate::email::EmailTrigger { host: &host, port, user: &user, folder: &folder, from_contains: &from_contains, subject_contains: &subject_contains };
+                        crate::email::tick(&db, &secrets, &orch, p, &t).await.map(|_| ())
+                    }
                     Trigger::Manual | Trigger::Webhook {} => Ok(()),
                 };
-                if let Err(e) = result {
-                    tracing::warn!(pipeline = %p.name, error = %e, "trigger failed");
+                // L'erreur est notée pour le studio, et effacée au premier passage réussi.
+                match result {
+                    Err(e) => {
+                        tracing::warn!(pipeline = %p.name, error = %e, "trigger failed");
+                        let _ = db.set_setting(&status_key(&p.id), &json!({ "at": chrono::Utc::now(), "error": e.to_string() })).await;
+                        healthy.remove(&p.id);
+                    }
+                    Ok(()) => {
+                        if healthy.insert(p.id.clone()) {
+                            let _ = db.set_setting(&status_key(&p.id), &Value::Null).await;
+                        }
+                    }
                 }
             }
             // Les pipelines qui ne sont plus planifiés ne gardent pas d'état.
             interval_last.retain(|id, _| pipelines.iter().any(|p| &p.id == id && p.enabled));
+            poll_last.retain(|id, _| pipelines.iter().any(|p| &p.id == id && p.enabled));
 
             if has_jira
                 && let Some(tracker) = jira_tracker(&db, &secrets).await {
@@ -81,6 +111,22 @@ pub fn spawn(db: Db, secrets: SecretStore, orch: Arc<Orchestrator>) {
         }
     });
     tokio::spawn(webhook_server(db2, secrets2, orch2));
+}
+
+/// Réglage où la dernière erreur du déclencheur d'un pipeline est notée, pour l'afficher dans le studio.
+pub fn status_key(pipeline_id: &str) -> String {
+    format!("trigger_status:{pipeline_id}")
+}
+
+/// Vrai une fois par [`POLL`] et par pipeline (et dès le premier passage).
+fn poll_due(last: &mut HashMap<String, Instant>, pipeline_id: &str) -> bool {
+    match last.get(pipeline_id) {
+        Some(at) if at.elapsed() < POLL => false,
+        _ => {
+            last.insert(pipeline_id.to_owned(), Instant::now());
+            true
+        }
+    }
 }
 
 async fn jira_tracker(db: &Db, secrets: &SecretStore) -> Option<JiraClient> {
@@ -269,31 +315,53 @@ async fn handle(mut stream: TcpStream, db: Db, secrets: SecretStore, orch: Arc<O
     if method != "POST" {
         return respond(&mut stream, "405 Method Not Allowed", json!({"error": "POST attendu"})).await;
     }
-    // Jeton obligatoire : sans jeton configuré, le webhook est fermé.
     let given = headers
         .get("x-agentforge-token")
         .cloned()
         .or_else(|| headers.get("authorization").and_then(|a| a.strip_prefix("Bearer ").map(str::to_owned)))
         .unwrap_or_default();
+    match fire_webhook(&db, &secrets, &orch, pipeline_id, &given, &body).await {
+        Ok(id) => respond(&mut stream, "202 Accepted", json!({"task_id": id})).await,
+        Err((code, error)) => {
+            let status = match code {
+                400 => "400 Bad Request",
+                401 => "401 Unauthorized",
+                404 => "404 Not Found",
+                413 => "413 Payload Too Large",
+                _ => "500 Internal Server Error",
+            };
+            respond(&mut stream, status, json!({"error": error})).await;
+        }
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    // Comparaison sans sortie anticipée, pour ne pas renseigner sur le jeton par le temps de réponse.
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Lance le pipeline `pipeline_id` avec le corps de la requête pour consigne et rend l'identifiant de l'exécution.
+/// En cas de refus : le code HTTP et le message. Sert au webhook local comme à celui du mode serveur.
+pub async fn fire_webhook(db: &Db, secrets: &SecretStore, orch: &Arc<Orchestrator>, pipeline_id: &str, given_token: &str, body: &[u8]) -> Result<String, (u16, String)> {
+    // Jeton obligatoire : sans jeton configuré, le webhook est fermé.
     let expected = secrets.get(WEBHOOK_SECRET).await.unwrap_or_default();
-    if expected.is_empty() || given != expected {
-        return respond(&mut stream, "401 Unauthorized", json!({"error": "jeton absent ou invalide"})).await;
+    if expected.is_empty() || !same(given_token.trim(), &expected) {
+        return Err((401, "jeton absent ou invalide".into()));
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err((413, "corps trop volumineux".into()));
     }
     let pipeline = match db.get_pipeline(pipeline_id).await {
         Ok(p) if p.enabled && matches!(Trigger::parse(&p.trigger), Trigger::Webhook {}) => p,
-        _ => return respond(&mut stream, "404 Not Found", json!({"error": "pipeline inconnu, inactif ou sans déclencheur webhook"})).await,
+        _ => return Err((404, "pipeline inconnu, inactif ou sans déclencheur webhook".into())),
     };
-    let input = String::from_utf8_lossy(&body).trim().to_owned();
+    let input = String::from_utf8_lossy(body).trim().to_owned();
     if input.is_empty() {
-        return respond(&mut stream, "400 Bad Request", json!({"error": "le corps de la requête (la consigne) est vide"})).await;
+        return Err((400, "le corps de la requête (la consigne) est vide".into()));
     }
     let title = format!("{} — webhook {}", pipeline.name, Local::now().format("%d/%m %H:%M"));
-    match orch.create_task(&pipeline.id, &title, None, &input).await {
-        Ok(task) => {
-            let id = task.id.clone();
-            start(&orch, task);
-            respond(&mut stream, "202 Accepted", json!({"task_id": id})).await;
-        }
-        Err(e) => respond(&mut stream, "500 Internal Server Error", json!({"error": e.to_string()})).await,
-    }
+    let task = orch.create_task(&pipeline.id, &title, None, &input).await.map_err(|e| (500, e.to_string()))?;
+    let id = task.id.clone();
+    start(orch, task);
+    Ok(id)
 }

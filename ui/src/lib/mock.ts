@@ -437,6 +437,9 @@ Tâche : $ARGUMENTS
     case 'mcp_test': return ['mcp__demo__lire', 'mcp__demo__chercher']
     case 'webhook_info': return { port: 4517, has_token: false }
     case 'webhook_token_generate': return 'jeton-de-demonstration-0123456789'
+    case 'trigger_status': return null
+    case 'trigger_slack_test': return `Le bot lit bien le canal ${a.channel as string}.`
+    case 'trigger_email_test': return `Connexion réussie à ${a.host as string} (dossier ${a.folder as string}, dernier message n° 42).`
     case 'task_cancel': return false
     case 'task_resume': return null
     case 'approvals_pending': return []

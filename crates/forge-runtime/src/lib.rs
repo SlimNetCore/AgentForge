@@ -1,7 +1,9 @@
 //! Moteur d'AgentForge, indépendant de toute interface : outils des agents (connecteurs, MCP, connaissance),
 //! orchestrateur et déclencheurs. L'application de bureau et le serveur `agentforge-server` s'appuient dessus.
 
+pub mod email;
 pub mod server;
+pub mod slack;
 pub mod telemetry;
 pub mod triggers;
 
