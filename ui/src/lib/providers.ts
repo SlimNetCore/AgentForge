@@ -6,3 +6,6 @@ export const PROVIDERS = [
   { value: 'openai' as const, label: 'OpenAI' },
   { value: 'ollama' as const, label: 'Ollama (local)' },
 ]
+
+/** Nom de modèle affiché : sans le préfixe « models/ » que Gemini ajoute à chaque identifiant. */
+export const modelLabel = (m: string) => (m.startsWith('models/') ? m.slice(7) : m)

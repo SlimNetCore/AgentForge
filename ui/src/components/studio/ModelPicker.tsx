@@ -5,6 +5,7 @@ import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, errorMessage } from '@/lib/api'
+import { modelLabel } from '@/lib/providers'
 import type { LlmProvider } from '@/lib/types'
 
 /**
@@ -39,7 +40,7 @@ export function ModelPicker({ provider, value, onChange }: { provider: LlmProvid
     <div className="grid gap-1">
       <div className="flex gap-2">
         {models && models.length > 0 ? (
-          <SimpleSelect value={value || null} onChange={onChange} placeholder="Choisir un modèle" options={options.map((m) => ({ value: m, label: m }))} />
+          <SimpleSelect value={value || null} onChange={onChange} placeholder="Choisir un modèle" options={options.map((m) => ({ value: m, label: modelLabel(m) }))} />
         ) : (
           <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Nom du modèle" />
         )}

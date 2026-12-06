@@ -446,7 +446,7 @@ Tâche : $ARGUMENTS
     case 'approval_decide': return true
     case 'decisions_recent': return Object.values(db.steps).flat().filter((x) => x.kind === 'decision').slice(-30).reverse()
     case 'task_steps': return db.steps[a.taskId as string] ?? []
-    case 'llm_models': return a.provider === 'anthropic' ? ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] : a.provider === 'openai' ? ['gpt-5', 'gpt-5-mini'] : ['qwen2.5-coder', 'llama3.1']
+    case 'llm_models': return a.provider === 'anthropic' ? ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] : a.provider === 'openai' ? ['gpt-5', 'gpt-5-mini'] : a.provider === 'gemini' ? ['models/gemini-3.5-flash', 'models/gemini-3.5-flash-lite-preview-06-17', 'models/gemini-3.5-pro-preview-tts', 'models/gemini-3.8-flash-native-audio-thinking-dialog'] : ['qwen2.5-coder', 'llama3.1']
     case 'task_messages': return db.messages[a.taskId as string] ?? []
     case 'dashboard_stats': {
       const ok = db.tasks.filter((t) => t.status === 'succeeded').length

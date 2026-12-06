@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
-import { PROVIDERS } from '@/lib/providers'
+import { modelLabel, PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentOptions, LlmProvider } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -150,7 +150,7 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
         <SimpleSelect
           value={opts.light_model ?? ''}
           onChange={(v) => save({ light_model: v || null })}
-          options={[{ value: '', label: `Le même que l’agent (${agent.model})` }, ...models.filter((m) => m !== agent.model).map((m) => ({ value: m, label: m }))]}
+          options={[{ value: '', label: `Le même que l’agent (${modelLabel(agent.model)})` }, ...models.filter((m) => m !== agent.model).map((m) => ({ value: m, label: modelLabel(m) }))]}
         />
         <p className="text-xs text-muted-foreground">Le plan initial et les résumés qui compactent un long historique sont des appels courts, sans outils : un modèle plus léger du même fournisseur les fait pour une fraction du prix. Le travail de l’agent, lui, reste sur son modèle.</p>
       </div>
@@ -167,7 +167,7 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
               value={opts.fallback_model ?? ''}
               onChange={(v) => save({ fallback_model: v || null })}
               placeholder="Choisir un modèle…"
-              options={fallbackModels.filter((m) => !(opts.fallback_provider === agent.provider && m === agent.model)).map((m) => ({ value: m, label: m }))}
+              options={fallbackModels.filter((m) => !(opts.fallback_provider === agent.provider && m === agent.model)).map((m) => ({ value: m, label: modelLabel(m) }))}
             />
           )}
         </div>
