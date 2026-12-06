@@ -8,6 +8,7 @@ members = [
     "crates/forge-connectors",
     "crates/forge-orchestrator",
     "crates/forge-serve",
+    "crates/forge-runtime",
     "src-tauri",
 ]
 
@@ -25,6 +26,7 @@ forge-skills = { path = "crates/forge-skills" }
 forge-rag = { path = "crates/forge-rag" }
 forge-connectors = { path = "crates/forge-connectors" }
 forge-orchestrator = { path = "crates/forge-orchestrator" }
+forge-runtime = { path = "crates/forge-runtime" }
 
 # Async / erreurs / logs
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "io-util", "net"] }

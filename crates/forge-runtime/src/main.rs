@@ -1,0 +1,68 @@
+//! `agentforge-server` : AgentForge sans interface, pour un serveur ou un conteneur.
+//!
+//! ```text
+//! agentforge-server [--data <dossier>] [--host 127.0.0.1] [--port 8788]
+//! ```
+//! Le dossier de données contient `agentforge.db` (la base de l'application de bureau, ou une de ses sauvegardes).
+//! Les planifications et les déclencheurs des pipelines tournent comme dans l'application ; l'API HTTP lance des
+//! pipelines et suit leurs exécutions. Variables : `AGENTFORGE_DATA`, `AGENTFORGE_HOST`, `PORT`, `AGENTFORGE_API_KEY`
+//! (exigée dès que le serveur écoute ailleurs que sur cette machine), les clés des modèles (`ANTHROPIC_API_KEY`,
+//! `OPENAI_API_KEY`…) et les jetons des connecteurs (`AGENTFORGE_SECRET_<CLÉ>`).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use forge_runtime::server::{is_loopback, router, ServerState};
+use forge_runtime::{triggers, Runtime};
+
+fn value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+async fn run() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("agentforge-server [--data <dossier>] [--host <adresse>] [--port <n>]");
+        println!("  Le dossier de données doit contenir agentforge.db (copie de la base de l'application de bureau).");
+        println!("  --host 0.0.0.0 rend le serveur joignable depuis le réseau : AGENTFORGE_API_KEY est alors obligatoire.");
+        return Ok(());
+    }
+    let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let data_dir = value(&args, "--data").or_else(|| env("AGENTFORGE_DATA")).map_or_else(|| PathBuf::from("data"), PathBuf::from);
+    let host = value(&args, "--host").or_else(|| env("AGENTFORGE_HOST")).unwrap_or_else(|| "127.0.0.1".into());
+    let port = value(&args, "--port").or_else(|| env("PORT")).and_then(|p| p.parse::<u16>().ok()).unwrap_or(8788);
+    let api_key = env("AGENTFORGE_API_KEY");
+    anyhow::ensure!(
+        api_key.is_some() || is_loopback(&host),
+        "AGENTFORGE_API_KEY est obligatoire quand le serveur écoute sur {host} : sans clé, n'importe qui sur le réseau pourrait lancer vos pipelines"
+    );
+
+    std::fs::create_dir_all(&data_dir).map_err(|e| anyhow::anyhow!("dossier de données inutilisable ({}) : {e}", data_dir.display()))?;
+    let runtime = Arc::new(Runtime::init(&data_dir).await?);
+    let (agents, pipelines) = runtime.db.content_counts().await?;
+    triggers::spawn(runtime.db.clone(), runtime.secrets.clone(), runtime.orchestrator.clone());
+
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|e| anyhow::anyhow!("impossible d'écouter sur {host}:{port} : {e}"))?;
+    println!("AgentForge (mode serveur) est prêt.");
+    println!("  Données      : {} — {agents} agent(s), {pipelines} pipeline(s)", data_dir.display());
+    if pipelines == 0 {
+        println!("  Aucun pipeline : arrêtez le serveur et copiez la base agentforge.db de l'application de bureau dans ce dossier.");
+    }
+    println!("  API          : http://{host}:{port}/api/health");
+    println!("  API protégée : {}", if api_key.is_some() { "oui (AGENTFORGE_API_KEY)" } else { "non — accessible uniquement depuis cette machine" });
+    axum::serve(listener, router(ServerState { runtime, api_key }))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    if let Err(e) = run().await {
+        eprintln!("Erreur : {e}");
+        std::process::exit(1);
+    }
+}

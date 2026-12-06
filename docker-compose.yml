@@ -1,0 +1,24 @@
+# AgentForge en mode serveur. Créez un fichier .env à côté de celui-ci (il n'est pas versionné) :
+#
+#   AGENTFORGE_API_KEY=une-longue-chaine-secrete
+#   ANTHROPIC_API_KEY=...
+#
+# puis : docker compose up -d --build
+services:
+  agentforge:
+    build: .
+    image: agentforge-server
+    restart: unless-stopped
+    ports:
+      # Joignable uniquement depuis cette machine ; retirez « 127.0.0.1: » pour l'ouvrir au réseau (derrière HTTPS).
+      - "127.0.0.1:8788:8788"
+    environment:
+      AGENTFORGE_API_KEY: ${AGENTFORGE_API_KEY:?definissez AGENTFORGE_API_KEY dans .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Jetons des connecteurs, au besoin : AGENTFORGE_SECRET_CONNECTOR_GITHUB, _GITLAB, _JIRA…
+      # Fuseau des planifications « à heure fixe ».
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      # Doit contenir agentforge.db (copie de la base de l'application de bureau).
+      - ./serveur-data:/data

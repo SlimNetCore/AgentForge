@@ -19,6 +19,7 @@ forge-skills.workspace = true
 forge-rag.workspace = true
 forge-connectors.workspace = true
 forge-orchestrator.workspace = true
+forge-runtime.workspace = true
 
 tauri = { version = "2", features = ["tray-icon"] }
 tokio.workspace = true

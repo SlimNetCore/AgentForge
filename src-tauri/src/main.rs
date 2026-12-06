@@ -12,7 +12,6 @@ use anyhow::Context;
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::AppState;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -29,9 +28,10 @@ fn main() -> anyhow::Result<()> {
             let data_dir = app.path().app_data_dir().context("app data dir")?;
             std::fs::create_dir_all(&data_dir).context("create app data dir")?;
             // `setup` est synchrone : on bloque ici une seule fois pour ouvrir la base.
-            let state = tauri::async_runtime::block_on(AppState::init(&data_dir))?;
+            let state = tauri::async_runtime::block_on(state::init(&data_dir))?;
             events::spawn_forwarder(app.handle().clone(), &state.bus);
-            triggers::spawn(state.db.clone(), state.secrets.clone(), state.orchestrator.clone());
+            // Les déclencheurs lancent des tâches Tokio : ils démarrent depuis le moteur d'exécution.
+            tauri::async_runtime::block_on(async { triggers::spawn(state.db.clone(), state.secrets.clone(), state.orchestrator.clone()) });
             let background_on = tauri::async_runtime::block_on(state.db.get_setting(background::SETTING)).ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
             background::set_hide_on_close(background_on);
             app.manage(state);

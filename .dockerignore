@@ -1,0 +1,7 @@
+target
+.git
+ui
+docs
+e2e-resultat
+**/node_modules
+*.stackdump

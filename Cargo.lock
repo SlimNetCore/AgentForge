@@ -52,6 +52,7 @@ dependencies = [
  "forge-db",
  "forge-orchestrator",
  "forge-rag",
+ "forge-runtime",
  "forge-skills",
  "serde",
  "serde_json",
@@ -1908,6 +1909,28 @@ dependencies = [
  "ts-rs",
  "windows",
  "zip",
+]
+
+[[package]]
+name = "forge-runtime"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "forge-connectors",
+ "forge-core",
+ "forge-db",
+ "forge-orchestrator",
+ "forge-rag",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

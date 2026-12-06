@@ -17,3 +17,6 @@ e2e-resultat/
 
 # Documentation construite (mdBook)
 docs/book/
+
+# Données du mode serveur (base copiée pour Docker)
+serveur-data/

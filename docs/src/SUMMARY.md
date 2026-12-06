@@ -14,6 +14,7 @@
 - [Skills, connaissance et connecteurs](skills-knowledge.md)
 - [Suivi, budget et évaluation](suivi.md)
 - [Export, import et sauvegardes](export-import.md)
+- [Le mode serveur (sans interface, Docker)](serveur.md)
 
 # Tutoriels
 

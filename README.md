@@ -38,6 +38,7 @@ Le workflow *Paquets* (`.github/workflows/release.yml`) construit les installeur
 | `crates/forge-orchestrator` | Moteur de pipelines, relations, harnais, outils de l'Assistant |
 | `crates/forge-db` | SQLite, migrations, versions |
 | `crates/forge-skills` / `forge-rag` / `forge-connectors` / `forge-serve` | Skills, connaissance, connecteurs, application autonome |
+| `crates/forge-runtime` | Moteur commun (outils, orchestrateur, déclencheurs) et serveur sans interface `agentforge-server` (voir `Dockerfile`) |
 | `src-tauri` | Application Tauri et commandes |
 | `ui` | Interface React/TypeScript |
 | `docs` | Documentation mdBook |
