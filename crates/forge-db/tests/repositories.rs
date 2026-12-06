@@ -203,3 +203,16 @@ async fn pipeline_versions_capture_restore_and_link_runs() {
     assert_eq!(db.restore_pipeline_snapshot(&p.id, &old).await.unwrap(), vec!["reviewer".to_owned()]);
     assert!(db.list_edges(&p.id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_starter_of_a_task_is_kept_by_id() {
+    let db = Db::open_in_memory().await.unwrap();
+    let task = db
+        .create_task(&Task { id: String::new(), pipeline_id: None, agent_id: None, title: "t".into(), external_ref: None, status: TaskStatus::Pending, input: serde_json::json!({}), output: None, error: None, created_at: Utc::now(), finished_at: None })
+        .await
+        .unwrap();
+    assert_eq!(db.task_started_user(&task.id).await.unwrap(), None, "lancée par un déclencheur : pas de lanceur");
+    db.set_task_started_user(&task.id, "u1").await.unwrap();
+    assert_eq!(db.task_started_user(&task.id).await.unwrap().as_deref(), Some("u1"));
+    assert_eq!(db.task_started_user("inconnue").await.unwrap(), None);
+}

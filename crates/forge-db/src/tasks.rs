@@ -33,6 +33,17 @@ impl Db {
         Ok(sqlx::query_scalar::<_, Option<String>>("SELECT started_by FROM tasks WHERE id = ?").bind(task_id).fetch_optional(self.pool()).await?.flatten())
     }
 
+    /// Note le compte (identifiant) du membre qui a lancé l'exécution.
+    pub async fn set_task_started_user(&self, task_id: &str, user_id: &str) -> DbResult<()> {
+        sqlx::query("UPDATE tasks SET started_user = ? WHERE id = ?").bind(user_id).bind(task_id).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// Compte du membre qui a lancé l'exécution ; `None` pour un déclencheur ou une clé d'API.
+    pub async fn task_started_user(&self, task_id: &str) -> DbResult<Option<String>> {
+        Ok(sqlx::query_scalar::<_, Option<String>>("SELECT started_user FROM tasks WHERE id = ?").bind(task_id).fetch_optional(self.pool()).await?.flatten())
+    }
+
     pub async fn create_task(&self, t: &Task) -> DbResult<Task> {
         let id = new_id();
         sqlx::query(
