@@ -1,6 +1,7 @@
 //! Conversations avec l'Assistant de la plateforme : sessions propres à chaque membre, tours enregistrés par le
 //! serveur (la page peut être fermée pendant que l'Assistant travaille).
 
+use forge_core::llm::{client_for, ChatMessage, ChatRequest};
 use forge_core::models::{Agent, LlmProvider, Task, TaskStatus};
 use forge_db::assistant::{AssistantSession, AssistantTurn};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,26 @@ pub struct ChangeView {
     pub entity_type: String,
 }
 
+/// Ce que consomme une conversation, et à quel point son contexte est plein.
+#[derive(Serialize)]
+pub struct SessionUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// `None` quand aucun tarif n'est réglé pour les modèles utilisés (et non 0).
+    pub cost_usd: Option<f64>,
+    pub context_tokens: u64,
+    pub context_limit: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct UsageLine {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    cost_usd: Option<f64>,
+}
+
 /// Résultat d'un retour en arrière : ce qui a été annulé, et ce qui a été laissé (avec la raison).
 #[derive(Serialize)]
 pub struct UndoReport {
@@ -46,20 +67,85 @@ pub struct UndoReport {
     pub skipped: Vec<String>,
 }
 
-/// Les messages sont rendus au modèle sous forme de conversation : les 24 derniers tours qui ne sont pas des
-/// erreurs, chacun coupé à 12 000 caractères.
-fn history_prompt(turns: &[AssistantTurn], message: &str) -> String {
-    let kept: Vec<&AssistantTurn> = turns.iter().filter(|t| !t.error).collect();
+/// Tours encore à envoyer tels quels : ni erreurs, ni déjà couverts par le résumé.
+fn live_turns(turns: &[AssistantTurn], summary_upto: i64) -> Vec<&AssistantTurn> {
+    turns.iter().filter(|t| !t.error && (summary_upto == 0 || t.seq > summary_upto)).collect()
+}
+
+/// Les messages sont rendus au modèle sous forme de conversation : le résumé des plus anciens tours s'il y en a un,
+/// puis les 24 derniers tours qui ne sont pas des erreurs, chacun coupé à 12 000 caractères.
+fn history_prompt(summary: &str, summary_upto: i64, turns: &[AssistantTurn], message: &str) -> String {
+    let kept = live_turns(turns, summary_upto);
     let mut input = String::new();
+    if !summary.trim().is_empty() {
+        input.push_str(&format!("# Résumé de la conversation avant\n{}\n\n", summary.trim()));
+    }
     if !kept.is_empty() {
         input.push_str("# Conversation jusqu'ici\n");
         for t in kept.iter().skip(kept.len().saturating_sub(24)) {
             input.push_str(&format!("[{}]\n{}\n\n", if t.role == "user" { "Utilisateur" } else { "Assistant" }, t.content.chars().take(12_000).collect::<String>()));
         }
+    }
+    if !kept.is_empty() || !summary.trim().is_empty() {
         input.push_str("# Nouveau message de l'utilisateur\n");
     }
     input.push_str(message.trim());
     input
+}
+
+/// Fenêtre de contexte du modèle, estimée par famille (aucune API ne la donne de façon fiable).
+fn context_limit(model: &str) -> u64 {
+    let m = model.to_ascii_lowercase();
+    if m.starts_with("claude") {
+        200_000
+    } else if m.starts_with("gemini") {
+        1_000_000
+    } else if m.starts_with("gpt") {
+        128_000
+    } else {
+        32_000
+    }
+}
+
+/// Estimation grossière : un jeton pour quatre caractères, arrondi au supérieur.
+fn estimate_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(4)
+}
+
+/// Taille estimée de ce que la prochaine consigne contiendrait : résumé et tours encore envoyés tels quels.
+fn context_tokens(summary: &str, turns: &[AssistantTurn], summary_upto: i64) -> u64 {
+    let kept = live_turns(turns, summary_upto);
+    estimate_tokens(summary) + kept.iter().skip(kept.len().saturating_sub(24)).map(|t| estimate_tokens(&t.content.chars().take(12_000).collect::<String>())).sum::<u64>()
+}
+
+/// Un résumé se justifie quand le contexte est plein à 70 % et qu'il y a de quoi résumer.
+fn needs_summary(used: u64, limit: u64, pending_turns: usize) -> bool {
+    used * 10 >= limit * 7 && pending_turns > 8
+}
+
+/// Résume des tours anciens (et le résumé précédent) avec le modèle de la conversation. `None` si le modèle échoue :
+/// l'historique reste alors tronqué comme avant.
+async fn summarize(state: &Runtime, provider: LlmProvider, model: &str, previous: &str, turns: &[&AssistantTurn]) -> Option<String> {
+    let mut text = String::new();
+    if !previous.trim().is_empty() {
+        text.push_str(&format!("Résumé précédent :\n{}\n\n", previous.trim()));
+    }
+    for t in turns {
+        text.push_str(&format!("[{}]\n{}\n\n", if t.role == "user" { "Utilisateur" } else { "Assistant" }, t.content.chars().take(4_000).collect::<String>()));
+    }
+    let llm = client_for(provider, &state.secrets).await.ok()?;
+    let req = ChatRequest {
+        model: model.to_owned(),
+        temperature: 0.0,
+        messages: vec![
+            ChatMessage::system("Tu résumes une conversation entre un utilisateur et l'Assistant d'AgentForge pour qu'elle puisse continuer sans les anciens messages. Garde : ce que l'utilisateur veut, les décisions prises, les noms exacts des agents, skills et pipelines créés ou modifiés, ce qui reste à faire. Pas de politesse, en français, 250 mots au plus."),
+            ChatMessage::user(text),
+        ],
+        tools: Vec::new(),
+    };
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(90), llm.chat(req)).await.ok()?.ok()?;
+    let out = resp.content.trim().to_owned();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Texte du tour de l'Assistant pour une tâche terminée, et s'il faut l'afficher comme une erreur.
@@ -230,6 +316,27 @@ async fn undo_one(state: &Runtime, c: &forge_db::assistant::AssistantChange) -> 
     }
 }
 
+pub async fn assistant_session_usage(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<SessionUsage> {
+    let session = state.db.assistant_session_get(&session_id, &owner_of(owner)).await?;
+    let turns = state.db.assistant_turns(&session.id).await?;
+    // Chaque tâche une seule fois : le tour en cours n'a pas encore de réponse enregistrée, un tour fini oui.
+    let mut tasks: Vec<String> = turns.iter().filter_map(|t| t.task_id.clone()).chain(session.running_task.clone()).collect();
+    tasks.sort();
+    tasks.dedup();
+    let (mut input, mut output, mut cost) = (0, 0, None::<f64>);
+    for task in &tasks {
+        for step in state.db.list_steps(task).await?.iter().filter(|s| s.kind == "usage") {
+            let Ok(u) = serde_json::from_str::<UsageLine>(&step.content) else { continue };
+            input += u.input_tokens;
+            output += u.output_tokens;
+            if let Some(c) = u.cost_usd {
+                cost = Some(cost.unwrap_or(0.0) + c);
+            }
+        }
+    }
+    Ok(SessionUsage { input_tokens: input, output_tokens: output, cost_usd: cost, context_tokens: context_tokens(&session.summary, &turns, session.summary_upto), context_limit: context_limit(&session.model) })
+}
+
 pub async fn assistant_session_delete(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<()> {
     let owner = owner_of(owner);
     // Supprimer la conversation arrête l'Assistant : sinon il continuerait à modifier agents et pipelines sans
@@ -269,7 +376,20 @@ pub async fn assistant_send(state: &Runtime, session_id: String, message: String
     }
     let provider: LlmProvider = serde_json::from_value(serde_json::Value::String(session.provider.clone())).map_err(|_| CommandError::Invalid("fournisseur de la session inconnu".into()))?;
     let turns = state.db.assistant_turns(&session.id).await?;
-    let input = history_prompt(&turns, &message);
+    // Contexte presque plein : les plus anciens tours sont résumés (une fois), les derniers restent tels quels.
+    let (mut summary, mut upto) = (session.summary.clone(), session.summary_upto);
+    let pending = live_turns(&turns, upto);
+    if needs_summary(context_tokens(&summary, &turns, upto), context_limit(&session.model), pending.len()) {
+        let old = &pending[..pending.len().saturating_sub(6)];
+        if let (Some(last), Some(text)) = (old.last(), summarize(state, provider, session.model.trim(), &summary, old).await) {
+            upto = last.seq;
+            if let Err(e) = state.db.assistant_session_set_summary(&session.id, &text, upto).await {
+                tracing::warn!(error = %e, "assistant summary not saved");
+            }
+            summary = text;
+        }
+    }
+    let input = history_prompt(&summary, upto, &turns, &message);
     state.db.assistant_turn_append(&session.id, "user", message.trim(), None, false).await?;
     if session.title.is_empty() {
         let title: String = message.trim().chars().take(60).collect();
@@ -339,11 +459,11 @@ mod tests {
 
     #[test]
     fn history_prompt_keeps_the_last_24_ok_turns_and_clips_long_ones() {
-        assert_eq!(history_prompt(&[], " bonjour "), "bonjour");
+        assert_eq!(history_prompt("", 0, &[], " bonjour "), "bonjour");
         let mut turns: Vec<_> = (0..30).map(|i| turn(if i % 2 == 0 { "user" } else { "assistant" }, &format!("tour {i}"), false)).collect();
         turns.push(turn("assistant", "ERREUR-A-IGNORER", true));
         turns.push(turn("user", &"x".repeat(20_000), false));
-        let p = history_prompt(&turns, "suite");
+        let p = history_prompt("", 0, &turns, "suite");
         assert!(p.starts_with("# Conversation jusqu'ici\n"));
         assert!(p.ends_with("# Nouveau message de l'utilisateur\nsuite"));
         assert!(!p.contains("ERREUR-A-IGNORER"));
@@ -763,6 +883,106 @@ mod tests {
         assert!(crate::commands::lab::ensure_may_answer(&rt, "sara", &id).await.is_ok());
         rt.human.answer(&id, "approve".into());
         let _ = asking.await;
+        Ok(())
+    }
+
+    #[test]
+    fn context_limit_follows_the_model_family() {
+        assert_eq!(context_limit("claude-sonnet-5-5"), 200_000);
+        assert_eq!(context_limit("gemini-3.5-flash"), 1_000_000);
+        assert_eq!(context_limit("gpt-5"), 128_000);
+        assert_eq!(context_limit("llama3"), 32_000);
+    }
+
+    #[test]
+    fn estimate_tokens_rounds_up() {
+        assert_eq!((estimate_tokens(""), estimate_tokens("abcd"), estimate_tokens("abcde")), (0, 1, 2));
+    }
+
+    fn numbered(n: i64, role: &str, content: &str) -> forge_db::assistant::AssistantTurn {
+        forge_db::assistant::AssistantTurn { seq: n, ..turn(role, content, false) }
+    }
+
+    #[test]
+    fn history_prompt_starts_from_the_summary_and_drops_covered_turns() {
+        let turns: Vec<_> = (1..=6).map(|i| numbered(i, if i % 2 == 1 { "user" } else { "assistant" }, &format!("tour {i}"))).collect();
+        let p = history_prompt("R", 4, &turns, "suite");
+        assert!(p.starts_with("# Résumé de la conversation avant
+R
+
+"), "{p}");
+        assert!(!p.contains("tour 4
+") && p.contains("tour 5
+") && p.contains("tour 6
+"), "{p}");
+        assert!(p.ends_with("# Nouveau message de l'utilisateur
+suite"));
+        // Sans tour après le résumé : le résumé suffit.
+        assert!(history_prompt("R", 6, &turns, "suite").starts_with("# Résumé de la conversation avant
+R"));
+    }
+
+    #[test]
+    fn a_summary_is_requested_only_when_the_context_is_nearly_full() {
+        assert!(!needs_summary(69_999, 100_000, 20), "sous 70 %");
+        assert!(!needs_summary(90_000, 100_000, 8), "trop peu de tours à résumer");
+        assert!(needs_summary(70_000, 100_000, 9));
+    }
+
+    #[test]
+    fn context_tokens_counts_the_summary_and_only_the_turns_after_it() {
+        let turns = vec![numbered(1, "user", &"a".repeat(400)), numbered(2, "assistant", &"b".repeat(400)), numbered(3, "user", &"c".repeat(40))];
+        assert_eq!(context_tokens("", &turns, 0), 100 + 100 + 10);
+        assert_eq!(context_tokens(&"s".repeat(80), &turns, 2), 20 + 10);
+    }
+
+    async fn new_task(rt: &Runtime) -> anyhow::Result<String> {
+        let t = rt.db.create_task(&forge_core::models::Task { id: String::new(), pipeline_id: None, agent_id: None, title: "Assistant".into(), external_ref: None, status: forge_core::models::TaskStatus::Succeeded, input: json!({}), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None }).await?;
+        Ok(t.id)
+    }
+
+    async fn usage_step(rt: &Runtime, task: &str, input: u64, output: u64, cost: Option<f64>) -> anyhow::Result<()> {
+        let content = json!({ "provider": "gemini", "model": "m", "input_tokens": input, "output_tokens": output, "cost_usd": cost }).to_string();
+        rt.db.append_step(&forge_core::models::AgentStep { id: forge_db::new_id(), task_id: task.into(), agent_id: "platform-assistant".into(), seq: 100_000, kind: "usage".into(), name: None, content, is_error: false, created_at: chrono::Utc::now() }).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn usage_adds_the_running_turn_and_counts_each_task_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (t1, t2, t3) = (new_task(&rt).await?, new_task(&rt).await?, new_task(&rt).await?);
+        usage_step(&rt, &t1, 100, 10, Some(0.5)).await?;
+        usage_step(&rt, &t1, 50, 5, None).await?;
+        usage_step(&rt, &t2, 1000, 100, None).await?;
+        finished_turn(&rt, &sid, &t1).await?;
+        rt.db.assistant_session_set_running(&sid, Some(&t2)).await?;
+        let u = dispatch(&rt, &local, "assistant_session_usage", json!({ "sessionId": sid }), None).await?;
+        assert_eq!((u["input_tokens"].as_u64(), u["output_tokens"].as_u64(), u["cost_usd"].as_f64()), (Some(1150), Some(115), Some(0.5)), "{u}");
+        // Le tour de t2 se termine : sa réponse est enregistrée, la tâche ne compte toujours qu'une fois.
+        finished_turn(&rt, &sid, &t2).await?;
+        let u = dispatch(&rt, &local, "assistant_session_usage", json!({ "sessionId": sid }), None).await?;
+        assert_eq!(u["input_tokens"].as_u64(), Some(1150), "{u}");
+        // Aucun tarif réglé : pas de coût (et non 0).
+        let sid2 = session_of(&rt, &local).await?;
+        usage_step(&rt, &t3, 10, 1, None).await?;
+        finished_turn(&rt, &sid2, &t3).await?;
+        let u = dispatch(&rt, &local, "assistant_session_usage", json!({ "sessionId": sid2 }), None).await?;
+        assert_eq!(u["cost_usd"], Value::Null, "{u}");
+        assert_eq!(u["context_limit"].as_u64(), Some(32_000));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_member_cannot_read_another_members_usage() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member("sara", Role::Editor), member("amine", Role::Editor));
+        let sid = session_of(&rt, &sara).await?;
+        let r = dispatch(&rt, &amine, "assistant_session_usage", json!({ "sessionId": sid, "owner": "sara" }), None).await;
+        assert!(matches!(r, Err(CommandError::Db(forge_db::DbError::NotFound { .. }))), "{r:?}");
         Ok(())
     }
 }
