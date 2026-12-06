@@ -60,6 +60,17 @@ pub async fn group_list(state: &Runtime) -> CommandResult<Vec<Value>> {
 }
 
 pub async fn group_delete(state: &Runtime, id: String) -> CommandResult<()> {
+    // Un pipeline sans aucun accès listé est ouvert à tous : supprimer son seul groupe l'ouvrirait en silence.
+    let mut only = Vec::new();
+    for pipeline in state.db.restricted_pipelines().await? {
+        let subjects = state.db.pipeline_access_get(&pipeline).await?;
+        if subjects.len() == 1 && subjects[0] == forge_db::access::Subject::Group(id.clone()) {
+            only.push(state.db.get_pipeline(&pipeline).await.map_or(pipeline, |p| p.name));
+        }
+    }
+    if !only.is_empty() {
+        return Err(CommandError::Invalid(format!("ce groupe est le seul accès de : {}. Ajoutez un autre membre ou groupe, ou ouvrez ces pipelines à tous, avant de le supprimer", only.join(", "))));
+    }
     Ok(state.db.group_delete(&id).await?)
 }
 

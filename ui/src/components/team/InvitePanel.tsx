@@ -26,7 +26,10 @@ export function InvitePanel() {
   const load = useCallback(() => void api.invitationList().then(setList).catch((e) => setError(errorMessage(e))), [])
   useEffect(load, [load])
 
+  const [busy, setBusy] = useState(false)
   const create = async () => {
+    if (busy) return
+    setBusy(true)
     setError(null)
     setCopied(false)
     try {
@@ -35,6 +38,8 @@ export function InvitePanel() {
       load()
     } catch (e) {
       setError(errorMessage(e))
+    } finally {
+      setBusy(false)
     }
   }
   const revoke = (id: string) =>
@@ -44,8 +49,12 @@ export function InvitePanel() {
       .catch((e) => setError(errorMessage(e)))
   const copy = async () => {
     if (!fresh) return
-    await navigator.clipboard.writeText(fresh.link).catch(() => undefined)
-    setCopied(true)
+    try {
+      await navigator.clipboard.writeText(fresh.link)
+      setCopied(true)
+    } catch {
+      setError('Copie impossible : sélectionnez le lien (cliquez dans le champ) et copiez-le à la main.')
+    }
   }
   const now = Date.now()
 
@@ -60,7 +69,7 @@ export function InvitePanel() {
         <div className="w-36">
           <SimpleSelect value={hours} options={VALIDITIES.map((v) => ({ value: String(v.hours), label: `Valable ${v.label}` }))} onChange={setHours} />
         </div>
-        <Button type="button" onClick={() => void create()}>
+        <Button type="button" disabled={busy} onClick={() => void create()}>
           Créer un lien
         </Button>
       </div>

@@ -1,7 +1,30 @@
-// Liens d'invitation : fabrication, lecture, état affiché. Le jeton vit dans la partie « # » du lien :
-// elle n'est jamais envoyée au serveur ni écrite dans ses journaux.
+// Liens d'invitation : fabrication, lecture, état affiché. Le jeton vit dans la partie « # » du lien (le navigateur
+// ne l'envoie pas avec la page) ; pour le vérifier, l'application le poste dans le corps d'une requête, jamais dans l'adresse.
 
 export const INVITE_KEY = 'agentforge.invite'
+
+const same = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
+
+/** Garde un lien collé, avec l'adresse d'où il vient : il ne servira à aucun autre espace. */
+export function storeInvite(address: string, token: string): void {
+  sessionStorage.setItem(INVITE_KEY, JSON.stringify({ address, token }))
+}
+
+/** Le jeton gardé pour cet espace, ou `null` (un jeton d'un autre espace est oublié). */
+export function storedInviteFor(address: string): string | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(INVITE_KEY) ?? 'null') as { address?: string; token?: string } | null
+    if (v?.address && v.token && same(v.address, address) && TOKEN.test(v.token)) return v.token
+  } catch {
+    // valeur illisible : oubliée ci-dessous
+  }
+  sessionStorage.removeItem(INVITE_KEY)
+  return null
+}
+
+export function forgetStoredInvite(): void {
+  sessionStorage.removeItem(INVITE_KEY)
+}
 
 export interface InvitationInfo {
   id: string

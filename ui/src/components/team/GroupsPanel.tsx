@@ -46,7 +46,7 @@ export function GroupsPanel() {
             <div className="flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate font-medium">{g.name}</span>
               <span className="text-xs text-muted-foreground">{g.members.length} membre(s)</span>
-              <Button size="sm" variant="ghost" onClick={() => window.confirm(`Supprimer le groupe « ${g.name} » ? Les pipelines qui lui étaient réservés ne le seront plus à ses membres.`) && void run(() => api.groupDelete(g.id))}>
+              <Button size="sm" variant="ghost" onClick={() => window.confirm(`Supprimer le groupe « ${g.name} » ? Si ses membres ont accès à des pipelines réservés, ils le perdent ; la suppression est refusée si ce groupe est le seul accès d'un pipeline.`) && void run(() => api.groupDelete(g.id))}>
                 Supprimer
               </Button>
             </div>

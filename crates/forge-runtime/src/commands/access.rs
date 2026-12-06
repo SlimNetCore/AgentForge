@@ -68,6 +68,26 @@ pub async fn guard(rt: &Runtime, caller: &Caller, cmd: &str, args: &Value) -> Co
     for id in args.get("pipelineIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
         check(id)?;
     }
+    // L'Assistant lit et modifie tous les pipelines sans connaître l'appelant : tant que des pipelines sont
+    // réservés à d'autres, il n'est pas ouvert à ce membre (aucun nom, aucun contenu ne peut en sortir).
+    let assistant = cmd == "assistant_send" || (cmd == "agent_test" && text(args, "/agent/id") == Some(forge_orchestrator::builder_tools::ASSISTANT_ID));
+    if assistant {
+        return Err(CommandError::Forbidden("l'Assistant est indisponible pour vous tant que des pipelines sont réservés à d'autres membres : demandez à un administrateur".into()));
+    }
+    // Réglages rattachés à un pipeline (« pipeline_params:<id> », « guardrails:<id> »…).
+    if matches!(cmd, "settings_get" | "settings_set") && let Some(key) = text(args, "/key") {
+        for part in key.split(':').skip(1) {
+            check(part)?;
+        }
+    }
+    // Un fichier de l'espace de travail lu par son chemin (« runs/<exécution>/… ») sans passer par l'exécution.
+    if cmd == "workspace_file" && let Some(path) = text(args, "/path") {
+        let normalized = path.replace('\\', "/");
+        let mut parts = normalized.split('/').filter(|s| !s.is_empty() && *s != ".");
+        if parts.next() == Some("runs") && let Some(task) = parts.next() {
+            child(rt, &hidden, PipelineChild::Task, task).await?;
+        }
+    }
     let id = text(args, "/id");
     match (cmd, id) {
         ("pipeline_detail" | "pipeline_delete" | "pipeline_exclusive_agents" | "pipeline_delete_full", Some(id)) => check(id)?,
@@ -103,11 +123,28 @@ async fn child(rt: &Runtime, hidden: &HashSet<String>, kind: PipelineChild, id: 
 const FILTERED: &[&str] = &["pipeline_list", "task_list", "approvals_pending", "human_pending", "decisions_recent", "audit_list", "pipeline_usage"];
 
 pub async fn filter_result(rt: &Runtime, caller: &Caller, cmd: &str, result: &mut Value) -> CommandResult<()> {
-    if !FILTERED.contains(&cmd) {
+    if !FILTERED.contains(&cmd) && cmd != "workspace_usage" {
         return Ok(());
     }
     let hidden = hidden(rt, caller).await?;
     if hidden.is_empty() {
+        return Ok(());
+    }
+    // Inventaire des fichiers : un objet dont la liste `runs` est triée comme les autres.
+    if cmd == "workspace_usage" {
+        let Some(runs) = result.get_mut("runs").and_then(Value::as_array_mut) else { return Ok(()) };
+        let mut keep = Vec::with_capacity(runs.len());
+        for run in runs.iter() {
+            let hides = match text(run, "/task_id") {
+                Some(task) => rt.db.pipeline_of(PipelineChild::Task, task).await?.is_some_and(|p| hidden.contains(&p)),
+                None => false,
+            };
+            keep.push(!hides);
+        }
+        let mut keep = keep.into_iter();
+        runs.retain(|_| keep.next().unwrap_or(true));
+        let total: u64 = runs.iter().filter_map(|r| r.get("bytes").and_then(Value::as_u64)).sum();
+        result["total_bytes"] = Value::from(total);
         return Ok(());
     }
     let Some(items) = result.as_array_mut() else { return Ok(()) };
@@ -157,8 +194,8 @@ pub async fn activity_page(rt: &Runtime, caller: &Caller, limit: Option<i64>, be
 
 /// Suit ce qu'un membre connecté peut voir, pour trier les événements du direct. Le résultat est recalculé
 /// régulièrement : un accès retiré ou donné prend effet en quelques secondes, sans reconnexion.
-pub struct Viewer<'a> {
-    caller: &'a Caller,
+pub struct Viewer {
+    caller: Caller,
     hidden: HashSet<String>,
     refreshed: Option<Instant>,
     tasks: HashMap<String, Option<String>>,
@@ -166,9 +203,9 @@ pub struct Viewer<'a> {
 
 const REFRESH: Duration = Duration::from_secs(5);
 
-impl<'a> Viewer<'a> {
-    pub fn new(caller: &'a Caller) -> Self {
-        Self { caller, hidden: HashSet::new(), refreshed: None, tasks: HashMap::new() }
+impl Viewer {
+    pub fn new(caller: &Caller) -> Self {
+        Self { caller: caller.clone(), hidden: HashSet::new(), refreshed: None, tasks: HashMap::new() }
     }
 
     async fn pipeline_of_task(&mut self, rt: &Runtime, task: &str) -> Option<String> {
@@ -184,13 +221,19 @@ impl<'a> Viewer<'a> {
         p
     }
 
+    /// Le rôle ou les droits ont pu changer depuis l'ouverture : on repart de l'identité à jour.
+    pub fn update(&mut self, caller: &Caller) {
+        self.caller = caller.clone();
+        self.refreshed = None;
+    }
+
     /// Cet événement peut-il être montré à ce membre ? En cas de doute (erreur de lecture), non.
     pub async fn sees(&mut self, rt: &Runtime, event: &BusEvent) -> bool {
-        if restricted(self.caller).is_none() {
+        if restricted(&self.caller).is_none() {
             return true;
         }
         if self.refreshed.is_none_or(|at| at.elapsed() > REFRESH) {
-            match hidden(rt, self.caller).await {
+            match hidden(rt, &self.caller).await {
                 Ok(h) => {
                     self.hidden = h;
                     self.refreshed = Some(Instant::now());
@@ -400,6 +443,63 @@ mod tests {
         assert_eq!(got, json!([{ "type": "user", "id": w.sara_id }]));
         let bad = dispatch(&w.rt, &w.admin, "pipeline_access_set", json!({ "pipelineId": w.secret, "subjects": [{ "type": "user", "id": "inconnu" }] }), None).await;
         assert!(matches!(bad, Err(CommandError::Invalid(_))), "un membre qui n'existe pas est refusé");
+    }
+
+    #[tokio::test]
+    async fn the_assistant_and_per_pipeline_settings_do_not_leak_a_restricted_pipeline() {
+        let w = world().await;
+        let r = dispatch(&w.rt, &w.bob, "assistant_send", json!({ "sessionId": "s", "message": "liste tout" }), None).await;
+        assert!(matches!(r, Err(CommandError::Forbidden(_))), "{r:?}");
+        let r = dispatch(&w.rt, &w.bob, "agent_test", json!({ "agent": { "id": forge_orchestrator::builder_tools::ASSISTANT_ID }, "input": "x" }), None).await;
+        assert!(matches!(r, Err(CommandError::Forbidden(_))), "{r:?}");
+        for cmd in ["settings_get", "settings_set"] {
+            for key in ["pipeline_params", "pipeline_goal", "guardrails", "eval"] {
+                let r = dispatch(&w.rt, &w.bob, cmd, json!({ "key": format!("{key}:{}", w.secret), "value": {} }), None).await;
+                assert!(not_found(r), "{cmd} {key}");
+            }
+        }
+        let open = dispatch(&w.rt, &w.bob, "settings_get", json!({ "key": format!("pipeline_params:{}", w.open) }), None).await;
+        assert!(open.is_ok(), "{open:?}");
+        let sara = dispatch(&w.rt, &w.sara, "settings_get", json!({ "key": format!("pipeline_params:{}", w.secret) }), None).await;
+        assert!(sara.is_ok(), "{sara:?}");
+    }
+
+    #[tokio::test]
+    async fn files_of_a_restricted_run_are_neither_listed_nor_readable_by_path() {
+        let w = world().await;
+        for path in [format!("runs/{}/out.txt", w.secret_task), format!("./runs\\{}\\out.txt", w.secret_task)] {
+            let r = dispatch(&w.rt, &w.bob, "workspace_file", json!({ "path": path }), None).await;
+            assert!(not_found(r), "{path}");
+        }
+        let mut usage = json!({ "runs_dir": "r", "total_bytes": 30, "runs": [{ "task_id": w.secret_task, "bytes": 10 }, { "task_id": w.open_task, "bytes": 20 }] });
+        filter_result(&w.rt, &w.bob, "workspace_usage", &mut usage).await.unwrap();
+        assert_eq!(usage["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(usage["runs"][0]["task_id"], json!(w.open_task));
+        assert_eq!(usage["total_bytes"], json!(20));
+    }
+
+    #[tokio::test]
+    async fn a_demoted_admin_stops_receiving_restricted_events_on_an_open_connection() {
+        let w = world().await;
+        let mut viewer = Viewer::new(&w.admin);
+        let finished = BusEvent::TaskFinished { task_id: w.secret_task.clone(), status: TaskStatus::Succeeded };
+        assert!(viewer.sees(&w.rt, &finished).await);
+        viewer.update(&w.bob);
+        assert!(!viewer.sees(&w.rt, &finished).await);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_only_group_of_a_pipeline_is_refused_instead_of_opening_it_to_everyone() {
+        let w = world().await;
+        let g = dispatch(&w.rt, &w.admin, "group_create", json!({ "name": "Direction" }), None).await.unwrap();
+        dispatch(&w.rt, &w.admin, "pipeline_access_set", json!({ "pipelineId": w.secret, "subjects": [{ "type": "group", "id": g["id"] }] }), None).await.unwrap();
+        let refused = dispatch(&w.rt, &w.admin, "group_delete", json!({ "id": g["id"] }), None).await;
+        assert!(matches!(refused, Err(CommandError::Invalid(_))), "{refused:?}");
+        assert!(not_found(dispatch(&w.rt, &w.bob, "pipeline_detail", json!({ "id": w.secret }), None).await), "toujours réservé");
+        // Avec un autre accès listé, la suppression passe.
+        dispatch(&w.rt, &w.admin, "pipeline_access_set", json!({ "pipelineId": w.secret, "subjects": [{ "type": "user", "id": w.sara_id }, { "type": "group", "id": g["id"] }] }), None).await.unwrap();
+        dispatch(&w.rt, &w.admin, "group_delete", json!({ "id": g["id"] }), None).await.unwrap();
+        assert!(not_found(dispatch(&w.rt, &w.bob, "pipeline_detail", json!({ "id": w.secret }), None).await));
     }
 
     #[tokio::test]

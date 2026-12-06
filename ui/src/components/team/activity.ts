@@ -26,7 +26,7 @@ const NATURE: Record<string, string> = {
 const ACTION: Record<string, string> = { create: 'a créé', update: 'a modifié', delete: 'a supprimé', save: 'a enregistré', import: 'a importé', restore: 'a restauré' }
 
 function subject(e: ActivityEntry): string {
-  const nature = NATURE[e.subject_type] ?? e.subject_type
+  const nature = NATURE[e.subject_type] ?? NATURE.other
   return e.subject_name ? `${nature} « ${e.subject_name} »` : nature
 }
 
@@ -50,6 +50,20 @@ export function describe(e: ActivityEntry): string {
     case 'task_resume': return `${who} a repris ${e.subject_name ? `une exécution de « ${e.subject_name} »` : 'une exécution'}`
     case 'approval_decide': return `${who} a répondu à une demande de validation${e.subject_name ? ` de « ${e.subject_name} »` : ''}`
     case 'human_answer': return `${who} a répondu à une question d'un agent`
+    case 'pipeline_delete':
+    case 'pipeline_delete_full': return `${who} a supprimé ${e.subject_name ? `le pipeline « ${e.subject_name} »` : 'un pipeline'}`
+    case 'pipeline_import_data': return `${who} a publié ${e.subject_name ? `le pipeline « ${e.subject_name} »` : 'un pipeline'} sur l'espace`
+    case 'edge_add': return `${who} a relié deux agents d'un pipeline`
+    case 'edge_update': return `${who} a modifié un lien d'un pipeline`
+    case 'edge_delete': return `${who} a retiré un lien d'un pipeline`
+    case 'pipeline_memory_add':
+    case 'pipeline_memory_update':
+    case 'pipeline_memory_delete':
+    case 'pipeline_memory_clear': return `${who} a modifié la mémoire d'un pipeline`
+    case 'agent_memory_add':
+    case 'agent_memory_update':
+    case 'agent_memory_delete':
+    case 'agent_memory_clear': return `${who} a modifié la mémoire d'un agent`
   }
   // Écritures : « <entité>_<verbe> » (agent_update, pipeline_create…).
   const verb = e.kind.slice(e.kind.lastIndexOf('_') + 1)

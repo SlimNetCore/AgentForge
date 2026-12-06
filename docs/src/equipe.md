@@ -67,10 +67,10 @@ Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses ses
 
 Paramètres → *Espace d'équipe* → *Invitations par lien* : choisissez le rôle (éditeur, opérateur ou lecteur — jamais administrateur : on le nomme depuis la liste des membres) et la durée (1, 7 ou 30 jours), puis *Créer un lien*.
 
-- **Ouvrez l'espace par son adresse publique** (celle en HTTPS de votre nom de domaine, pas `localhost`) avant de créer le lien : il reprend l'adresse par laquelle vous êtes connecté. Le jeton est dans la partie après le `#`, que le navigateur n'envoie pas au serveur.
+- **Ouvrez l'espace par son adresse publique** (celle en HTTPS de votre nom de domaine, pas `localhost`) avant de créer le lien : il reprend l'adresse par laquelle vous êtes connecté. Le jeton est dans la partie après le `#`, que le navigateur n'envoie pas avec la page ; pour le vérifier, l'application le poste dans le corps d'une requête (jamais dans l'adresse), donc il n'apparaît pas dans les journaux d'un proxy.
 - **Copiez le lien tout de suite** : il n'est affiché qu'une fois. Le serveur n'en garde qu'une empreinte et ne peut pas le retrouver.
 - La personne ouvre le lien (ou, dans l'application de bureau, le colle dans *Espace d'équipe* → *Rejoindre*), choisit son nom, son e-mail et son mot de passe : son compte est créé avec le rôle prévu et elle est connectée.
-- **Un lien ne sert qu'une fois.** Utilisé, expiré ou révoqué, il répond la même chose qu'un lien qui n'a jamais existé. Une adresse e-mail déjà prise ne consomme pas le lien. L'administrateur voit les invitations en attente et peut les *révoquer*.
+- **Un lien ne sert qu'une fois.** Utilisé, expiré ou révoqué, il répond la même chose qu'un lien qui n'a jamais existé. Une adresse e-mail déjà prise ne consomme pas le lien, et qui a déjà un compte peut choisir *J'ai déjà un compte : me connecter* sur la page d'arrivée. L'administrateur voit les invitations en attente et peut les *révoquer*.
 
 ### Groupes
 

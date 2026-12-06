@@ -129,6 +129,7 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   leave: () => {
     save(null)
+    sessionStorage.removeItem('agentforge.invite')
     window.location.href = window.location.pathname
   },
 }))

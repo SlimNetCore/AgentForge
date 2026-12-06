@@ -215,7 +215,7 @@ fn changed_id(entity: &str, args: &Value) -> Option<String> {
 pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sink: Option<Sink>) -> CommandResult<Value> {
     // Les conversations de l'Assistant ne regardent pas les collègues : rien n'est annoncé pour elles.
     // Une commande réservée aux administrateurs peut ne faire que lire (liste des membres, des invitations…) : rien à annoncer.
-    let reads = ["_list", "_get"].iter().any(|suffix| cmd.ends_with(suffix));
+    let reads = ["_list", "_get", "_export", "_test", "_preview"].iter().any(|suffix| cmd.ends_with(suffix)) || matches!(cmd, "backup_now" | "sandbox_status" | "pipeline_export_data");
     let writes = caller.team && !reads && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_") && !cmd.starts_with("kb_conv_");
     let entity = changed_entity(cmd);
     let known_id = if writes { changed_id(entity, &args) } else { None };

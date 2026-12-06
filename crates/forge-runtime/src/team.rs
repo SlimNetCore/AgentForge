@@ -248,10 +248,16 @@ fn admit_address(s: &ServerState, parts: &Parts) -> Result<(), ApiError> {
     }
 }
 
+/// Le jeton voyage dans le corps de la requête, jamais dans l'adresse : un proxy ne le journalise pas.
+#[derive(Deserialize)]
+struct InvitationToken {
+    token: String,
+}
+
 /// Ce que la page d'arrivée a besoin de savoir d'un lien : valable ou non, et le rôle proposé.
-async fn invitation_info(State(s): State<ServerState>, parts: Parts, UrlPath(token): UrlPath<String>) -> ApiResult<Value> {
+async fn invitation_info(State(s): State<ServerState>, parts: Parts, Json(b): Json<InvitationToken>) -> ApiResult<Value> {
     admit_address(&s, &parts)?;
-    Ok(Json(match s.runtime.db.invitation_get_valid(&auth::token_hash(token.trim())).await? {
+    Ok(Json(match s.runtime.db.invitation_get_valid(&auth::token_hash(b.token.trim())).await? {
         Some(i) => json!({ "valid": true, "role": i.role }),
         None => json!({ "valid": false }),
     }))
@@ -381,7 +387,7 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
         // Premier message jamais arrivé (réseau lent) : ce n'est pas un refus.
         _ => return close(socket, CLOSE_RETRY).await,
     };
-    let caller = match authenticate(&s, &token).await {
+    let mut caller = match authenticate(&s, &token).await {
         Ok(c) => c,
         Err(e) => return close(socket, close_code(&e)).await,
     };
@@ -430,7 +436,19 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                 Ok(sig) => {
                     let elsewhere = sig.pipeline.is_some() && sig.pipeline != my_pipeline;
                     if sig.from == me.1 || elsewhere { continue }
-                    let message = if sig.message["t"] == "peers" { with_me(sig.message) } else { sig.message };
+                    let mut message = if sig.message["t"] == "peers" { with_me(sig.message) } else { sig.message };
+                    // La présence ne dit pas où se trouve quelqu'un dans un pipeline que ce membre ne voit pas.
+                    if message["t"] == "peers" {
+                        let hidden = crate::commands::access::hidden(&s.runtime, &caller).await.unwrap_or_default();
+                        if !hidden.is_empty() && let Some(peers) = message["peers"].as_array_mut() {
+                            for p in peers {
+                                if p["pipeline"].as_str().is_some_and(|id| hidden.contains(id)) {
+                                    p["pipeline"] = Value::Null;
+                                    p["selected"] = Value::Null;
+                                }
+                            }
+                        }
+                    }
                     if socket.send(text(&message)).await.is_err() { break }
                 }
                 // Des annonces ont échappé à ce client : il reçoit la liste à jour.
@@ -445,7 +463,11 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
             }
             _ = recheck.tick() => {
                 match authenticate(&s, &token).await {
-                    Ok(c) => can_edit = c.allows(Permission::Edit),
+                    Ok(c) => {
+                        can_edit = c.allows(Permission::Edit);
+                        viewer.update(&c);
+                        caller = c;
+                    }
                     Err(e) => return close(socket, close_code(&e)).await,
                 }
             }
@@ -459,6 +481,9 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                         Ok(ClientMessage::Presence { .. }) if !announces.allow(last_heard, MAX_ANNOUNCES_PER_SEC) => {}
                         Ok(ClientMessage::Cursor { .. } | ClientMessage::Drag { .. }) if !moves.allow(last_heard, MAX_MOVES_PER_SEC) => {}
                         Ok(ClientMessage::Presence { view, pipeline, selected }) => {
+                            // S'annoncer sur un pipeline qu'on ne voit pas ne donne ni curseurs ni glissements.
+                            let hidden = crate::commands::access::hidden(&s.runtime, &caller).await.unwrap_or_default();
+                            let (pipeline, selected) = if pipeline.as_ref().is_some_and(|p| hidden.contains(p)) { (&None, &None) } else { (pipeline, selected) };
                             my_pipeline.clone_from(pipeline);
                             s.presence.update(me.1, view.clone(), pipeline.clone(), selected.clone());
                         }
@@ -514,7 +539,7 @@ pub fn routes() -> Router<ServerState> {
         .route("/api/team/setup", post(setup))
         .route("/api/team/login", post(login))
         .route("/api/team/logout", post(logout))
-        .route("/api/team/invitation/{token}", get(invitation_info))
+        .route("/api/team/invitation", post(invitation_info))
         .route("/api/team/join", post(join))
         .route("/api/team/me", get(me))
         .route("/api/rpc/{cmd}", post(rpc))
@@ -823,7 +848,7 @@ mod tests {
         let made: Value = http.post(format!("{base}/api/rpc/invitation_create")).bearer_auth(&admin).json(&json!({ "role": "operator", "hours": null })).send().await.unwrap().json().await.unwrap();
         let token = made["token"].as_str().unwrap().to_owned();
         assert!(token.len() >= 64, "au moins 32 octets, en hexadécimal");
-        let seen: Value = http.get(format!("{base}/api/team/invitation/{token}")).send().await.unwrap().json().await.unwrap();
+        let seen: Value = http.post(format!("{base}/api/team/invitation")).json(&json!({ "token": token })).send().await.unwrap().json().await.unwrap();
         assert_eq!((seen["valid"].as_bool(), seen["role"].as_str()), (Some(true), Some("operator")));
         let joined = http.post(format!("{base}/api/team/join")).json(&join_body(&token, "amine@exemple.dz")).send().await.unwrap();
         assert_eq!(joined.status(), 200);
@@ -863,7 +888,7 @@ mod tests {
         let revoked = made["token"].as_str().unwrap();
         let mut answers = Vec::new();
         for token in ["perimee", revoked, "inconnue"] {
-            let seen = http.get(format!("{base}/api/team/invitation/{token}")).send().await.unwrap();
+            let seen = http.post(format!("{base}/api/team/invitation")).json(&json!({ "token": token })).send().await.unwrap();
             let status = seen.status();
             let joined = http.post(format!("{base}/api/team/join")).json(&join_body(token, "x@exemple.dz")).send().await.unwrap();
             answers.push((status, seen.text().await.unwrap(), joined.status(), joined.text().await.unwrap()));
@@ -908,7 +933,7 @@ mod tests {
             statuses.push(http.post(format!("{base}/api/team/join")).json(&join_body(&format!("jeton-{n}"), "x@exemple.dz")).send().await.unwrap().status().as_u16());
         }
         assert!(statuses.contains(&404) && statuses.contains(&429), "{statuses:?}");
-        assert_eq!(http.get(format!("{base}/api/team/invitation/jeton-1")).send().await.unwrap().status(), 429, "la consultation partage le plafond de l'adresse");
+        assert_eq!(http.post(format!("{base}/api/team/invitation")).json(&json!({ "token": "jeton-1" })).send().await.unwrap().status(), 429, "la consultation partage le plafond de l'adresse");
     }
 
     /// Un espace avec un pipeline « Secret » réservé à Sara, un pipeline « Ouvert », une exécution de chacun.

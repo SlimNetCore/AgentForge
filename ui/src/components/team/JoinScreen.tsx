@@ -9,7 +9,7 @@ import { errorMessage } from '@/lib/api'
 import { teamRequest } from '@/lib/transport'
 import { canLeave, ROLE_LABELS, useSession, type TeamRole, type TeamUser } from '@/stores/session'
 
-import { INVITE_KEY, tokenFromHash } from './invite'
+import { forgetStoredInvite, storedInviteFor, tokenFromHash } from './invite'
 
 interface Info {
   team: boolean
@@ -30,7 +30,7 @@ export function JoinScreen() {
   const [busy, setBusy] = useState(false)
   const [form, setForm] = useState({ token: '', name: '', email: '', password: '' })
   // Lien d'invitation : dans le fragment de l'adresse (page du serveur) ou collé dans l'application de bureau.
-  const [inviteToken] = useState(() => tokenFromHash(window.location.hash) ?? sessionStorage.getItem(INVITE_KEY))
+  const [inviteToken] = useState(() => tokenFromHash(window.location.hash) ?? storedInviteFor(serverUrl))
   const [invite, setInvite] = useState<{ role: string } | 'invalid' | null>(null)
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }))
 
@@ -47,7 +47,7 @@ export function JoinScreen() {
   useEffect(() => {
     if (!inviteToken) return
     let alive = true
-    teamRequest<{ valid: boolean; role?: string }>(serverUrl, `/api/team/invitation/${inviteToken}`)
+    teamRequest<{ valid: boolean; role?: string }>(serverUrl, '/api/team/invitation', { token: inviteToken })
       .then((i) => alive && setInvite(i.valid && i.role ? { role: i.role } : 'invalid'))
       .catch(() => alive && setInvite('invalid'))
     return () => {
@@ -55,10 +55,11 @@ export function JoinScreen() {
     }
   }, [serverUrl, inviteToken])
 
+  const [haveAccount, setHaveAccount] = useState(false)
   const setup = info?.needs_setup === true
-  const inviting = !setup && invite !== null && invite !== 'invalid'
+  const inviting = !setup && !haveAccount && invite !== null && invite !== 'invalid'
   const forgetInvite = () => {
-    sessionStorage.removeItem(INVITE_KEY)
+    forgetStoredInvite()
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search)
   }
   const submit = async (e: FormEvent) => {
@@ -125,6 +126,11 @@ export function JoinScreen() {
             <Button type="submit" disabled={busy || !info}>
               {busy ? 'Un instant…' : setup ? 'Créer le compte administrateur' : inviting ? 'Créer mon compte' : 'Se connecter'}
             </Button>
+            {!setup && invite !== null && invite !== 'invalid' && (
+              <Button type="button" variant="link" className="h-auto justify-start p-0 text-xs" onClick={() => setHaveAccount((v) => !v)}>
+                {haveAccount ? 'Créer mon compte avec ce lien' : 'J’ai déjà un compte : me connecter'}
+              </Button>
+            )}
             {canLeave() && (
               <Button type="button" variant="ghost" onClick={leave}>
                 Revenir au mode local

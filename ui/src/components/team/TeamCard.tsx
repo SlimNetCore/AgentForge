@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { GroupsPanel } from './GroupsPanel'
-import { INVITE_KEY, parseInvite } from './invite'
+import { parseInvite, storeInvite } from './invite'
 import { PublishDialog } from './PublishDialog'
 import { InvitePanel } from './InvitePanel'
 import { Badge } from '@/components/ui/badge'
@@ -37,7 +37,7 @@ function JoinCard() {
     try {
       const info = await teamRequest<{ team?: boolean }>(address, '/api/team/info')
       if (!info?.team) throw 'Cette adresse ne répond pas comme un espace d’équipe AgentForge.'
-      if (pasted) sessionStorage.setItem(INVITE_KEY, pasted.token)
+      if (pasted) storeInvite(address, pasted.token)
       join(address)
     } catch (err) {
       setError(errorMessage(err))
