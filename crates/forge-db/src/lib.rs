@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod audit;
 pub mod error;
 pub mod insights;
+pub mod access;
 pub mod activity;
 pub mod kb_conversations;
 pub mod knowledge;
