@@ -640,6 +640,7 @@ async fn non_ai_nodes_transform_branch_and_skip_the_other_side() {
         auto_approve_skills: false,
         bus: None,
         human: None,
+        personal: None,
     };
     let orch = Orchestrator::new(db.clone(), Arc::new(executor), MessageBus::default(), 2);
     let task = orch.create_task(&p.id, "t", None, "Durand").await.unwrap();
@@ -707,6 +708,7 @@ async fn subpipeline_node_runs_another_pipeline_as_one_step() {
         auto_approve_skills: false,
         bus: None,
         human: None,
+        personal: None,
     };
     let orch = Orchestrator::new(db.clone(), Arc::new(executor), MessageBus::default(), 1);
     let done = tokio::time::timeout(Duration::from_secs(10), orch.run_pipeline(&parent.id, "t", None, "X")).await.expect("pas de blocage sur la limite d'exécutions").unwrap();
@@ -722,4 +724,70 @@ async fn subpipeline_node_runs_another_pipeline_as_one_step() {
     let refused = orch.run_pipeline(&looping.id, "t", None, "X").await.unwrap();
     assert_eq!(refused.status, TaskStatus::Failed);
     assert!(refused.error.unwrap_or_default().contains("boucle de sous-pipelines"));
+}
+
+/// Client factice rendu par la jonction « abonnement personnel » : répond toujours la même chose.
+struct Canned(&'static str);
+#[async_trait]
+impl forge_core::llm::LlmClient for Canned {
+    async fn chat(&self, _req: forge_core::llm::ChatRequest) -> forge_core::CoreResult<forge_core::llm::ChatResponse> {
+        Ok(forge_core::llm::ChatResponse { content: self.0.to_owned(), tool_calls: vec![] })
+    }
+}
+
+struct Personal {
+    answer: Result<&'static str, &'static str>,
+    asked: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl PersonalLlm for Personal {
+    async fn client(&self, task_id: &str) -> Result<Box<dyn forge_core::llm::LlmClient>, String> {
+        self.asked.lock().unwrap().push(task_id.to_owned());
+        self.answer.map(|a| Box::new(Canned(a)) as Box<dyn forge_core::llm::LlmClient>).map_err(str::to_owned)
+    }
+}
+
+async fn run_one_agent(provider: LlmProvider, personal: Arc<Personal>) -> (Task, Arc<Personal>) {
+    let db = Db::open_in_memory().await.unwrap();
+    let p = pipeline(&db, json!({})).await;
+    let mut a = agent(&db, "Solo").await;
+    a.provider = provider;
+    db.update_agent(&a).await.unwrap();
+    db.add_pipeline_agent(&p.id, &a.id).await.unwrap();
+    let executor = LlmAgentExecutor {
+        db: db.clone(),
+        secrets: forge_core::secrets::SecretStore::new(),
+        tools: forge_core::runtime::ToolRegistry::new(),
+        tool_provider: None,
+        skills_dir: None,
+        auto_approve_skills: false,
+        bus: None,
+        human: None,
+        personal: Some(personal.clone()),
+    };
+    let orch = Orchestrator::new(db.clone(), Arc::new(executor), MessageBus::default(), 2);
+    let task = orch.create_task(&p.id, "t", None, "Durand").await.unwrap();
+    let _ = orch.execute_task(&task).await;
+    (db.get_task(&task.id).await.unwrap(), personal)
+}
+
+#[tokio::test]
+async fn a_subscription_agent_runs_on_the_client_the_personal_hook_gives() {
+    let (done, personal) = run_one_agent(LlmProvider::ClaudeCode, Arc::new(Personal { answer: Ok("réponse personnelle"), asked: Mutex::default() })).await;
+    assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+    assert!(done.output.unwrap().to_string().contains("réponse personnelle"));
+    assert_eq!(personal.asked.lock().unwrap().as_slice(), [done.id], "la jonction reçoit l'identifiant de l'exécution");
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_personal_hook_reaches_the_run_unchanged_and_never_falls_back() {
+    let (done, _) = run_one_agent(LlmProvider::ClaudeCode, Arc::new(Personal { answer: Err("Aucun abonnement disponible pour cette exécution"), asked: Mutex::default() })).await;
+    assert_eq!(done.status, TaskStatus::Failed);
+    assert!(done.error.unwrap_or_default().contains("Aucun abonnement disponible pour cette exécution"));
+}
+
+#[tokio::test]
+async fn other_providers_never_ask_the_personal_hook() {
+    let (_, personal) = run_one_agent(LlmProvider::Ollama, Arc::new(Personal { answer: Ok("x"), asked: Mutex::default() })).await;
+    assert!(personal.asked.lock().unwrap().is_empty());
 }

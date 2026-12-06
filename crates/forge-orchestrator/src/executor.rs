@@ -278,6 +278,14 @@ pub trait AgentExecutor: Send + Sync {
     async fn execute(&self, req: AgentRequest) -> OrchestratorResult<String>;
 }
 
+/// Client du modèle pour les agents « abonnement personnel » (Claude Code) : sur un espace d'équipe, c'est l'abonnement
+/// du membre qui a lancé l'exécution, relayé par son application. Une erreur est rendue telle quelle à l'agent :
+/// il n'y a jamais de repli sur un autre abonnement ni sur un autre fournisseur.
+#[async_trait]
+pub trait PersonalLlm: Send + Sync {
+    async fn client(&self, task_id: &str) -> Result<Box<dyn forge_core::llm::LlmClient>, String>;
+}
+
 /// Exécuteur de production : client LLM de l'agent + skills approuvés + outils + auto-apprentissage.
 #[derive(Clone)]
 pub struct LlmAgentExecutor {
@@ -294,6 +302,8 @@ pub struct LlmAgentExecutor {
     pub bus: Option<MessageBus>,
     /// Si défini, les agents peuvent poser des questions et demander confirmation à un humain.
     pub human: Option<std::sync::Arc<crate::human::HumanGate>>,
+    /// Si défini, remplace le CLI local pour les agents « Claude Code (abonnement) » (espace d'équipe).
+    pub personal: Option<std::sync::Arc<dyn PersonalLlm>>,
 }
 
 #[async_trait]
@@ -474,12 +484,17 @@ impl LlmAgentExecutor {
     /// Une tentative d'exécution de l'agent.
     async fn run_once(&self, req: &AgentRequest, depth: u32, opts: &AgentOptions) -> OrchestratorResult<String> {
         let agent = &req.agent;
-        let api_key = match self.secrets.get(&llm_key(agent.provider.as_str())).await {
-            Ok(k) => Some(k),
-            Err(CoreError::SecretNotFound(_)) if matches!(agent.provider, LlmProvider::Ollama | LlmProvider::ClaudeCode) => None,
-            Err(e) => return Err(e.into()),
+        let llm: Box<dyn forge_core::llm::LlmClient> = match (&self.personal, agent.provider) {
+            (Some(personal), LlmProvider::ClaudeCode) => personal.client(&req.task_id).await.map_err(|message| OrchestratorError::Agent { agent: agent.name.clone(), message })?,
+            _ => {
+                let api_key = match self.secrets.get(&llm_key(agent.provider.as_str())).await {
+                    Ok(k) => Some(k),
+                    Err(CoreError::SecretNotFound(_)) if matches!(agent.provider, LlmProvider::Ollama | LlmProvider::ClaudeCode) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                build_client(agent.provider, api_key, None)
+            }
         };
-        let llm = build_client(agent.provider, api_key, None);
 
         let skills = self.db.skills_for_agent(&agent.id).await?;
         let base_tools = match &self.tool_provider {

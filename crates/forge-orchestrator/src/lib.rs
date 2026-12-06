@@ -20,7 +20,7 @@ pub use human::{HumanGate, HumanRequest};
 pub use engine::{HumanDecision, Orchestrator, PendingApproval, ORCHESTRATOR_ID, ORCHESTRATOR_NAME};
 pub use error::{OrchestratorError, OrchestratorResult};
 pub use events::{BusEvent, MessageBus};
-pub use executor::{AgentExecutor, AgentRequest, LlmAgentExecutor, ToolProvider};
+pub use executor::{AgentExecutor, AgentRequest, LlmAgentExecutor, PersonalLlm, ToolProvider};
 pub use builder_tools::{ASSISTANT_ID, ASSISTANT_NAME, ASSISTANT_PROMPT};
 pub use graph::PipelineGraph;
 pub use nodes::result_text;

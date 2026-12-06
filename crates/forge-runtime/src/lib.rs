@@ -385,6 +385,7 @@ impl Runtime {
             auto_approve_skills,
             bus: Some(bus.clone()),
             human: Some(human.clone()),
+            personal: None,
         };
         // Observabilité : chaque exécution terminée part vers le collecteur OpenTelemetry, s'il est configuré.
         telemetry::spawn(db.clone(), secrets.clone(), &bus);

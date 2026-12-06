@@ -179,6 +179,7 @@ async fn real_model_writes_corrects_and_builds_an_illustrated_pdf() {
         auto_approve_skills: false,
         bus: Some(bus.clone()),
         human: None,
+        personal: None,
     };
     let orch = Orchestrator::new(db.clone(), Arc::new(executor), bus, 2);
 
@@ -286,6 +287,7 @@ async fn real_supervisor_asks_delegates_and_waits_for_confirmation() {
         auto_approve_skills: false,
         bus: Some(bus.clone()),
         human: Some(gate.clone()),
+        personal: None,
     };
     let orch = Orchestrator::new(db.clone(), Arc::new(executor), bus, 2);
 
