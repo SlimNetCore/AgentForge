@@ -18,7 +18,7 @@ import { ActionCard } from './ActionCard'
 import { ApprovalCard } from './ApprovalCard'
 import { approvalsFor, type AssistantMode } from './approvals'
 import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
-import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, type Mention, type Trigger } from './composer'
+import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, parseCommand, type Mention, type Trigger } from './composer'
 import { MentionMenu } from './MentionMenu'
 import { StatusBar } from './StatusBar'
 import { importLegacyConversation, loadPrefs, savePrefs, type Prefs } from './legacy'
@@ -328,11 +328,9 @@ export function AssistantView() {
     // Éléments joints : seuls ceux dont le nom est encore dans le texte. Les messages mis en file ou suggérés n'en ont pas.
     const attached = override === undefined ? mentions.filter((m) => message.includes(`@${m.label}`)) : []
     if (override === undefined) {
-      const cmd = /^\/(\S+)\s*([\s\S]*)$/.exec(message)
+      const cmd = parseCommand(message)
       if (cmd) {
-        const known = COMMANDS.find((c) => c.name === cmd[1])
-        if (!known) return setError(`Commande inconnue : /${cmd[1]}. Commandes : ${COMMANDS.map((c) => `/${c.name}`).join(', ')}.`)
-        const r = commandMessage(known, attached, cmd[2])
+        const r = commandMessage(cmd.command, attached, cmd.arg)
         if (!r.ok) return setError(r.help)
         message = r.text
       }
@@ -351,6 +349,9 @@ export function AssistantView() {
         setSession(current)
         patchPrefs({ active: current.id })
       }
+      // Le message s'affiche tout de suite ; le serveur peut mettre du temps à préparer résumé et pièces jointes.
+      const shown: AssistantTurn = { id: `envoi-${Date.now()}`, session_id: current.id, seq: 0, role: 'user', content: message, task_id: null, error: false, undone: false, changes: 0, created_at: new Date().toISOString() }
+      setTurns((t) => [...t, shown])
       await api.assistantSend(current.id, message, attached)
       const got = await api.assistantSessionGet(current.id)
       setSession(got.session)
@@ -358,6 +359,7 @@ export function AssistantView() {
       void refreshList()
     } catch (e) {
       setError(errorMessage(e))
+      if (session?.id) void api.assistantSessionGet(session.id).then((g) => setTurns(g.turns)).catch(() => undefined)
       // Le message n'est pas perdu : il revient dans la zone de saisie.
       setText((t) => (t.trim() ? `${t}
 ${message}` : message))

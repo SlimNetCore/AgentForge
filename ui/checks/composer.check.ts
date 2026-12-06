@@ -2,7 +2,7 @@
 //   node --experimental-strip-types ui/checks/composer.check.ts
 import assert from 'node:assert/strict'
 
-import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention } from '../src/components/assistant/composer.ts'
+import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, parseCommand } from '../src/components/assistant/composer.ts'
 
 // Déclencheurs : @ n'importe où après un espace, / seulement en tout début.
 assert.deepEqual(detectTrigger('Regarde @rev', 12), { kind: '@', query: 'rev', start: 8 })
@@ -36,3 +36,7 @@ assert.ok(commandMessage(nouveau, [], 'trier mes mails').ok)
 const audit = COMMANDS.find((c) => c.name === 'auditer')!
 assert.ok(commandMessage(audit, [], '').ok, 'auditer fonctionne sans mention (tous les pipelines)')
 console.log('composer : vérifié')
+
+assert.equal(parseCommand('/etc/hosts est-il modifié ?'), null, 'un chemin n’est pas une commande')
+assert.equal(parseCommand('/expliquer @Revue')?.command.name, 'expliquer')
+assert.equal(parseCommand('/nouveau  trier mes mails')?.arg, 'trier mes mails')

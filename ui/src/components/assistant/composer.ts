@@ -73,3 +73,10 @@ export function commandMessage(cmd: Command, mentions: Mention[], arg: string): 
       return { ok: true, text: `Audite ${target ? `« ${target.label} »` : 'tous mes pipelines'} : modèles choisis, limites d'itérations, boucles sans condition d'arrêt, outils trop larges. Donne les risques de coût et de robustesse, classés.` }
   }
 }
+
+/** `/nom reste` : la commande connue qu'il désigne, sinon `null` (un chemin comme `/etc/hosts` reste un message ordinaire). */
+export function parseCommand(message: string): { command: Command; arg: string } | null {
+  const m = /^\/(\S+)\s*([\s\S]*)$/.exec(message.trim())
+  const command = m ? COMMANDS.find((c) => c.name === m[1]) : undefined
+  return m && command ? { command, arg: m[2] } : null
+}
