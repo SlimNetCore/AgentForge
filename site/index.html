@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentForge — Des équipes d'agents IA, dessinées et pilotées</title>
+<meta name="description" content="AgentForge : concevez visuellement des équipes d'agents IA, reliez-les, suivez chaque exécution en direct. Application de bureau et espace d'équipe.">
+<meta name="theme-color" content="#111111">
+<meta property="og:title" content="AgentForge — Des équipes d'agents IA, dessinées et pilotées"><meta property="og:description" content="AgentForge : concevez visuellement des équipes d'agents IA, reliez-les, suivez chaque exécution en direct. Application de bureau et espace d'équipe."><meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script>try{var t=localStorage.getItem('af-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html" aria-label="AgentForge, accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><g stroke="var(--bg)" stroke-width="2" fill="none" stroke-linecap="round"><path d="M9 16h6m0 0 6-7m-6 7 6 7"/></g><circle cx="9" cy="16" r="3.2" fill="var(--bg)"/><circle cx="22" cy="9" r="3.2" fill="#f47230"/><circle cx="22" cy="23" r="3.2" fill="#9887ef"/></svg>AgentForge</a>
+  <nav class="nav" id="nav" aria-label="Navigation principale"><a href="index.html" aria-current="page">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">GitHub</a></nav>
+  <button class="icon-btn" id="theme-btn" type="button" aria-label="Changer de thème"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div></header>
+<main id="main">
+
+<section class="hero"><div class="wrap">
+ <div class="hero-grid">
+  <div>
+   <span class="eyebrow">Plateforme de pipelines d'agents IA</span>
+   <h1>Orchestrez des équipes d'agents. Pas des prompts.</h1>
+   <p class="lead">Dessinez vos agents sur un canevas, reliez-les par délégation, revue, boucle ou approbation humaine, choisissez le modèle de chacun, puis suivez chaque exécution en direct.</p>
+   <div class="cta"><a class="btn primary" href="telecharger.html">Télécharger</a><a class="btn" href="fonctionnalites.html">Découvrir les fonctionnalités</a></div>
+   <div class="badges"><span class="badge">Windows · Linux · macOS</span><span class="badge">OpenAI · Anthropic · Gemini · Ollama</span><span class="badge">Rust + Tauri</span></div>
+  </div>
+  <div><svg class="graph" viewBox="0 0 580 400" role="img" aria-label="Schéma d'un pipeline : Alice délègue à Dev Rust et, en parallèle, à QA ; Dev Rust est relu par Reviewer ; QA attend une approbation humaine.">
+<path class="edge c-blue" d="M160 200 C 200 200, 190 100, 230 100"/>
+<path class="edge c-violet" d="M160 200 C 200 200, 190 300, 230 300"/>
+<path class="edge c-amber" d="M380 100 L430 100"/>
+<path class="edge c-rose" d="M380 300 L430 300"/>
+<g class="pill c-blue"><rect x="150" y="136" width="76" height="22" rx="11"/><text x="188" y="151" text-anchor="middle">délégation</text></g>
+<g class="pill c-violet"><rect x="150" y="242" width="76" height="22" rx="11"/><text x="188" y="257" text-anchor="middle">parallèle</text></g>
+<g class="pill c-amber"><rect x="384" y="68" width="42" height="22" rx="11"/><text x="405" y="83" text-anchor="middle">revue</text></g>
+<g class="node"><rect x="10" y="160" width="150" height="80" rx="14"/><text x="26" y="193">Alice</text><text class="sub" x="26" y="212">Product Owner</text><text class="sub" x="26" y="229" style="fill:var(--blue)">claude-sonnet</text></g>
+<g class="node"><rect x="230" y="60" width="150" height="80" rx="14"/><text x="246" y="93">Dev Rust</text><text class="sub" x="246" y="112">Développeur</text><text class="sub" x="246" y="129" style="fill:var(--orange)">ollama · qwen2.5</text></g>
+<g class="node"><rect x="230" y="260" width="150" height="80" rx="14"/><text x="246" y="293">QA</text><text class="sub" x="246" y="312">Ingénieur QA</text><text class="sub" x="246" y="329" style="fill:var(--orange)">ollama · qwen2.5</text></g>
+<g class="node"><rect x="430" y="60" width="140" height="80" rx="14"/><text x="446" y="93">Reviewer</text><text class="sub" x="446" y="112">Sécurité</text><circle class="pulse" cx="550" cy="80" r="5" fill="var(--teal)"/></g>
+<g class="node"><rect x="430" y="260" width="140" height="80" rx="14" style="stroke:var(--rose)"/><text x="446" y="293">Humain</text><text class="sub" x="446" y="312">Approbation</text><circle class="pulse" cx="550" cy="280" r="5" fill="var(--amber)"/></g>
+</svg></div>
+ </div>
+ <div class="hero-shot"><figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/studio-light.webp" alt="Le Studio d'AgentForge : un pipeline de quatre agents reliés par des relations de délégation, de parallèle et de revue." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/studio-dark.webp" alt="Le Studio d'AgentForge : un pipeline de quatre agents reliés par des relations de délégation, de parallèle et de revue." width="1800" height="1125" loading="lazy"></figure></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+ <div class="stats">
+  <div class="stat reveal"><b>7</b><span>types de relations entre agents</span></div>
+  <div class="stat reveal"><b>5</b><span>familles de modèles, dont le local avec Ollama</span></div>
+  <div class="stat reveal"><b>3</b><span>systèmes : Windows, Linux, macOS</span></div>
+  <div class="stat reveal"><b>0</b><span>clé API écrite en base ou dans un export</span></div>
+ </div>
+</div></section>
+
+<section><div class="wrap">
+ <div class="sec-head"><span class="eyebrow">Du dessin à l'exécution</span><h2>Tout pour faire travailler plusieurs agents ensemble.</h2><p>Un seul outil pour concevoir, lancer, surveiller et améliorer vos équipes d'agents.</p></div>
+ <div class="grid g3">
+  <div class="card c-blue reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v6a3 3 0 0 0 3 3h6a3 3 0 0 1 3 3v6"/><circle cx="6" cy="3" r="1.5"/><circle cx="18" cy="21" r="1.5"/></svg></div><h3>Studio visuel</h3><p>Un canevas pour poser les agents, tirer des liens, régler modèles, skills et garde-fous. Rangement automatique en colonnes, annuler/rétablir, mini-carte.</p></div>
+  <div class="card c-violet reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4V2m0 14v-2M8 9h2m10 0h2M17.8 6.2 19 5M12.2 11.8 11 13M17.8 11.8 19 13M3 21l9-9"/></svg></div><h3>Assistant qui construit</h3><p>Décrivez l'équipe en discutant : l'assistant crée les agents, les skills et les liens, puis affiche le pipeline dans le Studio.</p></div>
+  <div class="card c-teal reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></div><h3>Suivi en direct</h3><p>Frise, cascade, journal, échanges entre agents, coûts et jetons. Chaque exécution est tracée et rejouable.</p></div>
+  <div class="card c-orange reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.9 1A4 4 0 0 0 4 12a4 4 0 0 0 2.5 3.7A3.5 3.5 0 0 0 12 18zm0 0a3 3 0 1 1 5.9 1A4 4 0 0 1 20 12a4 4 0 0 1-2.5 3.7A3.5 3.5 0 0 1 12 18zm0 0v4"/></svg></div><h3>Mémoire et skills</h3><p>Les agents partagent une mémoire par pipeline et apprennent des skills que vous validez.</p></div>
+  <div class="card c-amber reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V22h16v-5"/></svg></div><h3>Connaissance (RAG)</h3><p>Indexez vos dossiers, dépôts GitHub ou pages Confluence. Les réponses citent leurs sources.</p></div>
+  <div class="card c-rose reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"/><path d="m9 12 2 2 4-4"/></svg></div><h3>Garde-fous</h3><p>Outils interdits, accords obligatoires, masquage des secrets et journal d'audit, réglés pipeline par pipeline.</p></div>
+ </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+ <div class="split">
+  <div class="txt"><span class="eyebrow">Relations</span><h2>Sept façons de faire collaborer vos agents.</h2><p>Chaque lien a un sens et une couleur. Déléguez, lancez en parallèle, faites relire, bouclez jusqu'à une condition, faites dialoguer deux agents ou exigez l'accord d'un humain.</p><p><a href="fonctionnalites.html#relations">Voir les relations →</a></p></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/suivi-light.webp" alt="Le suivi d'une exécution : une question posée par un agent et une validation humaine en attente." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/suivi-dark.webp" alt="Le suivi d'une exécution : une question posée par un agent et une validation humaine en attente." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+ <div class="split rev">
+  <div class="txt"><span class="eyebrow">Maîtrise</span><h2>Vous gardez la main sur les coûts et la qualité.</h2><p>Le tableau de bord montre le coût par jour, le taux de réussite par pipeline, les agents les plus chers et ce que le cache de prompt a économisé.</p><ul class="checks"><li>Budget et quotas</li><li>Évaluation et bancs d'essai par agent</li><li>Export OpenTelemetry</li></ul></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/dashboard-light.webp" alt="Le tableau de bord : pipelines actifs, tâches récentes, coût par jour et agents les plus chers." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/dashboard-dark.webp" alt="Le tableau de bord : pipelines actifs, tâches récentes, coût par jour et agents les plus chers." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+</div></section>
+
+<section><div class="wrap">
+ <div class="sec-head"><span class="eyebrow">Seul ou à plusieurs</span><h2>De l'application de bureau à l'espace d'équipe.</h2></div>
+ <div class="grid g2">
+  <div class="card c-blue reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></div><h3>Application de bureau</h3><p>Vos données restent sur votre machine. Les clés vont dans le trousseau du système. Idéal pour explorer et travailler seul.</p></div>
+  <div class="card c-teal reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 21a7 7 0 0 1 14 0M16 4.5a3.5 3.5 0 0 1 0 7M22 21a7 7 0 0 0-4-6.3"/></svg></div><h3>Espace d'équipe</h3><p>Un serveur partagé : comptes, rôles, Studio en temps réel, fil d'activité, invitations. Chacun avec son abonnement.</p></div>
+ </div>
+ <p style="margin-top:1.5rem"><a href="equipe.html">En savoir plus sur le mode équipe →</a></p>
+</div></section>
+<section class="cta-band band"><div class="wrap"><h2>Prêt à construire votre première équipe ?</h2><p class="muted">Installez l'application de bureau ou ouvrez un espace d'équipe. Gratuit, sous licence MIT.</p><div class="cta"><a class="btn primary" href="telecharger.html">Télécharger</a><a class="btn" href="docs/">Lire le guide</a></div></div></section>
+</main>
+<footer><div class="wrap">
+  <div><strong style="color:var(--fg)">AgentForge</strong><br>Des équipes d'agents IA, dessinées, pilotées, suivies.<br>Licence MIT.</div>
+  <nav aria-label="Pied de page"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">Code source</a></nav>
+</div></footer>
+<script src="js/site.js" defer></script>
+</body>
+</html>

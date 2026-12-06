@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fonctionnalités — AgentForge</title>
+<meta name="description" content="Studio, relations, mode harnais, assistant, mémoire, connaissance, connecteurs, suivi et évaluation : le détail des fonctionnalités d'AgentForge.">
+<meta name="theme-color" content="#111111">
+<meta property="og:title" content="Fonctionnalités — AgentForge"><meta property="og:description" content="Studio, relations, mode harnais, assistant, mémoire, connaissance, connecteurs, suivi et évaluation : le détail des fonctionnalités d'AgentForge."><meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script>try{var t=localStorage.getItem('af-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html" aria-label="AgentForge, accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><g stroke="var(--bg)" stroke-width="2" fill="none" stroke-linecap="round"><path d="M9 16h6m0 0 6-7m-6 7 6 7"/></g><circle cx="9" cy="16" r="3.2" fill="var(--bg)"/><circle cx="22" cy="9" r="3.2" fill="#f47230"/><circle cx="22" cy="23" r="3.2" fill="#9887ef"/></svg>AgentForge</a>
+  <nav class="nav" id="nav" aria-label="Navigation principale"><a href="index.html">Accueil</a><a href="fonctionnalites.html" aria-current="page">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">GitHub</a></nav>
+  <button class="icon-btn" id="theme-btn" type="button" aria-label="Changer de thème"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div></header>
+<main id="main">
+
+<div class="page-head"><div class="wrap"><span class="eyebrow">Fonctionnalités</span><h1>Un atelier complet pour vos équipes d'agents.</h1><p>Du premier agent isolé à une équipe qui traite une tâche complexe, avec relecture, boucles et validation humaine.</p></div></div>
+<section><div class="wrap">
+ <div class="split">
+  <div class="txt"><span class="eyebrow">Studio</span><h2>Dessiner l'équipe.</h2><p>Posez les agents sur le canevas et tirez d'un point de connexion à un autre pour créer un lien. Cliquez un lien pour changer son type. Chaque agent a son modèle, ses skills et ses outils.</p><ul class="checks"><li>Estimation de durée, de jetons et de coût sur chaque agent</li><li>Notes, groupes, annuler/rétablir, copier-coller</li><li>Déclencheurs, historique et rejeu d'exécutions</li><li>Export et import d'un pipeline</li></ul></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/studio-light.webp" alt="Le Studio avec ses agents, leurs modèles et leurs relations." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/studio-dark.webp" alt="Le Studio avec ses agents, leurs modèles et leurs relations." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+ <div class="split rev">
+  <div class="txt"><span class="eyebrow">Assistant</span><h2>Construire en discutant.</h2><p>Posez vos questions comme à un assistant de développement, ou décrivez une équipe : l'assistant crée agents, skills et liens. Des modèles de départ couvrent les cas courants : rédaction et relecture, revue de code, traitement d'une liste, veille et synthèse.</p><ul class="checks"><li>Modes Demander, Accepter les modifications, Plan seulement</li><li><code>@</code> pour joindre un agent, un pipeline ou une base</li><li><code>/</code> pour les commandes : nouveau, expliquer, optimiser, auditer</li></ul></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/assistant-light.webp" alt="L'Assistant AgentForge avec ses modèles de pipeline." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/assistant-dark.webp" alt="L'Assistant AgentForge avec ses modèles de pipeline." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+ <div class="split">
+  <div class="txt"><span class="eyebrow">Connaissance</span><h2>Des agents qui connaissent vos documents.</h2><p>Indexez un dossier, un dépôt ou un espace Confluence, rattachez la base aux agents concernés, et discutez avec elle. Chaque réponse cite ses sources.</p><ul class="checks"><li>Embeddings locaux avec Ollama ou fournisseur de votre choix</li><li>Bases réservées à certains agents</li><li>Indication claire des bases hors chat ou non exportées</li></ul></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/connaissance-light.webp" alt="Le chat de connaissance avec une base documentaire rattachée à un agent." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/connaissance-dark.webp" alt="Le chat de connaissance avec une base documentaire rattachée à un agent." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+</div></section>
+
+<section class="band" id="relations"><div class="wrap">
+ <div class="sec-head"><span class="eyebrow">Relations</span><h2>Chaque lien a un sens.</h2><p>Les relations décrivent comment le travail circule entre les agents, du simple enchaînement à l'itération contrôlée.</p></div>
+ <div class="grid g3">
+  <div class="card rel c-blue reveal"><h3>Délégation</h3><p>Un agent confie une sous-tâche à un autre et reprend le résultat.</p></div>
+  <div class="card rel c-violet reveal"><h3>Parallèle</h3><p>Plusieurs agents travaillent en même temps sur la même entrée.</p></div>
+  <div class="card rel c-amber reveal"><h3>Revue</h3><p>Un relecteur valide ou renvoie avec des retours.</p></div>
+  <div class="card rel c-orange reveal"><h3>Boucle</h3><p>Deux agents itèrent jusqu'à ce qu'une condition soit remplie.</p></div>
+  <div class="card rel c-teal reveal"><h3>Dialogue</h3><p>Deux agents échangent pour affiner une réponse.</p></div>
+  <div class="card rel c-rose reveal"><h3>Approbation</h3><p>Le flux s'arrête jusqu'à l'accord d'un humain, qui peut aussi modifier la sortie.</p></div>
+  <div class="card rel c-blue reveal"><h3>Map</h3><p>Le même traitement appliqué à chaque élément d'une liste.</p></div>
+ </div>
+</div></section>
+
+<section><div class="wrap">
+ <div class="sec-head"><span class="eyebrow">Et aussi</span><h2>Ce qui rend l'ensemble exploitable.</h2></div>
+ <div class="grid g3">
+  <div class="card c-amber reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v6m0 0V6a2 2 0 0 0-4 0v8l-1.6-1.6a2 2 0 0 0-2.8 2.8L8 21h8a4 4 0 0 0 4-4v-6a2 2 0 0 0-4 0"/></svg></div><h3>Mode harnais autonome</h3><p>Un orchestrateur pilote le travail et délègue lui-même aux agents, sans graphe fixe.</p></div>
+  <div class="card c-blue reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.9 1A4 4 0 0 0 4 12a4 4 0 0 0 2.5 3.7A3.5 3.5 0 0 0 12 18zm0 0a3 3 0 1 1 5.9 1A4 4 0 0 1 20 12a4 4 0 0 1-2.5 3.7A3.5 3.5 0 0 1 12 18zm0 0v4"/></svg></div><h3>Mémoire partagée</h3><p>Une mémoire commune aux agents d'un pipeline, et des skills appris que vous approuvez ou rejetez.</p></div>
+  <div class="card c-teal reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6m6-6v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg></div><h3>Connecteurs</h3><p>MCP, fichiers, web, e-mail en lecture seule, GitHub, Confluence. Testez la connexion depuis les réglages.</p></div>
+  <div class="card c-orange reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></div><h3>Budget et évaluation</h3><p>Quotas, estimation de jetons, comparaison de modèles, bancs d'essai par agent.</p></div>
+  <div class="card c-violet reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg></div><h3>Mode serveur</h3><p>Lancez AgentForge sans interface, avec ou sans Docker, et pilotez-le par API HTTP et webhooks.</p></div>
+  <div class="card c-rose reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></div><h3>Export et sauvegardes</h3><p>Paquet AgentForge complet, import, sauvegardes de la base, rejeu d'exécutions.</p></div>
+ </div>
+ <h3 style="margin-top:3rem">Fournisseurs de modèles</h3>
+ <p class="muted">OpenAI, Anthropic, Google Gemini, Ollama pour les modèles locaux, et votre abonnement Claude Code. Chaque agent peut utiliser un fournisseur différent dans le même pipeline.</p>
+</div></section>
+<section class="cta-band band"><div class="wrap"><h2>Prêt à construire votre première équipe ?</h2><p class="muted">Installez l'application de bureau ou ouvrez un espace d'équipe. Gratuit, sous licence MIT.</p><div class="cta"><a class="btn primary" href="telecharger.html">Télécharger</a><a class="btn" href="docs/">Lire le guide</a></div></div></section>
+</main>
+<footer><div class="wrap">
+  <div><strong style="color:var(--fg)">AgentForge</strong><br>Des équipes d'agents IA, dessinées, pilotées, suivies.<br>Licence MIT.</div>
+  <nav aria-label="Pied de page"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">Code source</a></nav>
+</div></footer>
+<script src="js/site.js" defer></script>
+</body>
+</html>

@@ -1,12 +1,12 @@
 name: Documentation
 
-# Construit le guide (mdBook) et le publie sur GitHub Pages.
+# Construit le site vitrine (site/) et le guide (mdBook, sous /docs/), puis les publie sur GitHub Pages.
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/docs.yml']
+    paths: ['docs/**', 'site/**', '.github/workflows/docs.yml']
   pull_request:
-    paths: ['docs/**']
+    paths: ['docs/**', 'site/**']
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,13 @@ jobs:
       - name: Construire le site
         run: mdbook build docs
 
-      - name: Joindre le site comme artefact (consultable hors ligne)
+      - name: Assembler le site (vitrine à la racine, guide sous /docs/)
+        run: |
+          mkdir -p _site
+          cp -r site/. _site/
+          cp -r docs/book _site/docs
+
+      - name: Joindre le guide comme artefact (consultable hors ligne)
         uses: actions/upload-artifact@v4
         with:
           name: documentation-agentforge
@@ -42,7 +48,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/book
+          path: _site
 
   publier:
     if: github.event_name != 'pull_request'

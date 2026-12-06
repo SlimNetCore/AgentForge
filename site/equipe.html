@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mode équipe — AgentForge</title>
+<meta name="description" content="Un espace d'équipe AgentForge : comptes, rôles, Studio en temps réel, invitations, groupes et pipelines réservés, sur votre propre serveur.">
+<meta name="theme-color" content="#111111">
+<meta property="og:title" content="Mode équipe — AgentForge"><meta property="og:description" content="Un espace d'équipe AgentForge : comptes, rôles, Studio en temps réel, invitations, groupes et pipelines réservés, sur votre propre serveur."><meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script>try{var t=localStorage.getItem('af-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html" aria-label="AgentForge, accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><g stroke="var(--bg)" stroke-width="2" fill="none" stroke-linecap="round"><path d="M9 16h6m0 0 6-7m-6 7 6 7"/></g><circle cx="9" cy="16" r="3.2" fill="var(--bg)"/><circle cx="22" cy="9" r="3.2" fill="#f47230"/><circle cx="22" cy="23" r="3.2" fill="#9887ef"/></svg>AgentForge</a>
+  <nav class="nav" id="nav" aria-label="Navigation principale"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html" aria-current="page">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">GitHub</a></nav>
+  <button class="icon-btn" id="theme-btn" type="button" aria-label="Changer de thème"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div></header>
+<main id="main">
+
+<div class="page-head"><div class="wrap"><span class="eyebrow">Mode équipe</span><h1>Les mêmes agents, les mêmes pipelines, pour toute l'équipe.</h1><p>Un espace d'équipe est un serveur AgentForge où chacun se connecte avec son compte. Les exécutions tournent sur le serveur : tous les membres les voient avancer en direct.</p></div></div>
+<section><div class="wrap">
+ <div class="grid g3">
+  <div class="card c-blue reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 21a7 7 0 0 1 14 0M16 4.5a3.5 3.5 0 0 1 0 7M22 21a7 7 0 0 0-4-6.3"/></svg></div><h3>Comptes et rôles</h3><p>Le premier compte est administrateur. Invitez par lien, organisez en groupes, attribuez des rôles (opérateur, éditeur…).</p></div>
+  <div class="card c-teal reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v6a3 3 0 0 0 3 3h6a3 3 0 0 1 3 3v6"/><circle cx="6" cy="3" r="1.5"/><circle cx="18" cy="21" r="1.5"/></svg></div><h3>Studio en temps réel</h3><p>Plusieurs personnes ouvrent le même pipeline ; les exécutions et validations apparaissent chez tous.</p></div>
+  <div class="card c-violet reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Pipelines réservés</h3><p>Restreignez un pipeline à certains membres ou groupes. Agents, skills et bases restent communs.</p></div>
+  <div class="card c-amber reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 0 1-4 0V5a2 2 0 0 0-2-2h14a2 2 0 0 1 2 2v12"/><path d="M15 8h-5M15 12h-5"/></svg></div><h3>Fil d'activité</h3><p>Qui a modifié quoi, qui a lancé quoi : une trace partagée de la vie de l'espace.</p></div>
+  <div class="card c-orange reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-3 3 3 3"/></svg></div><h3>Votre abonnement</h3><p>Chaque membre utilise son propre abonnement Claude ; les secrets de l'espace sont chiffrés par la clé maître.</p></div>
+  <div class="card c-rose reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></div><h3>Publier du local vers l'espace</h3><p>Mettez au point un pipeline en local, puis publiez-le dans l'espace de l'équipe.</p></div>
+ </div>
+</div></section>
+<section class="band"><div class="wrap">
+ <div class="split">
+  <div class="txt"><span class="eyebrow">Mise en route</span><h2>Un petit serveur suffit.</h2><p>Créez un fichier <code>.env</code>, lancez Docker Compose avec le profil HTTPS (Caddy obtient le certificat), puis ouvrez l'adresse : l'écran « Créer l'espace d'équipe » crée le premier compte administrateur.</p><p>On rejoint ensuite l'espace depuis un navigateur ou depuis l'application de bureau (<em>Paramètres → Espace d'équipe</em>). Vos données locales ne sont ni envoyées ni modifiées.</p><p><a href="docs/equipe.html">Guide complet de l'espace d'équipe →</a></p></div>
+  <div class="reveal"><pre><span class="k"># .env</span>
+AGENTFORGE_SETUP_TOKEN=jeton-du-premier-compte
+AGENTFORGE_MASTER_KEY=cle-qui-chiffre-les-secrets
+AGENTFORGE_DOMAIN=agentforge.monequipe.fr
+
+<span class="k"># lancer</span>
+docker compose --profile https up -d --build</pre><p class="muted" style="font-size:.9rem">Valeurs d'exemple : choisissez de longues chaînes aléatoires.</p></div>
+ </div>
+ <div class="split rev" style="margin-bottom:0">
+  <div class="txt"><span class="eyebrow">Une API pour le reste</span><h2>Lancez un pipeline depuis un autre service.</h2><p>Une clé d'API HTTP et des webhooks permettent à vos scripts et outils tiers de déclencher des pipelines.</p></div>
+  <figure class="shot reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<img class="theme-light" src="img/dashboard-light.webp" alt="Le tableau de bord, partagé par l'équipe." width="1800" height="1125" loading="lazy"><img class="theme-dark" src="img/dashboard-dark.webp" alt="Le tableau de bord, partagé par l'équipe." width="1800" height="1125" loading="lazy"></figure>
+ </div>
+</div></section>
+<section class="cta-band band"><div class="wrap"><h2>Ouvrez votre espace d'équipe.</h2><p class="muted">Installez l'application de bureau ou ouvrez un espace d'équipe. Gratuit, sous licence MIT.</p><div class="cta"><a class="btn primary" href="telecharger.html">Télécharger</a><a class="btn" href="docs/">Lire le guide</a></div></div></section>
+</main>
+<footer><div class="wrap">
+  <div><strong style="color:var(--fg)">AgentForge</strong><br>Des équipes d'agents IA, dessinées, pilotées, suivies.<br>Licence MIT.</div>
+  <nav aria-label="Pied de page"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">Code source</a></nav>
+</div></footer>
+<script src="js/site.js" defer></script>
+</body>
+</html>

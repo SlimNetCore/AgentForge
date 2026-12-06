@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Télécharger — AgentForge</title>
+<meta name="description" content="Téléchargez AgentForge pour Windows, Linux ou macOS, ou lancez le serveur d'équipe avec Docker.">
+<meta name="theme-color" content="#111111">
+<meta property="og:title" content="Télécharger — AgentForge"><meta property="og:description" content="Téléchargez AgentForge pour Windows, Linux ou macOS, ou lancez le serveur d'équipe avec Docker."><meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script>try{var t=localStorage.getItem('af-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html" aria-label="AgentForge, accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><g stroke="var(--bg)" stroke-width="2" fill="none" stroke-linecap="round"><path d="M9 16h6m0 0 6-7m-6 7 6 7"/></g><circle cx="9" cy="16" r="3.2" fill="var(--bg)"/><circle cx="22" cy="9" r="3.2" fill="#f47230"/><circle cx="22" cy="23" r="3.2" fill="#9887ef"/></svg>AgentForge</a>
+  <nav class="nav" id="nav" aria-label="Navigation principale"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html" aria-current="page">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">GitHub</a></nav>
+  <button class="icon-btn" id="theme-btn" type="button" aria-label="Changer de thème"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div></header>
+<main id="main">
+
+<div class="page-head"><div class="wrap"><span class="eyebrow">Télécharger</span><h1>Installez AgentForge.</h1><p>Application de bureau pour Windows, Linux et macOS, et mode serveur pour l'équipe. Les installeurs sont construits par GitHub Actions et publiés dans les releases du dépôt.</p></div></div>
+<section><div class="wrap">
+ <div class="grid g3">
+  <div class="card c-blue reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></div><h3>Windows</h3><p>Paquet à récupérer dans la dernière release.<br><br><a class="btn primary sm" href="https://github.com/SlimNetCore/AgentForge/releases/latest" rel="noopener">Dernière release</a></p></div><div class="card c-teal reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></div><h3>macOS</h3><p>Paquet à récupérer dans la dernière release.<br><br><a class="btn primary sm" href="https://github.com/SlimNetCore/AgentForge/releases/latest" rel="noopener">Dernière release</a></p></div><div class="card c-violet reveal"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></div><h3>Linux</h3><p>Paquet à récupérer dans la dernière release.<br><br><a class="btn primary sm" href="https://github.com/SlimNetCore/AgentForge/releases/latest" rel="noopener">Dernière release</a></p></div>
+ </div>
+ <p class="muted" style="margin-top:1.2rem">Dans la liste des fichiers de la release, choisissez celui qui correspond à votre système.</p>
+</div></section>
+<section class="band"><div class="wrap">
+ <div class="split" style="margin-bottom:0">
+  <div class="txt"><span class="eyebrow">Premier lancement</span><h2>Quelques minutes pour un premier agent.</h2><ul class="checks"><li>Ouvrez <em>Connecteurs &amp; Paramètres</em> et renseignez la clé du fournisseur choisi, ou utilisez Ollama en local</li><li>Créez un agent dans le Studio, ou demandez à l'Assistant</li><li>Lancez une tâche et suivez-la dans <em>Suivi des agents</em></li></ul><p style="margin-top:1.4rem"><a class="btn" href="docs/installation.html">Guide d'installation</a></p></div>
+  <div class="reveal"><h3>Depuis les sources</h3><pre>cd ui; npm ci; cd ..
+./ui/node_modules/.bin/tauri dev</pre><h3>Serveur d'équipe</h3><pre>docker compose --profile https up -d --build</pre><p class="muted" style="font-size:.92rem">Voir <a href="equipe.html">Mode équipe</a> pour la configuration du fichier <code>.env</code>.</p></div>
+ </div>
+</div></section>
+<section class="cta-band band"><div class="wrap"><h2>Besoin d'aide pour démarrer ?</h2><p class="muted">Installez l'application de bureau ou ouvrez un espace d'équipe. Gratuit, sous licence MIT.</p><div class="cta"><a class="btn primary" href="telecharger.html">Télécharger</a><a class="btn" href="docs/">Lire le guide</a></div></div></section>
+</main>
+<footer><div class="wrap">
+  <div><strong style="color:var(--fg)">AgentForge</strong><br>Des équipes d'agents IA, dessinées, pilotées, suivies.<br>Licence MIT.</div>
+  <nav aria-label="Pied de page"><a href="index.html">Accueil</a><a href="fonctionnalites.html">Fonctionnalités</a><a href="equipe.html">Mode équipe</a><a href="securite.html">Sécurité</a><a href="telecharger.html">Télécharger</a><a href="docs/">Documentation</a><a href="https://github.com/SlimNetCore/AgentForge" rel="noopener">Code source</a></nav>
+</div></footer>
+<script src="js/site.js" defer></script>
+</body>
+</html>
