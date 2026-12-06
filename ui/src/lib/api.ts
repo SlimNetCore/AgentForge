@@ -120,7 +120,22 @@ export interface PromptPreview {
   variables: { name: string; description: string }[]
 }
 
+/** Membre d'un espace d'équipe. */
+export interface TeamMember {
+  id: string
+  email: string
+  name: string
+  role: string
+  disabled: boolean
+  created_at: string
+}
+
 export const api = {
+  userList: () => invoke<TeamMember[]>('user_list'),
+  userCreate: (email: string, name: string, role: string, password: string) => invoke<TeamMember>('user_create', { email, name, role, password }),
+  userUpdate: (id: string, name: string, role: string, disabled: boolean) => invoke<TeamMember>('user_update', { id, name, role, disabled }),
+  userResetPassword: (id: string, password: string) => invoke<void>('user_reset_password', { id, password }),
+  meChangePassword: (current: string, next: string) => invoke<void>('me_change_password', { current, new: next }),
   // Agents
   agentList: () => invoke<Agent[]>('agent_list'),
   agentCreate: (agent: Agent) => invoke<Agent>('agent_create', { agent }),

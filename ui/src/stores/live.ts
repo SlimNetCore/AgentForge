@@ -6,6 +6,7 @@ import { subscribe } from '@/lib/transport'
 import { useAppStore } from '@/stores/app'
 import { useInbox } from '@/stores/inbox'
 import { useReplayStore } from '@/stores/replay'
+import { useSession } from '@/stores/session'
 import { toast } from '@/stores/prefs'
 import type { AgentMessage, AgentStep, BusEvent, MessageKind, TaskStatus } from '@/lib/types'
 
@@ -203,7 +204,15 @@ async function announce(taskId: string, agentId: string, source: 'human' | 'appr
 /** Abonne le store aux événements `forge:event` du backend (appelé une fois au démarrage). */
 export function startLiveListener(): Promise<() => void> {
   void hydrateLive().catch(() => undefined)
-  return subscribe((e) => {
+  // Espace d'équipe : après une coupure du lien, on relit ce qui a pu se passer entre-temps.
+  let seen = useSession.getState().resyncTick
+  const stopResync = useSession.subscribe((s) => {
+    if (s.resyncTick === seen) return
+    seen = s.resyncTick
+    void hydrateLive().catch(() => undefined)
+    useLiveStore.setState((l) => ({ finishedCount: l.finishedCount + 1, approvalTick: l.approvalTick + 1 }))
+  })
+  const stopEvents = subscribe((e) => {
     useLiveStore.getState().handle(e)
     const openMonitor = { label: 'Ouvrir le suivi', run: () => useAppStore.getState().setView('monitor') }
     if (e.type === 'task_finished') {
@@ -219,5 +228,9 @@ export function startLiveListener(): Promise<() => void> {
     } else if (e.type === 'approval' && e.pending) {
       void announce(e.task_id, e.from_agent_id, 'approval')
     }
+  })
+  return stopEvents.then((stop) => () => {
+    stopResync()
+    stop()
   })
 }

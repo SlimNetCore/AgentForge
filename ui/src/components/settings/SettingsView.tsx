@@ -15,6 +15,8 @@ import { ConnectionsCard } from './ConnectionsCard'
 import { usePrefs } from '@/stores/prefs'
 import { SandboxCard, WebCard } from './AccessCards'
 import { TelemetryCard } from './TelemetryCard'
+import { TeamCard } from '@/components/team/TeamCard'
+import { useCan, useSession } from '@/stores/session'
 import { notificationsEnabled, notify, setNotificationsEnabled } from '@/lib/notify'
 import { api, errorMessage } from '@/lib/api'
 import type { LlmProvider } from '@/lib/types'
@@ -480,13 +482,32 @@ function QuotasCard() {
 }
 
 export function SettingsView() {
+  const team = useSession((s) => s.serverUrl !== null)
+  const admin = useCan('admin')
+  // Les réglages d'un espace d'équipe (clés, connecteurs, accès) appartiennent à ses administrateurs.
+  if (!admin)
+    return (
+      <div className="h-full overflow-y-auto p-5">
+        <div className="mx-auto grid max-w-3xl gap-5">
+          <TeamCard />
+          <p data-testid="settings-admin-only" className="text-sm text-muted-foreground">
+            Les autres réglages de l’espace (clés des fournisseurs, connecteurs, accès) sont gérés par ses administrateurs.
+          </p>
+        </div>
+      </div>
+    )
   return (
     <div className="h-full overflow-y-auto p-5">
       <div className="mx-auto grid max-w-3xl gap-5">
+        <TeamCard />
         <Card>
           <CardHeader>
             <CardTitle>Fournisseurs LLM</CardTitle>
-            <CardDescription>Les clés sont conservées dans le trousseau du système. Ollama (local) ne requiert aucune clé.</CardDescription>
+            <CardDescription>
+              {team
+                ? 'Les clés sont chiffrées sur le serveur et servent à toute l’équipe. Elles ne sont jamais réaffichées : on ne peut que les remplacer.'
+                : 'Les clés sont conservées dans le trousseau du système. Ollama (local) ne requiert aucune clé.'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
             <div className="grid gap-2">
@@ -501,16 +522,16 @@ export function SettingsView() {
               <SecretField label="Clé API Google Gemini" secretKey="llm:gemini" placeholder="AIza…" />
               <LlmTest provider="gemini" />
             </div>
-            <div className="grid gap-2">
+            {!team && <div className="grid gap-2">
               <Label>Claude Code (abonnement Max / Pro)</Label>
               <p className="text-xs text-muted-foreground">
                 Utilise le CLI <code>claude</code> installé sur cette machine, donc votre abonnement au lieu du crédit API. Connectez-le d’abord (<code>claude</code> puis <code>/login</code>). Modèles : <code>claude-sonnet-5-5</code>, <code>claude-opus-5-5</code>…
                 Les outils de la plateforme restent disponibles (appelés via le texte) ; c’est plus lent qu’une API directe et soumis aux limites de votre abonnement.
               </p>
               <LlmTest provider="claude_code" />
-            </div>
+            </div>}
             <div className="grid gap-2">
-              <Label>Ollama (local, http://localhost:11434)</Label>
+              <Label>{team ? 'Ollama (sur le serveur, http://localhost:11434)' : 'Ollama (local, http://localhost:11434)'}</Label>
               <LlmTest provider="ollama" />
             </div>
           </CardContent>
@@ -572,7 +593,7 @@ export function SettingsView() {
         <DisplayCard />
         <NotificationsCard />
         <TranscriptionCard />
-        <BackgroundCard />
+        {!team && <BackgroundCard />}
       </div>
     </div>
   )

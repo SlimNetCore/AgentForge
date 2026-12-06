@@ -10,6 +10,8 @@ import { StudioView } from '@/components/studio/StudioView'
 import { CommandPalette } from '@/components/CommandPalette'
 import { FirstRunGuide } from '@/components/FirstRunGuide'
 import { InboxButton, InboxDialog } from '@/components/Inbox'
+import { AccountMenu } from '@/components/team/AccountMenu'
+import { ROLE_LABELS, useCan, useSession } from '@/stores/session'
 import { SystemBanner } from '@/components/SystemBanner'
 import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
@@ -32,6 +34,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const { theme, setTheme } = usePrefs()
   const navCollapsed = usePrefs((p) => p.collapsed.nav)
+  const canEdit = useCan('edit')
+  const canRun = useCan('run')
+  const role = useSession((s) => s.user?.role)
   const togglePanel = usePrefs((p) => p.togglePanel)
   // Réduit par choix, ou d'office sur une fenêtre étroite.
   const wide = navCollapsed ? 'hidden' : 'max-lg:hidden'
@@ -76,6 +81,7 @@ export default function App() {
         ))}
         <InboxButton wide={wide} />
         <div className="mt-auto flex flex-col gap-1">
+          <AccountMenu wide={wide} />
           <button
             type="button"
             title="Palette de commandes (Ctrl+K)"
@@ -112,6 +118,11 @@ export default function App() {
       <Toaster />
       <main className="flex min-w-0 flex-1 flex-col">
         <SystemBanner />
+        {!canEdit && (
+          <p data-testid="team-readonly" className="border-b bg-muted px-4 py-1.5 text-xs text-muted-foreground">
+            {role ? ROLE_LABELS[role] : ''} : {canRun ? 'vous pouvez lancer et suivre les exécutions, pas modifier les agents ni les pipelines.' : 'vous consultez cet espace en lecture seule.'}
+          </p>
+        )}
         <FirstRunGuide />
         {error && <p className="border-b bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
         <div className="min-h-0 flex-1">
