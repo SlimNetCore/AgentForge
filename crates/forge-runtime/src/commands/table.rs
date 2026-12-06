@@ -126,6 +126,10 @@ commands! {
     Read state assistant::assistant_session_usage(session_id: String, owner: Option<String>);
     Read state assistant::assistant_turn_changes(session_id: String, turn_id: String, owner: Option<String>);
     Edit state assistant::assistant_turn_undo(session_id: String, turn_id: String, owner: Option<String>);
+    Edit state assistant::assistant_session_share(session_id: String, shared: bool, owner: Option<String>);
+    Read state assistant::assistant_session_shared_list(owner: Option<String>);
+    Read state assistant::assistant_session_shared_get(session_id: String, owner: Option<String>);
+    Edit state assistant::assistant_session_fork(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_delete(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_import(provider: forge_core::models::LlmProvider, model: String, title: String, turns: Vec<assistant::ImportedTurn>, owner: Option<String>);
     Edit state assistant::assistant_send(session_id: String, message: String, mentions: Option<Vec<assistant::Mention>>, owner: Option<String>);
