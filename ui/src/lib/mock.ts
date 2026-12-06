@@ -146,6 +146,12 @@ const bus = (e: BusEvent) => emit('forge:event', e)
 
 /** Conversations de l'Assistant (aperçu : en mémoire). */
 const assistant = { sessions: [] as AssistantSession[], turns: {} as Record<string, AssistantTurn[]> }
+/** Conversation d'une collègue, partagée en lecture (aperçu). */
+const sharedDemo: AssistantSession = { id: 'as-partagee', owner: 'sara', title: 'Revue du pipeline Support', provider: 'gemini', model: 'gemini-3.5-flash', mode: 'ask', shared: true, running_task: null, created_at: now(), updated_at: now() }
+const sharedDemoTurns: AssistantTurn[] = [
+  { id: 'sd1', session_id: 'as-partagee', seq: 1, role: 'user', content: 'Crée un pipeline de tri des tickets de support.', task_id: null, error: false, undone: false, changes: 0, created_at: now() },
+  { id: 'sd2', session_id: 'as-partagee', seq: 2, role: 'assistant', content: 'Le pipeline « Tri du support » est prêt : un agent classe, un second rédige la réponse.', task_id: null, error: false, undone: false, changes: 0, created_at: now() },
+]
 /** Réponses aux demandes d'accord de l'Assistant (aperçu) : id de la demande → résolution. */
 const approvalWaiters = new Map<string, (answer: string) => void>()
 const addTurn = (sessionId: string, role: 'user' | 'assistant', content: string, taskId: string | null, error = false) => {
@@ -305,7 +311,7 @@ Tâche : $ARGUMENTS
     }
     case 'assistant_session_create':
     case 'assistant_session_import': {
-      const s: AssistantSession = { id: nid('as'), owner: '', title: (a.title as string | undefined) ?? '', provider: a.provider as AssistantSession['provider'], model: a.model as string, mode: (a.mode as AssistantSession['mode'] | null) ?? 'ask', running_task: null, created_at: now(), updated_at: now() }
+      const s: AssistantSession = { id: nid('as'), owner: '', title: (a.title as string | undefined) ?? '', provider: a.provider as AssistantSession['provider'], model: a.model as string, mode: (a.mode as AssistantSession['mode'] | null) ?? 'ask', shared: false, running_task: null, created_at: now(), updated_at: now() }
       assistant.sessions.push(s)
       for (const t of (a.turns as { role: 'user' | 'assistant'; content: string; error: boolean }[] | undefined) ?? []) addTurn(s.id, t.role, t.content, null, t.error)
       return s
@@ -317,6 +323,23 @@ Tâche : $ARGUMENTS
       if (typeof a.provider === 'string') s.provider = a.provider as AssistantSession['provider']
       if (typeof a.model === 'string') s.model = a.model
       if (typeof a.mode === 'string') s.mode = a.mode as AssistantSession['mode']
+      return s
+    }
+    case 'assistant_session_share': {
+      const s = assistant.sessions.find((x) => x.id === a.sessionId)
+      if (!s) throw 'introuvable'
+      s.shared = a.shared === true
+      return s
+    }
+    case 'assistant_session_shared_list': return [{ session: sharedDemo, owner_name: 'Sara' }]
+    case 'assistant_session_shared_get':
+      if (a.sessionId !== sharedDemo.id) throw 'introuvable'
+      return { session: sharedDemo, owner_name: 'Sara', turns: sharedDemoTurns }
+    case 'assistant_session_fork': {
+      if (a.sessionId !== sharedDemo.id) throw 'introuvable'
+      const s: AssistantSession = { ...sharedDemo, id: nid('as'), owner: '', title: `Copie de ${sharedDemo.title}`, mode: 'ask', shared: false, running_task: null, created_at: now(), updated_at: now() }
+      assistant.sessions.push(s)
+      for (const t of sharedDemoTurns) addTurn(s.id, t.role, t.content, null, false)
       return s
     }
     case 'assistant_session_usage': {

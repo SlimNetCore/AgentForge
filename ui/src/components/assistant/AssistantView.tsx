@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, ChevronRight, Hammer, Send, Sparkles, Square, User, Workflow, X } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, Hammer, Send, Share2, Sparkles, Square, User, Workflow, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Markdown } from '@/components/chat/Markdown'
@@ -7,12 +7,13 @@ import { ModelPicker } from '@/components/studio/ModelPicker'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { api, errorMessage, type AssistantSession, type AssistantTurn, type SessionUsage } from '@/lib/api'
+import { api, errorMessage, type AssistantSession, type AssistantTurn, type SessionUsage, type SharedSession } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
 import type { AgentStep, HumanRequest, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useAssistantQueue } from '@/stores/assistantQueue'
 import { useLiveStore } from '@/stores/live'
+import { useSession } from '@/stores/session'
 
 import { ActionCard } from './ActionCard'
 import { ApprovalCard } from './ApprovalCard'
@@ -20,6 +21,8 @@ import { approvalsFor, type AssistantMode } from './approvals'
 import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
 import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, parseCommand, type Mention, type Trigger } from './composer'
 import { MentionMenu } from './MentionMenu'
+import { SharedReader } from './SharedReader'
+import { splitSuggestions } from './suggestions'
 import { StatusBar } from './StatusBar'
 import { importLegacyConversation, loadPrefs, savePrefs, type Prefs } from './legacy'
 import { ModePicker } from './ModePicker'
@@ -40,18 +43,6 @@ const TEMPLATES: { title: string; hint: string; prompt: string }[] = [
   { title: 'Veille et synthèse', hint: 'Recherche web puis synthèse', prompt: 'Crée un pipeline de veille : un agent cherche sur le web les nouveautés d’un sujet, un second les trie et rédige une synthèse de dix lignes.' },
   { title: 'Que contiennent mes pipelines ?', hint: 'Faire l’inventaire de l’existant', prompt: 'Que contiennent mes pipelines actuels ?' },
 ]
-
-/** Sépare le texte d'une réponse de ses lignes « Suggestion : … », proposées ensuite comme boutons. */
-function splitSuggestions(content: string): { text: string; suggestions: string[] } {
-  const suggestions: string[] = []
-  const kept: string[] = []
-  for (const line of content.split('\n')) {
-    const m = /^\s*(?:[-*•]\s*)?\**Suggestion\s*:\**\s*(.+?)\s*$/i.exec(line)
-    if (m) suggestions.push(m[1].replace(/\*+/g, '').trim())
-    else kept.push(line)
-  }
-  return { text: kept.join('\n').trimEnd(), suggestions: suggestions.slice(0, 4) }
-}
 
 /** Pipelines que l'Assistant a ouverts dans le Studio pendant un tour, d'après ses étapes. */
 function openedPipelines(steps: AgentStep[]): string[] {
@@ -131,6 +122,10 @@ export function AssistantView() {
   const [kbs, setKbs] = useState<{ id: string; name: string }[]>([])
   const [usage, setUsage] = useState<SessionUsage | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  // Partage : conversations de collègues (lecture seule) et conversation de collègue ouverte.
+  const inTeam = useSession((st) => st.serverUrl !== null)
+  const [sharedList, setSharedList] = useState<SharedSession[]>([])
+  const [viewingId, setViewingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const { agents, pipelines, refreshAgents, refreshPipelines, setPipelineId, setView } = useAppStore()
@@ -152,7 +147,14 @@ export function AssistantView() {
       return next
     })
 
-  const refreshList = useCallback(async () => setSessions(await api.assistantSessionList()), [])
+  const refreshList = useCallback(async () => {
+    setSessions(await api.assistantSessionList())
+    setSharedList(await api.assistantSessionSharedList().catch(() => []))
+  }, [])
+  const goneShared = useCallback(() => {
+    setViewingId(null)
+    void api.assistantSessionSharedList().then(setSharedList).catch(() => undefined)
+  }, [])
 
   const openPipeline = async (nameOrId: string) => {
     const list = await api.pipelineList()
@@ -168,6 +170,7 @@ export function AssistantView() {
   const open = useCallback(
     async (id: string) => {
       const got = await api.assistantSessionGet(id)
+      setViewingId(null)
       setSession(got.session)
       setTurns(got.turns)
       setPrefs((cur) => {
@@ -187,6 +190,7 @@ export function AssistantView() {
         await importLegacyConversation().catch((e) => setError(errorMessage(e)))
         const list = await api.assistantSessionList()
         setSessions(list)
+        setSharedList(await api.assistantSessionSharedList().catch(() => []))
         const wanted = list.find((s) => s.id === loadPrefs().active) ?? list[0]
         if (wanted) await open(wanted.id)
       } catch (e) {
@@ -418,7 +422,10 @@ ${message}` : message))
     <div className="flex h-full min-h-0">
       <SessionList
         sessions={sessions}
-        activeId={session?.id ?? null}
+        activeId={viewingId ? null : (session?.id ?? null)}
+        shared={sharedList}
+        sharedActiveId={viewingId}
+        onSelectShared={setViewingId}
         onSelect={(id) => void open(id).catch((e) => setError(errorMessage(e)))}
         onNew={startNew}
         onRename={(id, title) =>
@@ -440,6 +447,16 @@ ${message}` : message))
           }
         }}
       />
+      {viewingId ? (
+        <SharedReader
+          sessionId={viewingId}
+          onGone={goneShared}
+          onForked={(copy) => {
+            void refreshList()
+            void open(copy.id).catch((e) => setError(errorMessage(e)))
+          }}
+        />
+      ) : (
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-3 border-b p-3">
           <div className="w-44">
@@ -453,6 +470,24 @@ ${message}` : message))
             <Switch checked={prefs.autoOpen} onCheckedChange={(v) => patchPrefs({ autoOpen: v })} />
             Ouvrir le pipeline construit
           </label>
+          {inTeam && session && (
+            <Button
+              size="sm"
+              variant={session.shared ? 'default' : 'outline'}
+              title={session.shared ? 'Vos collègues peuvent lire cette conversation. Cliquez pour arrêter le partage.' : 'Laisser vos collègues lire cette conversation (lecture seule)'}
+              onClick={() =>
+                void api
+                  .assistantSessionShare(session.id, !session.shared)
+                  .then((s) => {
+                    setSession(s)
+                    setSessions((l) => l.map((x) => (x.id === s.id ? s : x)))
+                  })
+                  .catch((e) => setError(errorMessage(e)))
+              }
+            >
+              <Share2 className="size-3.5" /> {session.shared ? 'Partagée' : 'Partager'}
+            </Button>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -618,6 +653,7 @@ ${message}` : message))
         </div>
         <StatusBar model={model} mode={mode} usage={usage} />
       </div>
+      )}
     </div>
   )
 }

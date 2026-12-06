@@ -120,6 +120,17 @@ export interface PromptPreview {
   variables: { name: string; description: string }[]
 }
 
+/** Conversation d'un collègue, partagée en lecture. */
+export interface SharedSession {
+  session: AssistantSession
+  owner_name: string
+}
+
+/** Conversation partagée, ouverte en lecture seule : ses tours (sans le détail des changements). */
+export interface SharedSessionView extends SharedSession {
+  turns: AssistantTurn[]
+}
+
 /** Conversation avec l'Assistant. */
 export interface AssistantSession {
   id: string
@@ -129,6 +140,8 @@ export interface AssistantSession {
   model: string
   /** `ask` : demander avant chaque modification ; `auto` : agir seul ; `plan` : lire seulement. */
   mode: 'ask' | 'auto' | 'plan'
+  /** Partagée en lecture avec l'équipe. */
+  shared: boolean
   /** Tâche du tour en cours, s'il y en a un. */
   running_task: string | null
   created_at: string
@@ -255,6 +268,11 @@ export const api = {
     invoke<AssistantSession>('assistant_session_import', { provider, model, title, turns }),
   assistantSend: (sessionId: string, message: string, mentions?: { kind: string; id: string }[]) =>
     invoke<Task>('assistant_send', { sessionId, message, mentions: mentions && mentions.length > 0 ? mentions : null }),
+  assistantSessionShare: (sessionId: string, shared: boolean) => invoke<AssistantSession>('assistant_session_share', { sessionId, shared }),
+  assistantSessionSharedList: () => invoke<SharedSession[]>('assistant_session_shared_list'),
+  assistantSessionSharedGet: (sessionId: string) => invoke<SharedSessionView>('assistant_session_shared_get', { sessionId }),
+  /** Reprend à son compte une conversation partagée : copie du texte, mode « Demander ». */
+  assistantSessionFork: (sessionId: string) => invoke<AssistantSession>('assistant_session_fork', { sessionId }),
   assistantSessionUsage: (sessionId: string) => invoke<SessionUsage>('assistant_session_usage', { sessionId }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
   /** Prompt système tel qu'il serait envoyé pour cet agent (brouillon compris), découpé par origine. */

@@ -1,10 +1,10 @@
-import { Check, MessageSquarePlus, Pencil, Search, Trash2 } from 'lucide-react'
+import { Check, Eye, MessageSquarePlus, Pencil, Search, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { ConfirmDelete } from '@/components/ConfirmDelete'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { AssistantSession } from '@/lib/api'
+import type { AssistantSession, SharedSession } from '@/lib/api'
 
 /** « il y a 5 min », « hier », sinon la date. */
 export function relativeDate(iso: string, now = Date.now()): string {
@@ -24,10 +24,14 @@ interface Props {
   onNew: () => void
   onRename: (id: string, title: string) => void
   onDelete: (id: string) => void | Promise<void>
+  /** Conversations que des collègues ont partagées en lecture. */
+  shared?: SharedSession[]
+  sharedActiveId?: string | null
+  onSelectShared?: (id: string) => void
 }
 
 /** Colonne des conversations : recherche, renommage, suppression. */
-export function SessionList({ sessions, activeId, onSelect, onNew, onRename, onDelete }: Props) {
+export function SessionList({ sessions, activeId, onSelect, onNew, onRename, onDelete, shared = [], sharedActiveId = null, onSelectShared }: Props) {
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
   const shown = sessions.filter((s) => (s.title || 'Nouvelle conversation').toLowerCase().includes(query.trim().toLowerCase()))
@@ -82,6 +86,24 @@ export function SessionList({ sessions, activeId, onSelect, onNew, onRename, onD
           </li>
         ))}
       </ul>
+      {shared.length > 0 && (
+        <div className="border-t p-1" data-testid="assistant-shared-list">
+          <div className="px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground">Partagées avec moi</div>
+          <ul className="max-h-40 overflow-y-auto">
+            {shared.map(({ session: s, owner_name }) => (
+              <li key={s.id} className={`rounded-md ${s.id === sharedActiveId ? 'bg-accent' : 'hover:bg-accent/50'}`}>
+                <button type="button" className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left" onClick={() => onSelectShared?.(s.id)}>
+                  <Eye className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium">{s.title || 'Nouvelle conversation'}</span>
+                    <span className="block text-[10px] text-muted-foreground">{owner_name} · {s.running_task ? 'en cours…' : relativeDate(s.updated_at)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </aside>
   )
 }
