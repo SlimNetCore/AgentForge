@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
-import { PROVIDERS } from '@/lib/providers'
+import { SERVER_PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentStep, LlmProvider, Task } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { TaskBadge } from '@/components/StatusBadge'
@@ -201,7 +201,7 @@ export function AgentBench({ agent }: { agent: Agent }) {
               <div className="grid content-start gap-3">
                 <div className="grid gap-1.5">
                   <Label>Fournisseur (B)</Label>
-                  <SimpleSelect<LlmProvider> value={bProvider} onChange={setBProvider} options={PROVIDERS} />
+                  <SimpleSelect<LlmProvider> value={bProvider} onChange={setBProvider} options={SERVER_PROVIDERS} />
                 </div>
                 <div className="grid gap-1.5">
                   <Label>Modèle (B)</Label>

@@ -18,7 +18,8 @@ const inTauri = () => '__TAURI_INTERNALS__' in window
 /** Appels locaux de l'application de bureau pour le relais de l'abonnement (jamais dans un navigateur). */
 const desktopRelay = {
   available: async () => (await import('@tauri-apps/api/core')).invoke<boolean>('llm_relay_available'),
-  run: async (request: unknown) => (await import('@tauri-apps/api/core')).invoke<unknown>('llm_relay_run', { request }),
+  run: async (id: string, request: unknown) => (await import('@tauri-apps/api/core')).invoke<{ response: unknown; usage: unknown }>('llm_relay_run', { id, request }),
+  cancel: (id: string) => void import('@tauri-apps/api/core').then((m) => m.invoke('llm_relay_cancel', { id })).catch(() => undefined),
 }
 const params = new URLSearchParams(window.location.search)
 // `?profil=b` : une seconde session dans le même navigateur (essais à deux comptes).

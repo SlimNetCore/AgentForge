@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use forge_core::llm::{ChatRequest, ChatResponse, ClaudeCodeClient, LlmClient};
+use forge_core::llm::{ChatRequest, ChatResponse, ClaudeCodeClient, LlmClient, Usage};
 use forge_core::{CoreError, CoreResult};
 use forge_db::Db;
 use forge_orchestrator::PersonalLlm;
@@ -27,7 +27,7 @@ struct Conn {
 
 struct Pending {
     conn: u64,
-    done: oneshot::Sender<Result<ChatResponse, String>>,
+    done: oneshot::Sender<Result<(ChatResponse, Usage), String>>,
 }
 
 #[derive(Default)]
@@ -77,7 +77,7 @@ impl RelayHub {
 
     /// Réponse d'une application. Elle n'est prise en compte que si la requête a été envoyée à CETTE connexion ;
     /// une réponse inconnue ou en double est ignorée.
-    pub fn reply(&self, conn: u64, id: &str, result: Result<ChatResponse, String>) {
+    pub fn reply(&self, conn: u64, id: &str, result: Result<(ChatResponse, Usage), String>) {
         let pending = {
             let mut inner = self.lock();
             match inner.pending.get(id) {
@@ -86,7 +86,7 @@ impl RelayHub {
             }
         };
         let Some(pending) = pending else { return };
-        let result = result.and_then(|r| if r.content.len() > MAX_REPLY_BYTES { Err("réponse du modèle trop volumineuse".into()) } else { Ok(r) });
+        let result = result.and_then(|r| if r.0.content.len() > MAX_REPLY_BYTES { Err("réponse du modèle trop volumineuse".into()) } else { Ok(r) });
         let _ = pending.done.send(result);
     }
 
@@ -99,26 +99,51 @@ impl RelayHub {
         self.lock().conns.iter().filter(|(_, c)| c.user == user).map(|(id, _)| *id).max()
     }
 
-    async fn request(&self, user: &str, req: ChatRequest) -> Result<ChatResponse, String> {
+    async fn request(&self, user: &str, req: ChatRequest) -> Result<(ChatResponse, Usage), String> {
         let id = forge_db::new_id();
         let (done, wait) = oneshot::channel();
-        {
+        let tx = {
             let mut inner = self.lock();
             let Some((conn, tx)) = inner.conns.iter().filter(|(_, c)| c.user == user).max_by_key(|(id, _)| **id).map(|(id, c)| (*id, c.tx.clone())) else {
                 return Err(NOT_CONNECTED.into());
             };
-            let message = json!({ "t": "llm_request", "id": id, "req": req });
-            if tx.send(message).is_err() {
+            if tx.send(json!({ "t": "llm_request", "id": id, "req": req })).is_err() {
                 return Err(NOT_CONNECTED.into());
             }
             inner.pending.insert(id.clone(), Pending { conn, done });
-        }
+            tx
+        };
+        // Si l'appel est abandonné (délai de l'agent, arrêt de l'exécution), l'entrée disparaît et l'application
+        // est prévenue : elle coupe son CLI au lieu de le laisser tourner sur l'abonnement du membre.
+        let mut guard = Abandon { hub: self, id: id.clone(), tx, armed: true };
         let outcome = tokio::time::timeout(CALL_TIMEOUT, wait).await;
-        self.lock().pending.remove(&id);
         match outcome {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("l'appel au modèle a été abandonné".into()),
+            Ok(Ok(result)) => {
+                guard.armed = false;
+                result
+            }
+            Ok(Err(_)) => {
+                guard.armed = false;
+                Err("l'appel au modèle a été abandonné".into())
+            }
             Err(_) => Err("votre application n'a pas répondu à temps".into()),
+        }
+    }
+}
+
+/// Retire la requête en attente et prévient l'application quand l'appel se termine sans réponse.
+struct Abandon<'a> {
+    hub: &'a RelayHub,
+    id: String,
+    tx: UnboundedSender<Value>,
+    armed: bool,
+}
+
+impl Drop for Abandon<'_> {
+    fn drop(&mut self) {
+        self.hub.lock().pending.remove(&self.id);
+        if self.armed {
+            let _ = self.tx.send(json!({ "t": "llm_cancel", "id": self.id }));
         }
     }
 }
@@ -129,12 +154,40 @@ const NOT_CONNECTED: &str = "Votre application de bureau n'est pas connectée à
 struct RelayClient {
     hub: Arc<RelayHub>,
     user: String,
+    usage: Mutex<Usage>,
 }
 
 #[async_trait]
 impl LlmClient for RelayClient {
     async fn chat(&self, req: ChatRequest) -> CoreResult<ChatResponse> {
-        self.hub.request(&self.user, req).await.map_err(CoreError::Llm)
+        let (response, used) = self.hub.request(&self.user, req).await.map_err(CoreError::Llm)?;
+        let mut total = self.usage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        total.input_tokens += used.input_tokens;
+        total.output_tokens += used.output_tokens;
+        total.cache_saved_tokens += used.cache_saved_tokens;
+        Ok(response)
+    }
+
+    fn take_usage(&self) -> Usage {
+        std::mem::take(&mut *self.usage.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+impl RelayHub {
+    /// Membre qui a lancé l'exécution ; pour un sous-pipeline, celui qui a lancé le pipeline parent.
+    async fn starter_of(&self, task_id: &str) -> Result<Option<String>, String> {
+        let mut current = task_id.to_owned();
+        for _ in 0..8 {
+            if let Some(user) = self.db.task_started_user(&current).await.map_err(|e| e.to_string())? {
+                return Ok(Some(user));
+            }
+            let task = self.db.get_task(&current).await.map_err(|e| e.to_string())?;
+            match task.external_ref.as_deref().and_then(|r| r.strip_prefix("parent:")) {
+                Some(parent) => current = parent.to_owned(),
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -145,13 +198,13 @@ impl PersonalLlm for RelayHub {
         if self.db.user_count().await.map_err(|e| e.to_string())? == 0 {
             return Ok(Box::new(ClaudeCodeClient::new()));
         }
-        let mut starter = self.db.task_started_user(task_id).await.map_err(|e| e.to_string())?;
+        let mut starter = self.starter_of(task_id).await?;
         for wait in STARTER_WAIT {
             if starter.is_some() {
                 break;
             }
             tokio::time::sleep(wait).await;
-            starter = self.db.task_started_user(task_id).await.map_err(|e| e.to_string())?;
+            starter = self.starter_of(task_id).await?;
         }
         let Some(user) = starter else {
             return Err("Cette exécution n'a pas été lancée par un membre (déclencheur ou clé d'API) : elle ne peut pas utiliser un abonnement personnel. Lancez-la depuis votre application, ou choisissez un fournisseur avec une clé d'API".into());
@@ -160,7 +213,7 @@ impl PersonalLlm for RelayHub {
             return Err(NOT_CONNECTED.into());
         }
         let hub = self.me.upgrade().ok_or("le relais est arrêté")?;
-        Ok(Box::new(RelayClient { hub, user }))
+        Ok(Box::new(RelayClient { hub, user, usage: Mutex::default() }))
     }
 }
 
@@ -169,8 +222,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use forge_core::llm::{ChatMessage, ChatRequest, ChatResponse};
+    use forge_core::llm::{ChatMessage, ChatRequest, ChatResponse, Usage};
     use forge_db::Db;
+    use forge_core::llm::LlmClient;
     use forge_orchestrator::PersonalLlm;
     use serde_json::Value;
     use tokio::sync::mpsc;
@@ -181,8 +235,8 @@ mod tests {
         ChatRequest { model: "sonnet".into(), temperature: 0.0, messages: vec![ChatMessage::user("bonjour")], tools: vec![] }
     }
 
-    fn answer(text: &str) -> Result<ChatResponse, String> {
-        Ok(ChatResponse { content: text.into(), tool_calls: vec![] })
+    fn answer(text: &str) -> Result<(ChatResponse, Usage), String> {
+        Ok((ChatResponse { content: text.into(), tool_calls: vec![] }, Usage::default()))
     }
 
     /// Espace d'équipe avec un membre (Sara) et une exécution qu'elle a lancée.
@@ -268,6 +322,46 @@ mod tests {
         let db = Db::open_in_memory().await?;
         let hub = RelayHub::new(db);
         assert!(hub.client("n'importe").await.is_ok(), "application locale : le CLI du poste, comme avant");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_child_run_uses_its_parents_starter() -> anyhow::Result<()> {
+        let (db, hub, sara, task) = team().await?;
+        let child = db.create_task(&forge_core::models::Task { id: String::new(), pipeline_id: None, agent_id: None, title: "enfant".into(), external_ref: Some(format!("parent:{task}")), status: forge_core::models::TaskStatus::Pending, input: serde_json::json!({}), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None }).await?;
+        let (tx, _rx) = mpsc::unbounded_channel::<Value>();
+        hub.register(&sara, tx);
+        assert!(hub.client(&child.id).await.is_ok(), "le sous-pipeline utilise l'abonnement de celui qui a lancé le parent");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_is_cancelled_on_the_members_app_and_leaves_nothing_pending() -> anyhow::Result<()> {
+        let (_db, hub, sara, task) = team().await?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        hub.register(&sara, tx);
+        let client = hub.client(&task).await.map_err(anyhow::Error::msg)?;
+        let call = tokio::spawn(async move { client.chat(request()).await });
+        let sent = rx.recv().await.ok_or_else(|| anyhow::anyhow!("rien reçu"))?;
+        call.abort();
+        let cancel = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?.ok_or_else(|| anyhow::anyhow!("pas d'annulation"))?;
+        assert_eq!((cancel["t"].as_str(), &cancel["id"]), (Some("llm_cancel"), &sent["id"]));
+        assert_eq!(hub.pending_count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relayed_usage_is_counted_for_the_run() -> anyhow::Result<()> {
+        let (_db, hub, sara, task) = team().await?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let conn = hub.register(&sara, tx);
+        let client: Arc<dyn LlmClient> = Arc::from(hub.client(&task).await.map_err(anyhow::Error::msg)?);
+        let c2 = client.clone();
+        let call = tokio::spawn(async move { c2.chat(request()).await });
+        let sent = rx.recv().await.ok_or_else(|| anyhow::anyhow!("rien reçu"))?;
+        hub.reply(conn, sent["id"].as_str().unwrap_or_default(), Ok((ChatResponse { content: "ok".into(), tool_calls: vec![] }, Usage { input_tokens: 120, output_tokens: 30, cache_saved_tokens: 0 })));
+        call.await??;
+        assert_eq!((client.take_usage().input_tokens, client.take_usage().input_tokens), (120, 0), "lu une fois, puis remis à zéro");
         Ok(())
     }
 }

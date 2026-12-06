@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage, type AssistantSession, type AssistantTurn, type SessionUsage, type SharedSession } from '@/lib/api'
-import { PROVIDERS } from '@/lib/providers'
+import { SERVER_PROVIDERS } from '@/lib/providers'
 import type { AgentStep, HumanRequest, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useAssistantQueue } from '@/stores/assistantQueue'
@@ -478,7 +478,7 @@ ${message}` : message))
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-3 border-b p-3">
           <div className="w-44">
-            <SimpleSelect<LlmProvider> value={provider} onChange={(p) => void changeModel({ provider: p, model: '' })} options={PROVIDERS} />
+            <SimpleSelect<LlmProvider> value={provider} onChange={(p) => void changeModel({ provider: p, model: '' })} options={SERVER_PROVIDERS} />
           </div>
           <div className="w-72">
             <ModelPicker provider={provider} value={model} onChange={(m) => void changeModel({ model: m })} />

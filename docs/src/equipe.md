@@ -87,7 +87,7 @@ Chaque membre peut faire tourner ses exécutions avec **son** abonnement Claude,
 
 ## Limites d'un espace d'équipe
 
-- **Claude Code (abonnement)** : voir « Votre propre abonnement Claude » ci-dessous. Hors pipelines lancés par un membre (test d'agent, Assistant, chat de connaissance, déclencheurs), utilisez un fournisseur avec clé d'API.
+- **Claude Code (abonnement)** : voir « Votre propre abonnement Claude » ci-dessus. Hors pipelines lancés par un membre (test d'agent, Assistant, chat de connaissance, déclencheurs), utilisez un fournisseur avec clé d'API.
 - **Les clés ne sont jamais réaffichées** : un administrateur peut les remplacer ou les supprimer, pas les relire.
 - **Commandes sur le serveur** : l'outil `shell_run` et les nœuds *script* sont refusés, car ils s'exécuteraient sur la machine partagée. Un administrateur du serveur peut les rouvrir avec `AGENTFORGE_ALLOW_HOST_COMMANDS=1`.
 - **Fichiers** : import/export de paquets, export en application, restauration d'une sauvegarde et « ouvrir dans l'explorateur » n'existent qu'en mode local pour l'instant. Les dossiers des bases de connaissance sont pris dans l'espace de travail du serveur.

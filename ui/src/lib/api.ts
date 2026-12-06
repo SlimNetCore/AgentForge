@@ -1,5 +1,6 @@
 // Appels typés vers le moteur (application de bureau ou serveur d'équipe, voir `transport.ts`). Les noms d'arguments sont en camelCase
 // (conversion automatique vers les paramètres snake_case des commandes Rust).
+import { isTeam } from '@/stores/session'
 import { call as invoke, stream } from './transport'
 
 import type {
@@ -440,7 +441,8 @@ export const api = {
   settingsGet: <T = unknown>(key: string) => invoke<T | null>('settings_get', { key }),
   settingsSet: (key: string, value: unknown) => invoke<void>('settings_set', { key, value }),
   /** Teste l'accès au fournisseur (clé valide / serveur joignable) et renvoie ses modèles. */
-  llmModels: (provider: LlmProvider) => invoke<string[]>('llm_models', { provider }),
+  // En équipe, le serveur n'a pas de CLI à interroger pour « Claude Code » : liste fixe (l'appel est relayé à l'application du membre).
+  llmModels: (provider: LlmProvider) => (provider === 'claude_code' && isTeam() ? Promise.resolve(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'sonnet', 'opus']) : invoke<string[]>('llm_models', { provider })),
   connectorTest: (kind: 'jira' | 'gitlab') => invoke<string>('connector_test', { kind }),
   secretSet: (key: string, value: string) => invoke<void>('secret_set', { key, value }),
   secretExists: (key: string) => invoke<boolean>('secret_exists', { key }),

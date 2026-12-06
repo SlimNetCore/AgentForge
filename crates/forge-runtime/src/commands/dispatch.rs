@@ -143,7 +143,7 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
     // Les appels directs du serveur (test d'agent, liste des modèles, chat…) restent refusés : ils n'ont pas de lanceur.
     let saving_agent = matches!(cmd, "agent_create" | "agent_update");
     if !saving_agent && (provider(args) || args.get("agent").is_some_and(provider)) {
-        return Err(CommandError::Unavailable("« Claude Code (abonnement) » n'est pas disponible sur un espace d'équipe : choisissez un fournisseur avec une clé d'API".into()));
+        return Err(CommandError::Unavailable("« Claude Code (abonnement) » ne sert, sur un espace d'équipe, qu'aux pipelines que vous lancez depuis votre application : choisissez un fournisseur avec une clé d'API pour cet usage".into()));
     }
     if matches!(cmd, "kb_create" | "kb_update")
         && let Some(source) = args.get_mut("source")
@@ -268,6 +268,15 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
             }
             Ok(value)
         }
+        // Reprendre une exécution la rend à celui qui la reprend : son abonnement, pas celui de l'ancien lanceur.
+        // Une exécution déjà en cours garde son lanceur (la commande sera refusée plus loin).
+        "task_resume" if caller.team => {
+            let task = args.get("taskId").and_then(Value::as_str).unwrap_or_default().to_owned();
+            if !task.is_empty() && !rt.orchestrator.is_running(&task) {
+                rt.db.set_task_started_user(&task, caller.user_id.as_deref().unwrap_or_default()).await?;
+            }
+            Box::pin(table::run(rt, cmd, args)).await
+        }
         "pipeline_run" if caller.team => {
             let task = Box::pin(table::run(rt, cmd, args)).await?;
             if let Some(id) = task.get("id").and_then(Value::as_str) {
@@ -301,6 +310,10 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
                 request_id: Option<String>,
             }
             let a: Args = parse(cmd, args)?;
+            // Le serveur n'appelle jamais lui-même le CLI d'un abonnement : seules les exécutions de pipeline sont relayées.
+            if caller.team && rt.db.get_agent(&a.agent_id).await?.provider == forge_core::models::LlmProvider::ClaudeCode {
+                return Err(CommandError::Unavailable("« Claude Code (abonnement) » n'est pas disponible pour le chat : il sert aux pipelines que vous lancez depuis votre application. Choisissez un fournisseur avec une clé d'API".into()));
+            }
             let requester = caller.user_id.clone().unwrap_or_else(|| caller.name.clone());
             let options = knowledge::ChatOptions {
                 files: a.files.unwrap_or_default(),
@@ -426,6 +439,33 @@ mod tests {
         assert_eq!(rt.db.task_started_user(&task_id).await?.as_deref(), Some(sara.id.as_str()));
         let api = run(by(None, "API")).await?;
         assert_eq!(rt.db.task_started_user(api["id"].as_str().unwrap_or_default()).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resuming_a_run_makes_the_resuming_member_its_starter() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (rt.db.user_create("sara@x.fr", "Sara", "operator", "h").await?, rt.db.user_create("amine@x.fr", "Amine", "operator", "h").await?);
+        let task = rt.db.create_task(&forge_core::models::Task { id: String::new(), pipeline_id: None, agent_id: None, title: "t".into(), external_ref: None, status: forge_core::models::TaskStatus::Failed, input: serde_json::json!({}), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None }).await?;
+        rt.db.set_task_started_user(&task.id, &sara.id).await?;
+        let by = |id: Option<&str>| Caller { user_id: id.map(str::to_owned), name: "x".into(), role: Role::Operator, team: true, client: None };
+        let _ = dispatch(&rt, &by(Some(&amine.id)), "task_resume", serde_json::json!({ "taskId": task.id }), None).await;
+        assert_eq!(rt.db.task_started_user(&task.id).await?.as_deref(), Some(amine.id.as_str()), "l'abonnement d'Amine, pas celui de Sara");
+        let _ = dispatch(&rt, &by(None), "task_resume", serde_json::json!({ "taskId": task.id }), None).await;
+        assert_eq!(rt.db.task_started_user(&task.id).await?, None, "une clé d'API n'a pas d'abonnement");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_server_never_runs_its_own_cli_for_a_stored_subscription_agent_in_the_chat() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = member(Role::Operator);
+        let draft = serde_json::json!({ "id": "", "name": "Perso", "role": "dev", "system_prompt": "v1", "provider": "claude_code", "model": "sonnet", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
+        let saved = dispatch(&rt, &member(Role::Editor), "agent_create", serde_json::json!({ "agent": draft }), None).await?;
+        let sent = dispatch(&rt, &sara, "chat_send", serde_json::json!({ "agentId": saved["id"], "history": [], "question": "q" }), Some(std::sync::Arc::new(|_| true))).await;
+        assert!(matches!(sent, Err(CommandError::Unavailable(_))), "{sent:?}");
         Ok(())
     }
 

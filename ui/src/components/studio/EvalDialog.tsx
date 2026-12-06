@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { compareRuns, versionTag, type CaseResult, type EvalRun, type Trend } from '@/lib/evalRuns'
-import { PROVIDERS } from '@/lib/providers'
+import { SERVER_PROVIDERS } from '@/lib/providers'
 import type { LlmProvider, Pipeline, Task } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -164,7 +164,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
           <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[12rem_1fr]">
             <div className="grid gap-1.5">
               <Label>Fournisseur du juge</Label>
-              <SimpleSelect<LlmProvider> value={cfg.judge.provider} onChange={(provider) => setCfg({ ...cfg, judge: { ...cfg.judge, provider } })} options={PROVIDERS} />
+              <SimpleSelect<LlmProvider> value={cfg.judge.provider} onChange={(provider) => setCfg({ ...cfg, judge: { ...cfg.judge, provider } })} options={SERVER_PROVIDERS} />
             </div>
             <div className="grid gap-1.5">
               <Label>Modèle du juge (note les critères rédigés)</Label>

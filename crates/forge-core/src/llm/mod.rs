@@ -102,7 +102,7 @@ pub(crate) const MAX_CONTINUATIONS: usize = 8;
 pub(crate) const CONTINUE_PROMPT: &str = "Continue exactement là où tu t'es arrêté, sans répéter ce qui précède ni introduction.";
 
 /// Jetons consommés (cumul depuis la dernière lecture).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,

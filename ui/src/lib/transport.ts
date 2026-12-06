@@ -65,7 +65,7 @@ export interface TeamHooks {
    * Application de bureau seulement : offre l'abonnement Claude du membre au serveur (relais). `available` dit si le
    * CLI `claude` du poste est utilisable ; `run` fait un appel au modèle avec lui.
    */
-  relay?: { available: () => Promise<boolean>; run: (request: unknown) => Promise<unknown> }
+  relay?: { available: () => Promise<boolean>; run: (id: string, request: unknown) => Promise<{ response: unknown; usage: unknown }>; cancel: (id: string) => void }
   /** État de l'offre de relais : active, ou CLI introuvable. */
   onRelay?: (state: 'on' | 'missing' | 'off') => void
   /** Le lien est revenu après une coupure (ou des événements ont été perdus) : l'état doit être relu. */
@@ -77,6 +77,7 @@ type ServerMessage =
   | { t: 'event'; e: BusEvent }
   | { t: 'resync' }
   | { t: 'llm_request'; id: string; req: unknown }
+  | { t: 'llm_cancel'; id: string }
   | { t: 'chunk'; id: string; e: unknown }
   | { t: 'done'; id: string; result?: unknown; error?: string }
   | { t: 'peers' | 'cursor' | 'drag' }
@@ -151,10 +152,11 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
           resolve(ws)
         } else if (msg.t === 'event') listeners.forEach((l) => l(msg.e))
         else if (msg.t === 'resync') hooks.onResync()
+        else if (msg.t === 'llm_cancel' && hooks.relay) hooks.relay.cancel(msg.id)
         else if (msg.t === 'llm_request' && hooks.relay) {
           // Le serveur demande un appel au modèle avec l'abonnement de ce poste.
           const reply = (body: Record<string, unknown>) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ t: 'llm_reply', id: msg.id, ...body }))
-          hooks.relay.run(msg.req).then((response) => reply({ response }), (e) => reply({ error: typeof e === 'string' ? e : 'appel au modèle impossible' }))
+          hooks.relay.run(msg.id, msg.req).then((r) => reply({ response: r.response, usage: r.usage }), (e) => reply({ error: typeof e === 'string' ? e : 'appel au modèle impossible' }))
         }
         else if (msg.t === 'chunk') streams.get(msg.id)?.onEvent(msg.e)
         else if (msg.t === 'peers' || msg.t === 'cursor' || msg.t === 'drag') signalListeners.forEach((l) => l(msg))

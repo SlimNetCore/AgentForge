@@ -54,7 +54,7 @@ fn main() -> anyhow::Result<()> {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc::rpc, rpc::rpc_stream, background::background_status, background::background_set, relay::llm_relay_available, relay::llm_relay_run])
+        .invoke_handler(tauri::generate_handler![rpc::rpc, rpc::rpc_stream, background::background_status, background::background_set, relay::llm_relay_available, relay::llm_relay_run, relay::llm_relay_cancel])
         .run(tauri::generate_context!())
         .context("error while running AgentForge")
 }

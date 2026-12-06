@@ -170,8 +170,9 @@ async fn setup(State(s): State<ServerState>, Json(b): Json<Setup>) -> ApiResult<
     let user = s.runtime.db.user_create(&b.email, &b.name, Role::Admin.as_str(), &hash).await?;
     if s.lock_host_commands {
         forge_core::policy::set_host_commands(false);
-        forge_core::policy::set_personal_providers(false);
     }
+    // Le serveur n'appelle jamais lui-même le CLI d'un abonnement : seul le relais le fait, depuis l'application du membre.
+    forge_core::policy::set_personal_providers(false);
     open_session(&s, &user).await
 }
 
@@ -279,7 +280,7 @@ enum ClientMessage {
     /// L'application de bureau offre l'abonnement Claude de son membre (CLI installé et connecté).
     RelayReady,
     /// Réponse à une requête `llm_request` relayée.
-    LlmReply { id: String, #[serde(default)] response: Option<forge_core::llm::ChatResponse>, #[serde(default)] error: Option<String> },
+    LlmReply { id: String, #[serde(default)] response: Option<forge_core::llm::ChatResponse>, #[serde(default)] usage: Option<forge_core::llm::Usage>, #[serde(default)] error: Option<String> },
 }
 
 /// Retire l'offre de relais d'une connexion quand elle se termine, quelle qu'en soit la raison.
@@ -402,10 +403,10 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                                 relay = Some(RelayOffer(s.runtime.relay.clone(), s.runtime.relay.register(user, out_tx.clone())));
                             }
                         }
-                        Ok(ClientMessage::LlmReply { id, response, error }) => {
+                        Ok(ClientMessage::LlmReply { id, response, usage, error }) => {
                             if let Some(offer) = &relay {
                                 let result = match (response, error) {
-                                    (Some(r), _) => Ok(r.clone()),
+                                    (Some(r), _) => Ok((r.clone(), usage.unwrap_or_default())),
                                     (None, e) => Err(e.clone().unwrap_or_else(|| "réponse vide".into())),
                                 };
                                 s.runtime.relay.reply(offer.1, id, result);
