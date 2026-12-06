@@ -24,7 +24,7 @@ forge-connectors.workspace = true
 forge-orchestrator.workspace = true
 forge-skills.workspace = true
 thiserror.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23.1"
 tokio-rustls = "0.26"
 rustls-platform-verifier = "0.7"
@@ -37,6 +37,10 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+argon2 = { version = "0.6.0", features = ["getrandom"] }
+sha2 = "0.11"
+tower-http = { version = "0.6", features = ["fs"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
