@@ -125,15 +125,67 @@ pub async fn chat_files(state: &Runtime, agent_id: String) -> CommandResult<Vec<
     Ok(state.rag.list_files(&ids).await?)
 }
 
+/// Réponses en cours d'un chat : identifiant de requête → (demandeur, signal d'arrêt). Seul le demandeur arrête.
+type Running = std::collections::HashMap<String, (String, std::sync::Arc<tokio::sync::Notify>)>;
+
+fn running() -> &'static std::sync::Mutex<Running> {
+    static RUNNING: std::sync::OnceLock<std::sync::Mutex<Running>> = std::sync::OnceLock::new();
+    RUNNING.get_or_init(Default::default)
+}
+
+/// Inscription d'une réponse en cours ; elle disparaît du registre quand la réponse se termine, quelle que soit l'issue.
+struct RunningGuard(String);
+
+impl RunningGuard {
+    fn register(request_id: &str, requester: &str) -> (Self, std::sync::Arc<tokio::sync::Notify>) {
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        if let Ok(mut map) = running().lock() {
+            map.insert(request_id.to_owned(), (requester.to_owned(), stop.clone()));
+        }
+        (Self(request_id.to_owned()), stop)
+    }
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = running().lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+/// Arrête la réponse `request_id` si `requester` l'a demandée ; `false` sinon (inconnue, finie, ou d'un autre).
+pub fn chat_cancel(request_id: &str, requester: &str) -> bool {
+    let Ok(map) = running().lock() else { return false };
+    match map.get(request_id) {
+        Some((owner, stop)) if owner == requester => {
+            stop.notify_one();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Réglages d'une question posée à la base de connaissance.
+#[derive(Default)]
+pub struct ChatOptions {
+    pub files: Vec<String>,
+    pub wide: bool,
+    /// Bases choisies (vide = toutes celles de l'agent).
+    pub kbs: Vec<String>,
+    pub rerank: bool,
+    /// Identifiant de requête et demandeur, pour pouvoir arrêter la réponse.
+    pub request: Option<(String, String)>,
+}
+
 /// Interroge un agent sur sa base de connaissance. Les sources, fragments de réponse et la fin
-/// arrivent sur `on_event` ; la commande renvoie la réponse complète.
+/// arrivent sur `on_event` ; la commande renvoie la réponse complète (vide si elle a été arrêtée).
 pub async fn chat_send(
     state: &Runtime,
     agent_id: String,
     history: Vec<ChatMessage>,
     question: String,
-    files: Option<Vec<String>>,
-    wide: Option<bool>,
+    options: ChatOptions,
     on_event: Sink,
 ) -> CommandResult<String> {
     let agent = state.db.get_agent(&agent_id).await?;
@@ -147,10 +199,48 @@ pub async fn chat_send(
             }
         }
     });
-    let result = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, forge_rag::ChatScope { files: &files.unwrap_or_default(), wide: wide.unwrap_or(false) }, &tx).await;
+    let scope = forge_rag::ChatScope { files: &options.files, wide: options.wide, kbs: &options.kbs, rerank: options.rerank };
+    let registered = options.request.as_ref().map(|(id, who)| RunningGuard::register(id, who));
+    let run = state.rag.chat_stream(&agent, llm.as_ref(), history, &question, scope, &tx);
+    let result = match &registered {
+        Some((_, stop)) => tokio::select! {
+            r = run => r,
+            () = stop.notified() => {
+                // La génération est coupée ici : le flux du modèle est abandonné, rien ne tourne en arrière-plan.
+                let _ = tx.send(ChatEvent::Done {});
+                Ok(String::new())
+            }
+        },
+        None => run.await,
+    };
+    drop(registered);
     drop(tx);
     if let Err(e) = relay.await {
         tracing::warn!(error = %e, "chat relay task failed");
     }
     Ok(result?)
+}
+
+#[cfg(test)]
+mod chat_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_requester_stops_a_running_answer_and_the_registry_is_cleared_after() {
+        let (guard, stop) = RunningGuard::register("req-1", "sara");
+        assert!(!chat_cancel("req-1", "paul"), "un autre membre n'arrête pas la réponse");
+        assert!(!chat_cancel("inconnue", "sara"));
+        assert!(chat_cancel("req-1", "sara"));
+        drop(stop);
+        drop(guard);
+        assert!(!chat_cancel("req-1", "sara"), "la réponse est finie : plus rien à arrêter");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_requested_before_the_wait_is_not_lost() {
+        let (_guard, stop) = RunningGuard::register("req-2", "sara");
+        assert!(chat_cancel("req-2", "sara"));
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(1), stop.notified()).await;
+        assert!(waited.is_ok());
+    }
 }

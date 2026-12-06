@@ -164,7 +164,7 @@ pub(super) fn out<T: Serialize>(value: T) -> CommandResult<Value> {
 
 /// Permission exigée par une commande ; `None` si elle n'existe pas.
 pub fn permission_of(cmd: &str) -> Option<Permission> {
-    if STREAMS.contains(&cmd) {
+    if STREAMS.contains(&cmd) || cmd == "chat_cancel" {
         return Some(Permission::Run);
     }
     if cmd == "me_change_password" {
@@ -290,9 +290,30 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
                 question: String,
                 files: Option<Vec<String>>,
                 wide: Option<bool>,
+                kbs: Option<Vec<String>>,
+                rerank: Option<bool>,
+                request_id: Option<String>,
             }
             let a: Args = parse(cmd, args)?;
-            out(knowledge::chat_send(rt, a.agent_id, a.history, a.question, a.files, a.wide, sink()).await?)
+            let requester = caller.user_id.clone().unwrap_or_else(|| caller.name.clone());
+            let options = knowledge::ChatOptions {
+                files: a.files.unwrap_or_default(),
+                wide: a.wide.unwrap_or(false),
+                kbs: a.kbs.unwrap_or_default(),
+                rerank: a.rerank.unwrap_or(false),
+                request: a.request_id.filter(|id| !id.is_empty()).map(|id| (id, requester)),
+            };
+            out(knowledge::chat_send(rt, a.agent_id, a.history, a.question, options, sink()).await?)
+        }
+        "chat_cancel" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                request_id: String,
+            }
+            let a: Args = parse(cmd, args)?;
+            let requester = caller.user_id.clone().unwrap_or_else(|| caller.name.clone());
+            out(knowledge::chat_cancel(&a.request_id, &requester))
         }
         // Le futur de la table porte un bras par commande : on le met sur le tas.
         _ => Box::pin(table::run(rt, cmd, args)).await,
@@ -444,6 +465,16 @@ mod tests {
         assert!(matches!(dispatch(&rt, &me, "me_change_password", change("faux"), None).await, Err(CommandError::Invalid(_))));
         dispatch(&rt, &me, "me_change_password", change("mot de passe long"), None).await?;
         assert!(crate::auth::verify_password("un autre mot de passe", &rt.db.user_password_hash(&id).await?));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_cancel_needs_the_run_right_and_stops_nothing_for_an_unknown_request() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let args = serde_json::json!({ "requestId": "inconnue" });
+        assert!(forbidden(&dispatch(&rt, &member(Role::Viewer), "chat_cancel", args.clone(), None).await));
+        assert_eq!(dispatch(&rt, &member(Role::Editor), "chat_cancel", args, None).await?, Value::Bool(false));
         Ok(())
     }
 
