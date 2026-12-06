@@ -319,6 +319,11 @@ Tâche : $ARGUMENTS
       if (typeof a.mode === 'string') s.mode = a.mode as AssistantSession['mode']
       return s
     }
+    case 'assistant_session_usage': {
+      const turns = assistant.turns[a.sessionId as string] ?? []
+      const chars = turns.reduce((n, t) => n + t.content.length, 0)
+      return { input_tokens: 1200 * turns.length, output_tokens: 300 * turns.length, cost_usd: turns.length > 0 ? 0.0042 * turns.length : null, context_tokens: Math.ceil(chars / 4) + 9000, context_limit: 32000 }
+    }
     case 'assistant_turn_changes': return [{ label: 'Pipeline « Démo » créé', action: 'created', entity_type: 'pipeline' }]
     case 'assistant_turn_undo': {
       const t = (assistant.turns[a.sessionId as string] ?? []).find((x) => x.id === a.turnId)

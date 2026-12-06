@@ -150,6 +150,16 @@ export interface AssistantTurn {
   created_at: string
 }
 
+/** Consommation d'une conversation et remplissage de son contexte. */
+export interface SessionUsage {
+  input_tokens: number
+  output_tokens: number
+  /** Absent quand aucun tarif n'est réglé pour les modèles utilisés. */
+  cost_usd: number | null
+  context_tokens: number
+  context_limit: number
+}
+
 /** Un changement fait par un tour de l'Assistant. */
 export interface AssistantChange {
   label: string
@@ -243,7 +253,9 @@ export const api = {
   assistantSessionDelete: (sessionId: string) => invoke<null>('assistant_session_delete', { sessionId }),
   assistantSessionImport: (provider: LlmProvider, model: string, title: string, turns: { role: string; content: string; error: boolean }[]) =>
     invoke<AssistantSession>('assistant_session_import', { provider, model, title, turns }),
-  assistantSend: (sessionId: string, message: string) => invoke<Task>('assistant_send', { sessionId, message }),
+  assistantSend: (sessionId: string, message: string, mentions?: { kind: string; id: string }[]) =>
+    invoke<Task>('assistant_send', { sessionId, message, mentions: mentions && mentions.length > 0 ? mentions : null }),
+  assistantSessionUsage: (sessionId: string) => invoke<SessionUsage>('assistant_session_usage', { sessionId }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
   /** Prompt système tel qu'il serait envoyé pour cet agent (brouillon compris), découpé par origine. */
   promptPreview: (agent: Agent, pipelineId: string | null, input: string | null) => invoke<PromptPreview>('prompt_preview', { agent, pipelineId, input }),

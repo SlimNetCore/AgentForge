@@ -7,7 +7,7 @@ import { ModelPicker } from '@/components/studio/ModelPicker'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { api, errorMessage, type AssistantSession, type AssistantTurn } from '@/lib/api'
+import { api, errorMessage, type AssistantSession, type AssistantTurn, type SessionUsage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
 import type { AgentStep, HumanRequest, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
@@ -18,6 +18,9 @@ import { ActionCard } from './ActionCard'
 import { ApprovalCard } from './ApprovalCard'
 import { approvalsFor, type AssistantMode } from './approvals'
 import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
+import { COMMANDS, commandMessage, detectTrigger, filterMentionItems, insertMention, type Mention, type Trigger } from './composer'
+import { MentionMenu } from './MentionMenu'
+import { StatusBar } from './StatusBar'
 import { importLegacyConversation, loadPrefs, savePrefs, type Prefs } from './legacy'
 import { ModePicker } from './ModePicker'
 import { SessionList } from './SessionList'
@@ -121,9 +124,16 @@ export function AssistantView() {
   const [pendingMode, setPendingMode] = useState<AssistantMode | null>(null)
   const [approvals, setApprovals] = useState<HumanRequest[]>([])
   const approvalTick = useLiveStore((s) => s.approvalTick)
+  // Zone de saisie : éléments joints avec @, menu de complétion, consommation de la conversation.
+  const [mentions, setMentions] = useState<Mention[]>([])
+  const [trigger, setTrigger] = useState<Trigger | null>(null)
+  const [menuIndex, setMenuIndex] = useState(0)
+  const [kbs, setKbs] = useState<{ id: string; name: string }[]>([])
+  const [usage, setUsage] = useState<SessionUsage | null>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
-  const { refreshAgents, refreshPipelines, setPipelineId, setView } = useAppStore()
+  const { agents, pipelines, refreshAgents, refreshPipelines, setPipelineId, setView } = useAppStore()
   const liveSteps = useLiveStore((s) => s.steps)
   const streams = useLiveStore((s) => s.streams)
   const bottom = useRef<HTMLDivElement>(null)
@@ -213,6 +223,21 @@ export function AssistantView() {
       window.clearInterval(timer)
     }
   }, [runningTask, approvalTick])
+  // Consommation et contexte : relus à chaque changement de conversation ou de tour, et pendant un tour.
+  useEffect(() => {
+    if (!session?.id) {
+      setUsage(null)
+      return
+    }
+    let cancelled = false
+    const load = () => void api.assistantSessionUsage(session.id).then((u) => !cancelled && setUsage(u)).catch(() => undefined)
+    load()
+    const timer = runningTask ? window.setInterval(load, 3000) : undefined
+    return () => {
+      cancelled = true
+      if (timer) window.clearInterval(timer)
+    }
+  }, [session?.id, runningTask, turns.length])
   const streamed = runningTask ? (streams[`${runningTask}|${ASSISTANT_AGENT_ID}`] ?? '') : ''
 
   // Fin d'un tour : agents et pipelines à relire s'il a construit quelque chose, et ouverture du résultat.
@@ -261,10 +286,60 @@ export function AssistantView() {
     bottom.current?.scrollIntoView({ behavior: 'smooth' })
   }, [turns.length, cards.length, busy, queue.length, streamed.length])
 
+  const menuItems = useMemo(() => {
+    if (!trigger) return []
+    if (trigger.kind === '/') return filterMentionItems(trigger.query, COMMANDS.map((c) => ({ label: c.name, hint: c.hint, key: `/${c.name}`, mention: null as Mention | null })))
+    const all = [
+      ...agents.map((a) => ({ label: a.name, hint: 'agent', key: `agent:${a.id}`, mention: { kind: 'agent', id: a.id, label: a.name } as Mention })),
+      ...pipelines.map((p) => ({ label: p.name, hint: 'pipeline', key: `pipeline:${p.id}`, mention: { kind: 'pipeline', id: p.id, label: p.name } as Mention })),
+      ...kbs.map((k) => ({ label: k.name, hint: 'base de connaissance', key: `kb:${k.id}`, mention: { kind: 'kb', id: k.id, label: k.name } as Mention })),
+    ]
+    return filterMentionItems(trigger.query, all)
+  }, [trigger, agents, pipelines, kbs])
+
+  const onType = (value: string, caret: number) => {
+    setText(value)
+    const t = detectTrigger(value, caret)
+    setTrigger(t)
+    setMenuIndex(0)
+    if (t?.kind === '@' && kbs.length === 0) void api.kbList().then((l) => setKbs(l.map((k) => ({ id: k.id, name: k.name })))).catch(() => undefined)
+  }
+
+  const pick = (i: number) => {
+    const item = menuItems[i]
+    if (!item || !trigger) return
+    const caret = input.current?.selectionStart ?? text.length
+    if (trigger.kind === '/') {
+      setText(`/${item.label} `)
+    } else if (item.mention) {
+      const next = insertMention(text, trigger, caret, item.label)
+      setText(next.text)
+      const m = item.mention
+      setMentions((cur) => (cur.some((x) => x.kind === m.kind && x.id === m.id) ? cur : [...cur, m]))
+      window.setTimeout(() => input.current?.setSelectionRange(next.caret, next.caret), 0)
+    }
+    setTrigger(null)
+    input.current?.focus()
+  }
+
   const send = async (override?: string) => {
-    const message = (override ?? text).trim()
+    let message = (override ?? text).trim()
     if (!message || !model) return
-    if (override === undefined) setText('')
+    // Éléments joints : seuls ceux dont le nom est encore dans le texte. Les messages mis en file ou suggérés n'en ont pas.
+    const attached = override === undefined ? mentions.filter((m) => message.includes(`@${m.label}`)) : []
+    if (override === undefined) {
+      const cmd = /^\/(\S+)\s*([\s\S]*)$/.exec(message)
+      if (cmd) {
+        const known = COMMANDS.find((c) => c.name === cmd[1])
+        if (!known) return setError(`Commande inconnue : /${cmd[1]}. Commandes : ${COMMANDS.map((c) => `/${c.name}`).join(', ')}.`)
+        const r = commandMessage(known, attached, cmd[2])
+        if (!r.ok) return setError(r.help)
+        message = r.text
+      }
+      setText('')
+      setMentions([])
+      setTrigger(null)
+    }
     // Un tour est en cours : le message attend son tour.
     if (busy || sending) return queueStore.push(session?.id ?? '', message)
     setError(null)
@@ -276,7 +351,7 @@ export function AssistantView() {
         setSession(current)
         patchPrefs({ active: current.id })
       }
-      await api.assistantSend(current.id, message)
+      await api.assistantSend(current.id, message, attached)
       const got = await api.assistantSessionGet(current.id)
       setSession(got.session)
       setTurns(got.turns)
@@ -286,6 +361,7 @@ export function AssistantView() {
       // Le message n'est pas perdu : il revient dans la zone de saisie.
       setText((t) => (t.trim() ? `${t}
 ${message}` : message))
+      setMentions(attached)
     } finally {
       setSending(false)
     }
@@ -492,13 +568,40 @@ ${message}` : message))
             {error && <p className="text-sm text-destructive">{error}</p>}
             {!model && <p className="text-xs text-state-waiting">Choisissez un modèle ci-dessus pour commencer.</p>}
             {mode === 'plan' && <p className="text-xs text-muted-foreground">Mode plan : l’Assistant décrit ce qu’il ferait, sans rien modifier. Passez en « Demander » ou « Accepter » pour qu’il agisse.</p>}
+            {trigger && menuItems.length > 0 && <MentionMenu items={menuItems} index={menuIndex} onPick={pick} />}
+            {mentions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" data-testid="mention-chips">
+                {mentions.map((m) => (
+                  <span key={`${m.kind}:${m.id}`} className="flex items-center gap-1 rounded-full border border-primary/40 px-2 py-0.5 text-xs">
+                    @{m.label}
+                    <button type="button" aria-label={`Retirer ${m.label}`} className="text-muted-foreground hover:text-foreground" onClick={() => setMentions((cur) => cur.filter((x) => x !== m))}>
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2">
               <Textarea
+                ref={input}
                 rows={2}
                 value={text}
-                placeholder={busy ? 'L’assistant travaille : votre message partira à la fin de son tour…' : 'Posez une question, ou décrivez le pipeline à construire… (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)'}
-                onChange={(e) => setText(e.target.value)}
+                placeholder={busy ? 'L’assistant travaille : votre message partira à la fin de son tour…' : 'Posez une question, ou décrivez le pipeline à construire… (@ pour joindre un agent, un pipeline ou une base, / pour une commande)'}
+                onChange={(e) => onType(e.target.value, e.target.selectionStart)}
                 onKeyDown={(e) => {
+                  if (trigger && menuItems.length > 0) {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : menuItems.length - 1)) % menuItems.length)
+                      return
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      e.preventDefault()
+                      pick(menuIndex)
+                      return
+                    }
+                    if (e.key === 'Escape') return setTrigger(null)
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
                     void send()
@@ -511,6 +614,7 @@ ${message}` : message))
             </div>
           </div>
         </div>
+        <StatusBar model={model} mode={mode} usage={usage} />
       </div>
     </div>
   )
