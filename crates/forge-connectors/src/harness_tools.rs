@@ -294,6 +294,7 @@ pub(crate) fn register(ws: &Workspace, reg: &mut ToolRegistry) {
             let w = w.clone();
             async move {
                 let command = arg(&a, "command")?;
+                forge_core::policy::check_host_commands()?;
                 check_command(&command)?;
                 let cwd = w.resolve_path(a.get("cwd").and_then(Value::as_str).unwrap_or("")).await.map_err(err)?;
                 let secs = a.get("timeout_secs").and_then(Value::as_u64).map_or(120, |n| n.clamp(5, 900));

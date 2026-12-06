@@ -14,6 +14,7 @@ pub mod settings;
 pub mod skills;
 pub mod system;
 pub mod tasks;
+pub mod users;
 pub mod caller;
 pub mod dispatch;
 pub mod error;

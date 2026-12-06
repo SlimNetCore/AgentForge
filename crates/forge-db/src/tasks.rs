@@ -23,6 +23,16 @@ fn from_row(r: &SqliteRow) -> DbResult<Task> {
 }
 
 impl Db {
+    /// Note qui a lancé l'exécution (espace d'équipe).
+    pub async fn set_task_started_by(&self, task_id: &str, name: &str) -> DbResult<()> {
+        sqlx::query("UPDATE tasks SET started_by = ? WHERE id = ?").bind(name).bind(task_id).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    pub async fn task_started_by(&self, task_id: &str) -> DbResult<Option<String>> {
+        Ok(sqlx::query_scalar::<_, Option<String>>("SELECT started_by FROM tasks WHERE id = ?").bind(task_id).fetch_optional(self.pool()).await?.flatten())
+    }
+
     pub async fn create_task(&self, t: &Task) -> DbResult<Task> {
         let id = new_id();
         sqlx::query(

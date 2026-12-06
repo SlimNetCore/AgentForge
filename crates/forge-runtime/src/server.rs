@@ -26,11 +26,13 @@ pub struct ServerState {
     pub limiter: Arc<crate::auth::LoginLimiter>,
     /// Dossier de l'interface compilée, servie au navigateur.
     pub ui_dir: Option<std::path::PathBuf>,
+    /// Interdire les commandes sur la machine hôte dès que l'espace a des comptes (voir `forge_core::policy`).
+    pub lock_host_commands: bool,
 }
 
 impl ServerState {
     pub fn new(runtime: Arc<Runtime>, api_key: Option<String>) -> Self {
-        Self { runtime, api_key, setup_token: None, limiter: Arc::default(), ui_dir: None }
+        Self { runtime, api_key, setup_token: None, limiter: Arc::default(), ui_dir: None, lock_host_commands: false }
     }
 }
 

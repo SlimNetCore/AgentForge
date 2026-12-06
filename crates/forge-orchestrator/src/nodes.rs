@@ -180,6 +180,7 @@ async fn script(command: &str, data: &str, workdir: &Path, timeout: Duration) ->
     if command.trim().is_empty() {
         return Err("la commande du script est vide".to_owned());
     }
+    forge_core::policy::check_host_commands()?;
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd");
         c.arg("/C").arg(command);

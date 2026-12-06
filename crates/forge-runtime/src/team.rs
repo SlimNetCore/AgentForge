@@ -132,6 +132,9 @@ async fn setup(State(s): State<ServerState>, Json(b): Json<Setup>) -> ApiResult<
     auth::check_password(&b.password).map_err(|m| ApiError(StatusCode::BAD_REQUEST, m))?;
     let hash = hash_blocking(b.password).await?;
     let user = s.runtime.db.user_create(&b.email, &b.name, Role::Admin.as_str(), &hash).await?;
+    if s.lock_host_commands {
+        forge_core::policy::set_host_commands(false);
+    }
     open_session(&s, &user).await
 }
 
