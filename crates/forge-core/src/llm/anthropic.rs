@@ -89,6 +89,13 @@ fn billed_input(usage: &Value) -> Option<u64> {
     Some(n("input_tokens") + n("cache_creation_input_tokens") * 5 / 4 + n("cache_read_input_tokens") / 10)
 }
 
+/// Ce que le cache a évité de payer, en jetons d'entrée plein tarif : 90 % des lectures, moins le
+/// surcoût de 25 % des écritures.
+fn cache_saved(usage: &Value) -> u64 {
+    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+    (n("cache_read_input_tokens") * 9 / 10).saturating_sub(n("cache_creation_input_tokens") / 4)
+}
+
 impl AnthropicClient {
     fn body(req: &ChatRequest, stream: bool) -> Value {
         let (system, mut messages) = encode(req);
@@ -194,6 +201,7 @@ impl AnthropicClient {
                 .await
                 .map_err(|e| CoreError::Llm(e.to_string()))?;
             self.usage.add(billed_input(&v["usage"]), v["usage"]["output_tokens"].as_u64());
+            self.usage.add_cache_saved(cache_saved(&v["usage"]));
             let mut content = String::new();
             let mut tool_calls = Vec::new();
             for block in v["content"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -231,7 +239,10 @@ impl AnthropicClient {
         super::for_each_sse_data(resp, |data| {
             let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(()) };
             match v["type"].as_str() {
-                Some("message_start") => tokens_in = billed_input(&v["message"]["usage"]),
+                Some("message_start") => {
+                    tokens_in = billed_input(&v["message"]["usage"]);
+                    self.usage.add_cache_saved(cache_saved(&v["message"]["usage"]));
+                }
                 Some("content_block_start") => {
                     if v["content_block"]["type"] == "fallback" {
                         // Bascule sur le modèle de repli : ce qui précède vient de la tentative refusée.
@@ -415,6 +426,8 @@ mod tests {
     #[test]
     fn cache_reads_are_billed_at_a_tenth_and_writes_at_125_percent() {
         let u = json!({"input_tokens": 100, "cache_creation_input_tokens": 400, "cache_read_input_tokens": 1000});
+        assert_eq!(cache_saved(&u), 800);
+        assert_eq!(cache_saved(&json!({"input_tokens": 100, "cache_creation_input_tokens": 400})), 0);
         assert_eq!(billed_input(&u), Some(100 + 500 + 100));
         assert_eq!(billed_input(&json!({})), None);
     }

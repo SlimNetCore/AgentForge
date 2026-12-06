@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { MessageList } from '@/components/canvas/ConversationInspector'
 import { TaskDetail } from './TaskDetail'
 import { ActivityCharts } from './ActivityCharts'
+import { CostInsights } from './CostInsights'
 import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -171,6 +172,7 @@ export function DashboardView() {
           </Card>
 
           <div>
+            <CostInsights agents={agents} pipelines={pipelines} />
             <ActivityCharts agents={agents} agentStats={agentStats} />
           </div>
 

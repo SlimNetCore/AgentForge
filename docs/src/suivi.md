@@ -59,3 +59,15 @@ L'état d'une exécution porte toujours une icône et un libellé en plus de la 
 ## Largeur de la liste des exécutions
 
 La liste de gauche se redimensionne : faites glisser le trait qui la sépare du détail (ou placez-y le focus et utilisez les flèches gauche et droite). Un double-clic rétablit la largeur d'origine. Sur un panneau étroit, le titre passe sur deux lignes et l'état passe sous le nom du pipeline, sans défilement horizontal.
+
+## Tableau de bord : coûts et résultats
+
+La section **Coûts et résultats** du tableau de bord sert à décider où agir. Choisissez la période (7, 30 ou 90 jours) ; chaque chiffre est comparé à la période précédente de même durée.
+
+- **Coût par jour**, réparti **par pipeline** ou **par agent** : les six plus gros postes ont leur couleur, le reste est regroupé dans « Autres ». Sans tarif configuré, les montants sont affichés en jetons.
+- **À regarder en premier** : jusqu'à quatre constats tirés des chiffres. Un poste qui pèse 40 % ou plus du total, un pipeline qui réussit moins de 8 fois sur 10 (sur au moins 3 exécutions terminées), une hausse de coût de 50 % ou plus, le pipeline le plus cher par exécution réussie. Un bouton ouvre le pipeline concerné.
+- **Taux de réussite par pipeline** : réussies et en échec, tendance en points, coût par exécution réussie.
+- **Agents les plus chers** sur la période, tous pipelines confondus, avec leur part du total.
+- **Économies** :
+  - *Cache de prompt* : jetons d'entrée que le cache a évité de facturer (90 % des lectures du cache, moins le surcoût de 25 % des écritures) et leur valeur au tarif du modèle. Mesuré pour les modèles Anthropic, à partir des exécutions lancées après la mise à jour qui l'a introduit.
+  - *Compaction* : jetons retirés de l'historique quand il a été résumé. C'est un minimum, chaque appel suivant de l'agent en profite aussi.

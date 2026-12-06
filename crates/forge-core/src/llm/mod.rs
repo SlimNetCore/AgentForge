@@ -106,6 +106,8 @@ pub(crate) const CONTINUE_PROMPT: &str = "Continue exactement là où tu t'es ar
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Jetons d'entrée (équivalent plein tarif) que le cache de prompt a évité de facturer.
+    pub cache_saved_tokens: u64,
 }
 
 /// Compteur partagé par les clients LLM.
@@ -117,6 +119,10 @@ impl UsageCounter {
         let mut u = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         u.input_tokens += input.unwrap_or(0);
         u.output_tokens += output.unwrap_or(0);
+    }
+
+    pub(crate) fn add_cache_saved(&self, tokens: u64) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cache_saved_tokens += tokens;
     }
 
     pub(crate) fn take(&self) -> Usage {

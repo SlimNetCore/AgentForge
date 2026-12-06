@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod audit;
 pub mod error;
+pub mod insights;
 pub mod knowledge;
 pub mod messages;
 pub mod pipelines;

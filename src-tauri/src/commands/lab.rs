@@ -464,6 +464,12 @@ pub async fn sandbox_status() -> CommandResult<String> {
 
 // ---------------------------------------------------------------- graphiques et pastilles
 
+/// Coûts par jour, pipeline et agent, résultats par pipeline et économies (cache, compaction).
+#[tauri::command]
+pub async fn cost_insights(state: State<'_, AppState>, days: Option<i64>) -> CommandResult<forge_db::insights::CostInsights> {
+    Ok(state.db.cost_insights(days.unwrap_or(30)).await?)
+}
+
 #[tauri::command]
 pub async fn daily_stats(state: State<'_, AppState>, days: Option<i64>) -> CommandResult<Vec<forge_core::models::DailyStat>> {
     Ok(state.db.daily_stats(days.unwrap_or(30)).await?)

@@ -760,6 +760,16 @@ pub struct UsageRecord {
     pub output_tokens: u64,
     /// Coût en dollars si un tarif est configuré pour ce modèle.
     pub cost_usd: Option<f64>,
+    /// Jetons d'entrée (équivalent plein tarif) que le cache de prompt a évité de facturer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_saved_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_saved_usd: Option<f64>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl LlmAgentExecutor {
@@ -783,16 +793,16 @@ impl LlmAgentExecutor {
         if usage.input_tokens == 0 && usage.output_tokens == 0 {
             return;
         }
-        let cost_usd = self
-            .price_of(&agent.model)
-            .await
-            .map(|(i, o)| (usage.input_tokens as f64 * i + usage.output_tokens as f64 * o) / 1_000_000.0);
+        let price = self.price_of(&agent.model).await;
+        let cost_usd = price.map(|(i, o)| (usage.input_tokens as f64 * i + usage.output_tokens as f64 * o) / 1_000_000.0);
         let record = UsageRecord {
             provider: agent.provider.as_str().to_owned(),
             model: agent.model.clone(),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cost_usd,
+            cache_saved_tokens: usage.cache_saved_tokens,
+            cache_saved_usd: price.filter(|_| usage.cache_saved_tokens > 0).map(|(i, _)| usage.cache_saved_tokens as f64 * i / 1_000_000.0),
         };
         let step = AgentStep {
             id: forge_db::new_id(),

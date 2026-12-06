@@ -444,6 +444,22 @@ Tâche : $ARGUMENTS
     case 'human_pending': return db.human
     case 'human_answer': db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true
     case 'sandbox_status': return 'Docker fonctionne : un conteneur de test a tourné.'
+    case 'cost_insights': {
+      const n = Number(a.days ?? 30)
+      const pid = db.pipelines[0]?.id ?? null
+      const points = Array.from({ length: Math.min(n, 14) }, (_, i) => new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10)).flatMap((day, i) =>
+        db.agents.slice(0, 3).map((ag, k) => ({ day, pipeline_id: k === 2 && i % 3 === 0 ? null : pid, agent_id: ag.id, input_tokens: 4000 + ((i * 7919 + k * 977) % 20000), output_tokens: 900 + ((i * 3571) % 4000), cost_usd: Number((0.04 + ((i * (k + 2)) % 7) * (k === 1 ? 0.11 : 0.03)).toFixed(2)) })),
+      )
+      return {
+        days: n,
+        points,
+        outcomes: [
+          { pipeline_id: pid, runs: 11, succeeded: 6, failed: 4, cancelled: 1, cost_usd: 6.4, prev_runs: 9, prev_succeeded: 8, prev_failed: 1, prev_cost_usd: 3.1 },
+          { pipeline_id: null, runs: 4, succeeded: 4, failed: 0, cancelled: 0, cost_usd: 0.6, prev_runs: 2, prev_succeeded: 2, prev_failed: 0, prev_cost_usd: 0.2 },
+        ],
+        savings: { cache_tokens: 1_840_000, cache_usd: 5.52, compactions: 7, compaction_tokens: 96_000 },
+      }
+    }
     case 'daily_stats': {
       const n = Number(a.days ?? 30)
       return Array.from({ length: Math.min(n, 14) }, (_, i) => {

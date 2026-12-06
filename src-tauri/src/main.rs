@@ -96,6 +96,7 @@ fn main() -> anyhow::Result<()> {
             commands::cleanup::workspace_clean,
             commands::cleanup::task_delete,
             commands::lab::daily_stats,
+            commands::lab::cost_insights,
             commands::lab::agent_badges,
             commands::lab::agent_options_get,
             commands::lab::agent_options_set,

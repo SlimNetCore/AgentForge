@@ -95,6 +95,24 @@ export interface TaskVersion {
   label: string
 }
 
+export interface CostInsights {
+  days: number
+  points: { day: string; pipeline_id: string | null; agent_id: string; input_tokens: number; output_tokens: number; cost_usd: number | null }[]
+  outcomes: {
+    pipeline_id: string | null
+    runs: number
+    succeeded: number
+    failed: number
+    cancelled: number
+    cost_usd: number | null
+    prev_runs: number
+    prev_succeeded: number
+    prev_failed: number
+    prev_cost_usd: number | null
+  }[]
+  savings: { cache_tokens: number; cache_usd: number | null; compactions: number; compaction_tokens: number }
+}
+
 export interface PromptPreview {
   sections: { key: 'instructions' | 'rules' | 'memory' | 'skills'; title: string; text: string }[]
   /** Variables écrites dans les instructions mais non remplacées. */
@@ -218,6 +236,8 @@ export const api = {
   humanAnswer: (id: string, answer: string) => invoke<boolean>('human_answer', { id, answer }),
   sandboxStatus: () => invoke<string>('sandbox_status'),
   dailyStats: (days: number) => invoke<DailyStat[]>('daily_stats', { days }),
+  /** Coûts par jour, pipeline et agent, résultats par pipeline et économies (cache, compaction). */
+  costInsights: (days: number) => invoke<CostInsights>('cost_insights', { days }),
   agentBadges: () => invoke<AgentBadges[]>('agent_badges'),
   pipelineExclusiveAgents: (id: string) => invoke<string[]>('pipeline_exclusive_agents', { id }),
   pipelineDeleteFull: (id: string, withAgents: boolean) => invoke<string[]>('pipeline_delete_full', { id, withAgents }),
