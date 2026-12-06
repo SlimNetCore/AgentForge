@@ -37,7 +37,7 @@ interface Result {
 }
 
 /** Suit un essai jusqu'à sa fin, puis charge sa sortie et sa consommation. */
-function useRun(taskId: string | null): Result & { status: Task['status'] | null; activity: string } {
+export function useRun(taskId: string | null): Result & { status: Task['status'] | null; activity: string } {
   const live = useLiveStore((s) => (taskId ? s.taskStatus[taskId] : undefined))
   const lastStep = useLiveStore((s) => (taskId ? [...s.steps].reverse().find((x) => x.task_id === taskId && x.kind !== 'usage') : undefined))
   const [res, setRes] = useState<Result>({ task: null, steps: [], output: '' })
@@ -63,7 +63,7 @@ function useRun(taskId: string | null): Result & { status: Task['status'] | null
   return { ...res, status, activity: lastStep ? (STEP_LABEL[lastStep.kind] ?? lastStep.kind) : 'Démarrage…' }
 }
 
-function RunCard({ title, taskId, run }: { title: string; taskId: string; run: ReturnType<typeof useRun> }) {
+export function RunCard({ title, taskId, run }: { title: string; taskId: string; run: ReturnType<typeof useRun> }) {
   const active = run.status === 'running' || run.status === 'pending'
   const usage = sumUsage(run.steps)
   const times = run.steps.map((s) => new Date(s.created_at).getTime())

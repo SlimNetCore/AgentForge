@@ -27,6 +27,14 @@ pub async fn agent_test(state: State<'_, AppState>, agent: Agent, input: String,
     Ok(task)
 }
 
+/// Prompt système tel qu'il serait envoyé pour cet agent (brouillon compris), découpé par origine.
+/// `input` est une consigne d'exemple pour résoudre les variables qui dépendent de la tâche.
+#[tauri::command]
+pub async fn prompt_preview(state: State<'_, AppState>, agent: Agent, pipeline_id: Option<String>, input: Option<String>) -> CommandResult<forge_orchestrator::prompt::PromptPreview> {
+    let input = input.filter(|i| !i.trim().is_empty());
+    Ok(forge_orchestrator::prompt::preview(&state.db, &agent, pipeline_id.as_deref(), input.as_deref(), true).await)
+}
+
 // ---------------------------------------------------------------- outils
 
 #[derive(Serialize)]

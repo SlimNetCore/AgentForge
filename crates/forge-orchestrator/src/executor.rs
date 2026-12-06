@@ -249,6 +249,22 @@ note-le avec l'outil `remember`.";
 const SHARED_PROMPT: &str = "\nLe pipeline a une mémoire partagée par toute l'équipe : quand tu apprends un fait utile aux autres agents, \
 note-le avec l'outil `share_memory`.";
 
+/// Règles que la plateforme ajoute aux instructions, selon ce que l'agent a le droit de faire.
+pub(crate) fn platform_rules(can_decide: bool, can_remember: bool, can_share: bool, delegates: bool, asks: bool) -> String {
+    let mut out = String::from(AUTONOMY_PROMPT);
+    for (on, text) in [(can_decide, DECISION_PROMPT), (can_remember, MEMORY_PROMPT), (can_share, SHARED_PROMPT), (delegates, DELEGATE_PROMPT), (asks, ASK_PROMPT)] {
+        if on {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+/// Bloc « Mémoire » du prompt, avec les limites de l'exécution.
+pub(crate) fn memory_text(notes: &[String], shared: &[(String, String)]) -> String {
+    crate::prompt::memory_block(notes, shared, MEMORY_MAX_NOTES, MEMORY_MAX_CHARS)
+}
+
 const AUTONOMY_PROMPT: &str = "# Autonomie
 Tu travailles de façon autonome : personne ne répondra à tes questions pendant l'exécution. Ne demande jamais de confirmation ni de précision ; fais des hypothèses raisonnables et avance. Livre toujours le résultat COMPLET demandé dans ta réponse finale (par exemple tous les chapitres d'un livre, pas seulement un plan ni un résumé) et ne promets jamais une suite : termine le travail.";
 
@@ -509,7 +525,7 @@ impl LlmAgentExecutor {
             tools.register(std::sync::Arc::new(SharedMemoryTool { db: self.db.clone(), pipeline_id: pid.clone(), author: agent.name.clone(), task_id: req.task_id.clone() }));
         }
         // Options de l'agent : délégation à d'autres agents, question à l'humain, confirmation d'actions sensibles.
-        let mut extra_prompt = String::new();
+        let (mut delegating, mut asking) = (false, false);
         if can_decide {
             if depth < MAX_DELEGATION_DEPTH && !opts.delegates.is_empty() {
                 let mut targets = Vec::new();
@@ -527,13 +543,13 @@ impl LlmAgentExecutor {
                         tools.register(std::sync::Arc::new(crate::agent_tools::TodoTool::default()));
                     }
                     tools.register(std::sync::Arc::new(delegate));
-                    extra_prompt.push_str(DELEGATE_PROMPT);
+                    delegating = true;
                 }
             }
             if let Some(gate) = &self.human {
                 if opts.ask_user {
                     tools.register(std::sync::Arc::new(AskTool { gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
-                    extra_prompt.push_str(ASK_PROMPT);
+                    asking = true;
                 }
                 // Accord humain : outils choisis sur l'agent, plus ceux imposés par les garde-fous du pipeline.
                 let mut confirm = opts.confirm_tools.clone();
@@ -553,28 +569,17 @@ impl LlmAgentExecutor {
                 agent_name: agent.name.clone(),
             })
         });
-        let mut memory_block = String::new();
-        if !notes.is_empty() {
-            memory_block.push_str("\n\n# Mémoire\nFaits que tu as retenus lors d'exécutions précédentes :\n");
-            let start = notes.len().saturating_sub(MEMORY_MAX_NOTES);
-            for n in &notes[start..] {
-                if memory_block.len() + n.content.len() > MEMORY_MAX_CHARS {
-                    break;
-                }
-                memory_block.push_str(&format!("- {}\n", n.content));
-            }
-        }
-        if !shared_notes.is_empty() {
-            let mut block = String::from("\n\n# Mémoire partagée du pipeline\nFaits notés par l'équipe (agents ou utilisateur) lors de cette exécution ou des précédentes :\n");
-            let start = shared_notes.len().saturating_sub(MEMORY_MAX_NOTES);
-            for n in &shared_notes[start..] {
-                if block.len() + n.content.len() > MEMORY_MAX_CHARS {
-                    break;
-                }
-                block.push_str(&format!("- [{}] {}\n", n.author, n.content));
-            }
-            memory_block.push_str(&block);
-        }
+        let memory_block = memory_text(
+            &notes.into_iter().map(|n| n.content).collect::<Vec<_>>(),
+            &shared_notes.into_iter().map(|n| (n.author, n.content)).collect::<Vec<_>>(),
+        );
+        // Variables `{{…}}` des instructions : date, agent, pipeline, tâche et sorties reçues.
+        let pipeline_name = match &guard_pipeline {
+            Some(pid) => self.db.get_pipeline(pid).await.ok().map(|p| p.name),
+            None => None,
+        };
+        let (instructions, _) = crate::prompt::render(&agent.system_prompt, &crate::prompt::PromptContext { agent, pipeline: pipeline_name.as_deref(), input: Some(&req.input) });
+        let pieces = crate::prompt::PromptPieces::new(agent, &instructions, platform_rules(can_decide, can_remember, can_share, delegating, asking), memory_block);
         // Trace détaillée : chaque étape est persistée (et diffusée) au fil de l'eau, même si l'agent échoue.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         // Entrée reçue par l'agent (tâche + sorties amont ou retours de revue), pour le suivi.
@@ -688,18 +693,7 @@ impl LlmAgentExecutor {
             config: AgentConfig {
                 model: agent.model.clone(),
                 temperature: agent.temperature,
-                system_prompt: compose_system_prompt(
-                    &format!(
-                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{}{extra_prompt}{memory_block}",
-                        agent.name,
-                        agent.role,
-                        agent.system_prompt,
-                        if can_decide { DECISION_PROMPT } else { "" },
-                        if can_remember { MEMORY_PROMPT } else { "" },
-                        if can_share { SHARED_PROMPT } else { "" }
-                    ),
-                    &skills,
-                ),
+                system_prompt: compose_system_prompt(&pieces.base(), &skills),
                 max_iterations: usize::try_from(agent.max_iterations).unwrap_or(10),
                 light_model: opts.light_model.clone(),
             },

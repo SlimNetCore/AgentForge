@@ -6,6 +6,7 @@ pub mod builder_tools;
 pub mod debug;
 pub mod human;
 pub mod nodes;
+pub mod prompt;
 pub mod engine;
 pub mod error;
 pub mod events;

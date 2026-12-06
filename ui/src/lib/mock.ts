@@ -301,6 +301,32 @@ Tâche : $ARGUMENTS
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#9be"/><circle cx="200" cy="150" r="70" fill="#fc3"/><text x="200" y="160" font-size="28" text-anchor="middle" fill="#a40">Lapin</text></svg>'
       return { mime: 'image/svg+xml', size: svg.length, data: btoa(svg) }
     }
+    case 'prompt_preview': {
+      const ag = a.agent as Agent
+      const sample = (a.input as string | null) ?? null
+      const unknown: string[] = []
+      const values: Record<string, string> = { date: new Date().toISOString().slice(0, 10), heure: new Date().toTimeString().slice(0, 5), agent: ag.name, role: ag.role, modele: ag.model, pipeline: db.pipelines.find((p) => p.id === a.pipelineId)?.name ?? '' }
+      const text = ag.system_prompt.replace(/\{\{([^{}]*)\}\}/g, (whole, raw: string) => {
+        const k = raw.trim()
+        if (k in values) return values[k]
+        if (['tache', 'sortie', 'entree'].includes(k)) return sample ?? `‹${k}›`
+        if (/^sortie[.:].+/.test(k) && !sample) return `‹${k}›`
+        if (!unknown.includes(k)) unknown.push(k)
+        return whole
+      })
+      const skills = db.skills.filter((s) => s.status === 'approved' && (s.agent_id === ag.id || db.assigned[ag.id]?.includes(s.id)))
+      const memories = db.memories.filter((m) => m.agent_id === ag.id)
+      return {
+        sections: [
+          { key: 'instructions', title: 'Identité et instructions', text: `Tu es ${ag.name} (${ag.role}).\n${text}` },
+          { key: 'rules', title: 'Règles ajoutées par la plateforme', text: '# Autonomie\nTu travailles sans supervision : ne pose pas de question, prends les décisions raisonnables et consigne-les.' },
+          ...(memories.length ? [{ key: 'memory', title: 'Mémoire', text: `# Mémoire\nFaits que tu as retenus lors d'exécutions précédentes :\n${memories.map((m) => `- ${m.content}`).join('\n')}` }] : []),
+          ...(skills.length ? [{ key: 'skills', title: 'Skills', text: `# Compétences disponibles\n${skills.map((s) => `## ${s.name}\n${s.content}`).join('\n\n')}` }] : []),
+        ],
+        unknown,
+        variables: [],
+      }
+    }
     case 'agent_test': {
       const ag = a.agent as Agent
       const t: Task = { id: nid('t'), pipeline_id: null, agent_id: ag.id, title: `Essai · ${ag.name}${a.label ? ` (${a.label})` : ''}`, external_ref: null, status: 'running', input: { input: a.input }, output: null, error: null, created_at: now(), finished_at: null }

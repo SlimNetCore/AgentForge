@@ -54,6 +54,31 @@ La petite barre en haut à gauche du canevas sert à le rendre lisible ; rien de
 
 La **mini-carte** (en bas à droite) et le bouton **Disposer** (rangement automatique en colonnes) complètent l'ensemble.
 
+## Écrire les instructions d'un agent
+
+Le champ **Prompt système** de la fiche d'un agent aide à écrire et à vérifier les instructions.
+
+**Variables.** Tapez `{{` : la liste des variables s'ouvre, filtrée à mesure que vous écrivez (flèches pour choisir, Entrée ou Tab pour insérer, Échap pour fermer). Elles sont remplacées par le moteur au moment où l'agent démarre :
+
+| Variable | Remplacée par |
+|---|---|
+| `{{tache}}` | la consigne de la tâche, sans les sorties des agents précédents |
+| `{{sortie}}` | la sortie de l'agent précédent (ou la tâche s'il n'y en a pas) |
+| `{{sortie:Nom}}` | la sortie d'un agent précédent précis |
+| `{{sortie.champ}}` | un champ du JSON rendu par l'agent précédent, par exemple `{{sortie.client.nom}}` |
+| `{{entree}}` | tout ce que l'agent reçoit |
+| `{{date}}`, `{{heure}}` | la date et l'heure de l'exécution |
+| `{{agent}}`, `{{role}}`, `{{modele}}`, `{{pipeline}}` | le nom de l'agent, son rôle, son modèle, le nom du pipeline |
+
+Une variable inconnue, ou un champ absent de ce que l'agent a reçu, est laissée telle quelle dans le texte : l'agent démarre quand même. Le champ signale en ambre les variables qu'il ne reconnaît pas.
+
+**Compteur.** Sous le champ, le nombre de caractères et une estimation des jetons (environ 4 caractères par jeton).
+
+**Aperçu et essai.** Le bouton ouvre une fenêtre plus grande, avec à droite :
+
+- **Prompt final** : ce que le modèle reçoit vraiment à chaque appel, découpé par origine (vos instructions, les règles ajoutées par la plateforme, la mémoire, les skills, les définitions d'outils) avec le poids de chaque partie. Une consigne d'exemple, facultative, remplit `{{tache}}` et `{{sortie}}` dans l'aperçu.
+- **Essai immédiat** : l'agent tourne seul sur votre consigne avec les instructions en cours d'écriture, même non enregistrées. C'est un vrai appel au modèle.
+
 ## Lire un nœud d'un coup d'œil
 
 Chaque nœud du canevas résume l'agent sans ouvrir son éditeur :

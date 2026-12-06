@@ -123,6 +123,7 @@ fn main() -> anyhow::Result<()> {
             commands::lab::trigger_slack_test,
             commands::lab::trigger_email_test,
             commands::lab::agent_test,
+            commands::lab::prompt_preview,
             commands::lab::tool_catalog,
             commands::lab::agent_tools_get,
             commands::lab::agent_tools_set,

@@ -6,6 +6,7 @@ import { ModelPicker } from './ModelPicker'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
 import { MultiSelect } from '@/components/MultiSelect'
 import { AgentBench } from './AgentBench'
+import { PromptEditor } from './PromptEditor'
 import { AgentTools } from './AgentTools'
 import { AgentConnections } from './AgentConnections'
 import { AgentBehavior } from './AgentBehavior'
@@ -18,7 +19,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentOptions, LlmProvider, Skill } from '@/lib/types'
@@ -60,7 +60,7 @@ export function AgentEditor(props: Props) {
   return <LlmAgentEditor {...props} />
 }
 
-function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: Props) {
+function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pipelineId }: Props) {
   const [draft, setDraft] = useState(agent)
   const [error, setError] = useState<string | null>(null)
   // Les outils proposés dépendent des connexions de l'agent : la liste est relue quand elles changent.
@@ -120,10 +120,7 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: P
         <Label htmlFor="agent-role">Rôle</Label>
         <Input id="agent-role" value={draft.role} onChange={(e) => set('role', e.target.value)} placeholder="Product Owner, Développeur Rust, Reviewer Sécurité, QA…" />
       </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="agent-prompt">Prompt système</Label>
-        <Textarea id="agent-prompt" rows={5} value={draft.system_prompt} onChange={(e) => set('system_prompt', e.target.value)} />
-      </div>
+      <PromptEditor agent={draft} pipelineId={pipelineId} onChange={(v) => set('system_prompt', v)} />
       <div className="grid grid-cols-2 gap-3">
         <div className="grid gap-1.5">
           <Label>Fournisseur</Label>

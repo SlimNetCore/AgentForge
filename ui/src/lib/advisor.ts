@@ -107,7 +107,7 @@ export function textSignature(text: string): string {
   return `${text.length}:${h >>> 0}`
 }
 /** Coût approximatif de la définition d'un outil, envoyée à chaque appel du modèle. */
-const TOOL_TOKENS = 150
+export const TOOL_TOKENS = 150
 /** Limite d'étapes proposée : assez haute pour un agent qui écrit du code, assez basse pour borner un dérapage. */
 const STEP_LIMIT = 40
 const nf = (n: number) => Math.round(n).toLocaleString('fr-FR')

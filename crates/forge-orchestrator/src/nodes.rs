@@ -49,7 +49,7 @@ impl<'a> NodeInput<'a> {
         self.outputs.last().map_or(self.task, |(_, o)| o)
     }
 
-    fn lookup(&self, key: &str) -> Option<String> {
+    pub(crate) fn lookup(&self, key: &str) -> Option<String> {
         let key = key.trim();
         match key {
             "entree" | "entrée" | "input" => return Some(self.whole.to_owned()),

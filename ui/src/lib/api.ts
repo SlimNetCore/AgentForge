@@ -95,6 +95,13 @@ export interface TaskVersion {
   label: string
 }
 
+export interface PromptPreview {
+  sections: { key: 'instructions' | 'rules' | 'memory' | 'skills'; title: string; text: string }[]
+  /** Variables écrites dans les instructions mais non remplacées. */
+  unknown: string[]
+  variables: { name: string; description: string }[]
+}
+
 export const api = {
   // Agents
   agentList: () => invoke<Agent[]>('agent_list'),
@@ -149,6 +156,8 @@ export const api = {
   assistantSend: (provider: LlmProvider, model: string, history: { role: string; content: string }[], message: string) =>
     invoke<Task>('assistant_send', { provider, model, history, message }),
   agentTest: (agent: Agent, input: string, label: string | null) => invoke<Task>('agent_test', { agent, input, label }),
+  /** Prompt système tel qu'il serait envoyé pour cet agent (brouillon compris), découpé par origine. */
+  promptPreview: (agent: Agent, pipelineId: string | null, input: string | null) => invoke<PromptPreview>('prompt_preview', { agent, pipelineId, input }),
   toolCatalog: (agentId?: string) => invoke<{ name: string; description: string }[]>('tool_catalog', { agentId: agentId ?? null }),
   agentConnectionsGet: (agentId: string) => invoke<string[]>('agent_connections_get', { agentId }),
   agentConnectionsSet: (agentId: string, ids: string[]) => invoke<void>('agent_connections_set', { agentId, ids }),
