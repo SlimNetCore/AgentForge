@@ -181,7 +181,11 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
                   <FolderGit2 className="size-3.5 shrink-0" />
                   <span className="truncate">{kb.name}</span>
                 </span>
-                {accessible.includes(kb.id) ? <Badge>utilisée ici</Badge> : <Badge variant="outline" title="Cette base n’est pas attribuée à l’agent sélectionné">non attribuée</Badge>}
+                {accessible.includes(kb.id) ? (
+                  <Badge title="Cette base est interrogée par le chat de l’agent sélectionné et sera incluse dans son export en application">dans le chat · exportée</Badge>
+                ) : (
+                  <Badge variant="outline" title="Cette base n’est pas attribuée à l’agent sélectionné : le chat ne l’interroge pas et l’export ne l’inclut pas">hors chat · non exportée</Badge>
+                )}
               </div>
               <div className="mt-1 truncate text-xs text-muted-foreground" title={describeSource(kb.source)}>
                 {describeSource(kb.source)}
