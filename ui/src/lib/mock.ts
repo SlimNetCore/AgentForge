@@ -146,9 +146,11 @@ const bus = (e: BusEvent) => emit('forge:event', e)
 
 /** Conversations de l'Assistant (aperçu : en mémoire). */
 const assistant = { sessions: [] as AssistantSession[], turns: {} as Record<string, AssistantTurn[]> }
+/** Réponses aux demandes d'accord de l'Assistant (aperçu) : id de la demande → résolution. */
+const approvalWaiters = new Map<string, (answer: string) => void>()
 const addTurn = (sessionId: string, role: 'user' | 'assistant', content: string, taskId: string | null, error = false) => {
   const list = (assistant.turns[sessionId] ??= [])
-  list.push({ id: nid('turn'), session_id: sessionId, seq: list.length + 1, role, content, task_id: taskId, error, created_at: now() })
+  list.push({ id: nid('turn'), session_id: sessionId, seq: list.length + 1, role, content, task_id: taskId, error, undone: false, changes: 0, created_at: now() })
   const s = assistant.sessions.find((x) => x.id === sessionId)
   if (s) s.updated_at = now()
 }
@@ -303,7 +305,7 @@ Tâche : $ARGUMENTS
     }
     case 'assistant_session_create':
     case 'assistant_session_import': {
-      const s: AssistantSession = { id: nid('as'), owner: '', title: (a.title as string | undefined) ?? '', provider: a.provider as AssistantSession['provider'], model: a.model as string, running_task: null, created_at: now(), updated_at: now() }
+      const s: AssistantSession = { id: nid('as'), owner: '', title: (a.title as string | undefined) ?? '', provider: a.provider as AssistantSession['provider'], model: a.model as string, mode: (a.mode as AssistantSession['mode'] | null) ?? 'ask', running_task: null, created_at: now(), updated_at: now() }
       assistant.sessions.push(s)
       for (const t of (a.turns as { role: 'user' | 'assistant'; content: string; error: boolean }[] | undefined) ?? []) addTurn(s.id, t.role, t.content, null, t.error)
       return s
@@ -314,7 +316,16 @@ Tâche : $ARGUMENTS
       if (typeof a.title === 'string') s.title = a.title
       if (typeof a.provider === 'string') s.provider = a.provider as AssistantSession['provider']
       if (typeof a.model === 'string') s.model = a.model
+      if (typeof a.mode === 'string') s.mode = a.mode as AssistantSession['mode']
       return s
+    }
+    case 'assistant_turn_changes': return [{ label: 'Pipeline « Démo » créé', action: 'created', entity_type: 'pipeline' }]
+    case 'assistant_turn_undo': {
+      const t = (assistant.turns[a.sessionId as string] ?? []).find((x) => x.id === a.turnId)
+      if (!t) throw 'introuvable'
+      if (t.undone) throw 'ce tour est déjà annulé'
+      t.undone = true
+      return { undone: ['Pipeline « Démo » créé'], skipped: [] }
     }
     case 'assistant_session_delete': assistant.sessions = assistant.sessions.filter((x) => x.id !== a.sessionId); delete assistant.turns[a.sessionId as string]; return null
     case 'assistant_send': {
@@ -327,7 +338,18 @@ Tâche : $ARGUMENTS
       if (!s.title) s.title = (a.message as string).slice(0, 60)
       s.running_task = t.id
       void (async () => {
-        const out = 'Voici une réponse de démonstration (mode aperçu).'
+        let out = 'Voici une réponse de démonstration (mode aperçu).'
+        let changes = 0
+        // En mode « Demander », l'Assistant veut créer un pipeline et attend l'accord ; en « Accepter », il le crée.
+        if (s.mode === 'ask') {
+          const id = nid('h-as')
+          db.human = [...db.human, { id, task_id: t.id, agent_id: 'platform-assistant', kind: 'confirmation', title: 'L’Assistant veut : créer le pipeline « Démo »', detail: '{\n  "name": "Démo"\n}', requested_at: new Date().toISOString() }]
+          void bus({ type: 'human', task_id: t.id, agent_id: 'platform-assistant', pending: true })
+          const answer = await new Promise<string>((resolve) => approvalWaiters.set(id, resolve))
+          if (answer.trim() === 'approve') changes = 1
+          else out = 'Action refusée : je n’ai rien modifié.'
+        } else if (s.mode === 'auto') changes = 1
+        else out = 'Plan : je créerais le pipeline « Démo » avec deux agents. Dites-moi si je peux y aller.'
         for (const word of out.split(' ')) {
           await sleep(250)
           await bus({ type: 'delta', task_id: t.id, agent_id: 'platform-assistant', text: `${word} ` })
@@ -336,6 +358,8 @@ Tâche : $ARGUMENTS
         t.output = { outputs: { Assistant: out } }
         t.finished_at = now()
         addTurn(s.id, 'assistant', out, t.id)
+        const last = assistant.turns[s.id]
+        last[last.length - 1].changes = changes
         s.running_task = null
         await bus({ type: 'task_finished', task_id: t.id, status: 'succeeded' })
       })()
@@ -494,7 +518,7 @@ Tâche : $ARGUMENTS
     case 'agent_options_set': db.agentOptions[a.agentId as string] = a.options as AgentOptions; return null
     case 'debug_arm': armed = true; return null
     case 'human_pending': return db.human
-    case 'human_answer': db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true
+    case 'human_answer': approvalWaiters.get(a.id as string)?.(a.answer as string); approvalWaiters.delete(a.id as string); db.human = db.human.filter((h) => h.id !== a.id); void bus({ type: 'human', task_id: 't-1', agent_id: 'a-dev', pending: false }); return true
     case 'sandbox_status': return 'Docker fonctionne : un conteneur de test a tourné.'
     case 'cost_insights': {
       const n = Number(a.days ?? 30)

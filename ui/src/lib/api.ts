@@ -127,6 +127,8 @@ export interface AssistantSession {
   title: string
   provider: LlmProvider
   model: string
+  /** `ask` : demander avant chaque modification ; `auto` : agir seul ; `plan` : lire seulement. */
+  mode: 'ask' | 'auto' | 'plan'
   /** Tâche du tour en cours, s'il y en a un. */
   running_task: string | null
   created_at: string
@@ -141,7 +143,24 @@ export interface AssistantTurn {
   content: string
   task_id: string | null
   error: boolean
+  /** Les changements de ce tour ont été annulés. */
+  undone: boolean
+  /** Nombre d'éléments que ce tour a créés ou modifiés. */
+  changes: number
   created_at: string
+}
+
+/** Un changement fait par un tour de l'Assistant. */
+export interface AssistantChange {
+  label: string
+  action: 'created' | 'modified'
+  entity_type: string
+}
+
+/** Résultat d'un retour en arrière : annulé, et laissé (avec la raison). */
+export interface UndoReport {
+  undone: string[]
+  skipped: string[]
 }
 
 /** Membre d'un espace d'équipe. */
@@ -215,9 +234,12 @@ export const api = {
   workspaceFile: (path: string, taskId?: string) => invoke<{ mime: string; data: string; size: number }>('workspace_file', { path, taskId: taskId ?? null }),
   assistantSessionList: () => invoke<AssistantSession[]>('assistant_session_list'),
   assistantSessionGet: (sessionId: string) => invoke<{ session: AssistantSession; turns: AssistantTurn[] }>('assistant_session_get', { sessionId }),
-  assistantSessionCreate: (provider: LlmProvider, model: string) => invoke<AssistantSession>('assistant_session_create', { provider, model }),
-  assistantSessionUpdate: (sessionId: string, patch: { title?: string; provider?: LlmProvider; model?: string }) =>
-    invoke<AssistantSession>('assistant_session_update', { sessionId, title: patch.title ?? null, provider: patch.provider ?? null, model: patch.model ?? null }),
+  /** Sans `mode`, le serveur choisit : « Demander » en équipe, « Accepter » en local. */
+  assistantSessionCreate: (provider: LlmProvider, model: string, mode?: AssistantSession['mode']) => invoke<AssistantSession>('assistant_session_create', { provider, model, mode: mode ?? null }),
+  assistantSessionUpdate: (sessionId: string, patch: { title?: string; provider?: LlmProvider; model?: string; mode?: AssistantSession['mode'] }) =>
+    invoke<AssistantSession>('assistant_session_update', { sessionId, title: patch.title ?? null, provider: patch.provider ?? null, model: patch.model ?? null, mode: patch.mode ?? null }),
+  assistantTurnChanges: (sessionId: string, turnId: string) => invoke<AssistantChange[]>('assistant_turn_changes', { sessionId, turnId }),
+  assistantTurnUndo: (sessionId: string, turnId: string) => invoke<UndoReport>('assistant_turn_undo', { sessionId, turnId }),
   assistantSessionDelete: (sessionId: string) => invoke<null>('assistant_session_delete', { sessionId }),
   assistantSessionImport: (provider: LlmProvider, model: string, title: string, turns: { role: string; content: string; error: boolean }[]) =>
     invoke<AssistantSession>('assistant_session_import', { provider, model, title, turns }),

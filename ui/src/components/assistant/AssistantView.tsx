@@ -9,15 +9,19 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage, type AssistantSession, type AssistantTurn } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
-import type { AgentStep, LlmProvider } from '@/lib/types'
+import type { AgentStep, HumanRequest, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useAssistantQueue } from '@/stores/assistantQueue'
 import { useLiveStore } from '@/stores/live'
 
 import { ActionCard } from './ActionCard'
+import { ApprovalCard } from './ApprovalCard'
+import { approvalsFor, type AssistantMode } from './approvals'
 import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
 import { importLegacyConversation, loadPrefs, savePrefs, type Prefs } from './legacy'
+import { ModePicker } from './ModePicker'
 import { SessionList } from './SessionList'
+import { UndoButton } from './UndoButton'
 
 /** Identifiant de l'agent virtuel : clé de son texte en cours d'écriture dans le store des exécutions. */
 const ASSISTANT_AGENT_ID = 'platform-assistant'
@@ -113,6 +117,10 @@ export function AssistantView() {
   const [text, setText] = useState('')
   const queueStore = useAssistantQueue()
   const [sending, setSending] = useState(false)
+  // Mode choisi avant que la conversation existe ; sans choix, le serveur décide (« Demander » en équipe).
+  const [pendingMode, setPendingMode] = useState<AssistantMode | null>(null)
+  const [approvals, setApprovals] = useState<HumanRequest[]>([])
+  const approvalTick = useLiveStore((s) => s.approvalTick)
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const { refreshAgents, refreshPipelines, setPipelineId, setView } = useAppStore()
@@ -125,6 +133,7 @@ export function AssistantView() {
   const busy = runningTask !== null
   const provider = session?.provider ?? prefs.provider
   const model = session?.model ?? prefs.model
+  const mode: AssistantMode | null = session?.mode ?? pendingMode
 
   const patchPrefs = (p: Partial<Prefs>) =>
     setPrefs((cur) => {
@@ -189,6 +198,21 @@ export function AssistantView() {
     for (const s of [...earlier, ...liveSteps.filter((x) => x.task_id === runningTask)]) byId.set(s.id, s)
     return cardsFromSteps([...byId.values()])
   }, [earlier, liveSteps, runningTask])
+  // Demandes d'accord du tour en cours (mode « Demander ») : relues à chaque événement, et par sécurité toutes les secondes.
+  useEffect(() => {
+    if (!runningTask) {
+      setApprovals([])
+      return
+    }
+    let cancelled = false
+    const load = () => void api.humanPending().then((p) => !cancelled && setApprovals(approvalsFor(p, runningTask))).catch(() => undefined)
+    load()
+    const timer = window.setInterval(load, 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [runningTask, approvalTick])
   const streamed = runningTask ? (streams[`${runningTask}|${ASSISTANT_AGENT_ID}`] ?? '') : ''
 
   // Fin d'un tour : agents et pipelines à relire s'il a construit quelque chose, et ouverture du résultat.
@@ -248,7 +272,7 @@ export function AssistantView() {
     try {
       let current = session
       if (!current) {
-        current = await api.assistantSessionCreate(provider, model)
+        current = await api.assistantSessionCreate(provider, model, pendingMode ?? undefined)
         setSession(current)
         patchPrefs({ active: current.id })
       }
@@ -280,6 +304,24 @@ ${message}` : message))
     if (!session) return
     try {
       setSession(await api.assistantSessionUpdate(session.id, patch))
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const changeMode = async (next: AssistantMode) => {
+    if (!session) return setPendingMode(next)
+    try {
+      setSession(await api.assistantSessionUpdate(session.id, { mode: next }))
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const answer = async (id: string, text: string) => {
+    try {
+      await api.humanAnswer(id, text)
+      setApprovals((a) => a.filter((r) => r.id !== id))
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -328,6 +370,7 @@ ${message}` : message))
           <div className="w-72">
             <ModelPicker provider={provider} value={model} onChange={(m) => void changeModel({ model: m })} />
           </div>
+          <ModePicker value={mode} onChange={(m) => void changeMode(m)} />
           <label className="flex items-center gap-2 text-sm" title="Quand l’assistant a construit un pipeline, l’affiche directement dans le Studio">
             <Switch checked={prefs.autoOpen} onCheckedChange={(v) => patchPrefs({ autoOpen: v })} />
             Ouvrir le pipeline construit
@@ -363,6 +406,19 @@ ${message}` : message))
                 <div className="min-w-0 flex-1">
                   {t.error ? <pre className="rounded border border-state-error/40 bg-state-error/10 p-2 text-xs whitespace-pre-wrap text-state-error">{t.content}</pre> : <Markdown text={splitSuggestions(t.content).text} />}
                   {t.role === 'assistant' && t.task_id && <TurnActions taskId={t.task_id} onOpen={(p) => void openPipeline(p)} />}
+                  {t.role === 'assistant' && t.changes > 0 && session && (
+                    <UndoButton
+                      sessionId={session.id}
+                      turnId={t.id}
+                      count={t.changes}
+                      undone={t.undone}
+                      disabled={busy}
+                      onDone={() => {
+                        void Promise.all([refreshAgents(), refreshPipelines()])
+                        void api.assistantSessionGet(session.id).then((g) => setTurns(g.turns))
+                      }}
+                    />
+                  )}
                   {t.id === lastAssistant?.id && !t.error && !busy && splitSuggestions(t.content).suggestions.length > 0 && (
                     <div className="mt-2 grid gap-1.5">
                       <span className="text-[11px] text-muted-foreground">Pour aller plus loin :</span>
@@ -387,6 +443,19 @@ ${message}` : message))
                   <span className="text-state-waiting">L’assistant travaille…</span>
                   {cards.map((c) => (
                     <ActionCard key={c.id} card={c} />
+                  ))}
+                  {approvals.map((r) => (
+                    <ApprovalCard
+                      key={r.id}
+                      request={r}
+                      onAnswer={(text) => void answer(r.id, text)}
+                      onAllowAll={() =>
+                        void (async () => {
+                          if (session) setSession(await api.assistantSessionUpdate(session.id, { mode: 'auto' }))
+                          await answer(r.id, 'approve')
+                        })().catch((e) => setError(errorMessage(e)))
+                      }
+                    />
                   ))}
                   {streamed && (
                     <div className="text-sm" data-testid="assistant-stream">
@@ -422,6 +491,7 @@ ${message}` : message))
           <div className="mx-auto grid max-w-3xl gap-2">
             {error && <p className="text-sm text-destructive">{error}</p>}
             {!model && <p className="text-xs text-state-waiting">Choisissez un modèle ci-dessus pour commencer.</p>}
+            {mode === 'plan' && <p className="text-xs text-muted-foreground">Mode plan : l’Assistant décrit ce qu’il ferait, sans rien modifier. Passez en « Demander » ou « Accepter » pour qu’il agisse.</p>}
             <div className="flex gap-2">
               <Textarea
                 rows={2}
