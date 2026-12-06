@@ -132,10 +132,10 @@ export function TelemetryCard() {
             {busy ? 'Envoi…' : 'Envoyer une trace d’essai'}
           </Button>
         </div>
-        {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-400' : 'text-destructive'}`}>{msg.text}</p>}
+        {msg && <p className={`text-sm ${msg.ok ? 'text-state-success' : 'text-destructive'}`}>{msg.text}</p>}
         {status && (
           <p className="text-xs text-muted-foreground" data-testid="telemetry-status">
-            Dernier envoi ({new Date(status.at).toLocaleString('fr-FR')}) : <span className={status.ok ? 'text-emerald-400' : 'text-red-400'}>{status.ok ? 'accepté' : 'refusé'}</span> — {status.message}
+            Dernier envoi ({new Date(status.at).toLocaleString('fr-FR')}) : <span className={status.ok ? 'text-state-success' : 'text-state-error'}>{status.ok ? 'accepté' : 'refusé'}</span> — {status.message}
           </p>
         )}
       </CardContent>

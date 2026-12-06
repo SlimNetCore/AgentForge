@@ -34,7 +34,7 @@ export function BudgetMeter({ tokens, cost, active, pipelineId }: { tokens: numb
 
   const worst = Math.max(...bars.map((b) => b.ratio))
   return (
-    <div className={cn('grid gap-1.5 rounded-md border p-2 text-xs', worst >= 1 ? 'border-red-500/50 bg-red-500/10' : worst >= 0.8 ? 'border-amber-500/50 bg-amber-500/10' : 'bg-card')}>
+    <div className={cn('grid gap-1.5 rounded-md border p-2 text-xs', worst >= 1 ? 'border-state-error/50 bg-state-error/10' : worst >= 0.8 ? 'border-state-waiting/50 bg-state-waiting/10' : 'bg-card')}>
       {worst >= 0.8 && (
         <div className="flex items-center gap-1.5 font-medium">
           <AlertTriangle className="size-3.5" />
@@ -45,7 +45,7 @@ export function BudgetMeter({ tokens, cost, active, pipelineId }: { tokens: numb
         <div key={b.label} className="grid grid-cols-[3.5rem_1fr_auto] items-center gap-2">
           <span className="text-muted-foreground">{b.label}</span>
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className={cn('h-full rounded-full', b.ratio >= 1 ? 'bg-red-500' : b.ratio >= 0.8 ? 'bg-amber-500' : 'bg-emerald-500')} style={{ width: `${Math.min(100, b.ratio * 100)}%` }} />
+            <div className={cn('h-full rounded-full', b.ratio >= 1 ? 'bg-state-error' : b.ratio >= 0.8 ? 'bg-state-waiting' : 'bg-state-success')} style={{ width: `${Math.min(100, b.ratio * 100)}%` }} />
           </div>
           <span className="tabular-nums">{b.text}</span>
         </div>

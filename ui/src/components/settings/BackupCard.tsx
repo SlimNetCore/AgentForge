@@ -76,7 +76,7 @@ export function BackupCard() {
             </li>
           ))}
         </ul>
-        {msg && <p className="text-xs text-emerald-400">{msg}</p>}
+        {msg && <p className="text-xs text-state-success">{msg}</p>}
         {error && <p className="text-xs text-destructive">{error}</p>}
       </CardContent>
     </Card>

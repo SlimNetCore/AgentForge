@@ -121,7 +121,7 @@ export function FilesCard() {
             </Button>
           )}
         </div>
-        {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-400' : 'text-destructive'}`}>{msg.text}</p>}
+        {msg && <p className={`text-sm ${msg.ok ? 'text-state-success' : 'text-destructive'}`}>{msg.text}</p>}
 
         {runs.length > 0 && (
           <div className="max-h-72 overflow-y-auto rounded-md border">

@@ -41,9 +41,9 @@ const count = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).rep
 const money = (usd: number) => `${usd < 0.01 && usd > 0 ? '< 0,01' : usd.toFixed(2).replace('.', ',')} $`
 
 const STATUS_RING: Record<NodeStatus, string> = {
-  running: 'ring-2 ring-amber-400 animate-pulse',
-  done: 'ring-2 ring-emerald-500',
-  error: 'ring-2 ring-red-500',
+  running: 'ring-2 ring-state-running animate-pulse',
+  done: 'ring-2 ring-state-success',
+  error: 'ring-2 ring-state-error',
 }
 
 export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
@@ -97,7 +97,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           title={hasBreakpoint ? 'Retirer le point d’arrêt' : 'Poser un point d’arrêt : l’exécution s’arrêtera avant cet agent'}
           className={cn(
             'nodrag nopan absolute -top-1.5 -left-1.5 size-3.5 rounded-full border transition',
-            hasBreakpoint ? 'border-red-300 bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.25)]' : 'border-muted-foreground/40 bg-card opacity-40 hover:border-red-400 hover:bg-red-500/40 hover:opacity-100',
+            hasBreakpoint ? 'border-state-error bg-state-error shadow-[0_0_0_3px_rgba(239,68,68,0.25)]' : 'border-muted-foreground/40 bg-card opacity-40 hover:border-state-error hover:bg-state-error/40 hover:opacity-100',
           )}
           onClick={(e) => {
             e.stopPropagation()
@@ -118,9 +118,9 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         <Badge variant="outline" className="max-w-32 truncate text-[10px]">
           {node ? node.label : `${agent.provider} · ${agent.model}`}
         </Badge>
-        {status === 'running' && <span className="text-[10px] text-amber-400 tabular-nums">en cours · {elapsed >= 60 ? `${Math.floor(elapsed / 60)} min ${elapsed % 60} s` : `${elapsed} s`}</span>}
-        {status === 'done' && <span className="text-[10px] text-emerald-400 tabular-nums">terminé{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
-        {status === 'error' && <span className="text-[10px] text-red-400 tabular-nums">erreur{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
+        {status === 'running' && <span className="text-[10px] text-state-running tabular-nums">en cours · {elapsed >= 60 ? `${Math.floor(elapsed / 60)} min ${elapsed % 60} s` : `${elapsed} s`}</span>}
+        {status === 'done' && <span className="text-[10px] text-state-success tabular-nums">terminé{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
+        {status === 'error' && <span className="text-[10px] text-state-error tabular-nums">erreur{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
       </div>
       {used && metrics && (
         <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground tabular-nums" data-testid="node-metrics" title="Consommation de cet agent pendant cette exécution">
@@ -160,7 +160,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         </div>
       )}
       {status !== 'running' && metrics?.output ? (
-        <div className={cn('mt-2 line-clamp-2 rounded bg-black/30 px-1.5 py-1 text-[10px] leading-snug', status === 'error' ? 'text-red-300' : 'text-muted-foreground')} title={metrics.output} data-testid="node-output">
+        <div className={cn('mt-2 line-clamp-2 rounded bg-black/30 px-1.5 py-1 text-[10px] leading-snug', status === 'error' ? 'text-state-error' : 'text-muted-foreground')} title={metrics.output} data-testid="node-output">
           {metrics.output}
         </div>
       ) : (
@@ -168,7 +168,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           <div
             className={cn(
               'mt-2 truncate rounded bg-black/30 px-1.5 py-1 text-[10px]',
-              status === 'running' ? 'text-amber-300' : 'text-muted-foreground',
+              status === 'running' ? 'text-state-running' : 'text-muted-foreground',
             )}
             title={activity}
           >
@@ -182,7 +182,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           data-testid="node-advice"
           className={cn(
             'nodrag nopan absolute -top-2 -right-2 flex items-center gap-0.5 rounded-full border bg-card px-1.5 py-0.5 text-[10px] font-medium shadow-sm hover:bg-accent',
-            advice.high ? 'border-amber-400/70 text-amber-300' : 'border-sky-400/60 text-sky-300',
+            advice.high ? 'border-state-waiting/70 text-state-waiting' : 'border-sky-400/60 text-sky-300',
           )}
           title={`Le conseiller a ${advice.titles.length} remarque(s) :\n${advice.titles.map((t) => `• ${t}`).join('\n')}\n\nCliquer pour ouvrir les conseils.`}
           aria-label={`${advice.titles.length} remarque(s) du conseiller sur ${agent.name}`}
@@ -202,7 +202,7 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           // `nodrag nopan` : le clic ouvre la console au lieu de déplacer le nœud ou le canevas.
           className={cn(
             'nodrag nopan absolute top-full left-1/2 mt-2 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-card px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shadow-sm hover:bg-accent',
-            status === 'error' ? 'border-red-500/60 text-red-300' : 'border-amber-400/60 text-amber-300',
+            status === 'error' ? 'border-state-error/60 text-state-error' : 'border-state-running/60 text-state-running',
             consoleOpen && 'bg-accent',
           )}
           title={status === 'error' ? 'Voir l’erreur, reprendre ou arrêter' : 'Voir ce que fait cet agent en ce moment'}

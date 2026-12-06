@@ -411,7 +411,7 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
           </DialogHeader>
           <div className="grid gap-3">
             {failure && (
-              <p className="rounded-md border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-300" data-testid="trigger-failure">
+              <p className="rounded-md border border-state-error/40 bg-state-error/10 p-2 text-xs text-state-error" data-testid="trigger-failure">
                 Dernier passage en échec ({new Date(failure.at).toLocaleString('fr-FR')}) : {failure.error}
               </p>
             )}
@@ -497,7 +497,7 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
                   <Button size="sm" variant="outline" disabled={busy || !(t.channel ?? '').trim() || (!stored.slack && !slackToken.trim())} onClick={() => tryOut(async () => (await storeSecrets(), api.triggerSlackTest((t.channel ?? '').trim())))}>
                     {busy ? 'Essai…' : 'Tester l’accès au canal'}
                   </Button>
-                  {check && <span className={`text-xs ${check.ok ? 'text-emerald-400' : 'text-destructive'}`}>{check.text}</span>}
+                  {check && <span className={`text-xs ${check.ok ? 'text-state-success' : 'text-destructive'}`}>{check.text}</span>}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Créez une application Slack avec les droits <code>channels:history</code> (ou <code>groups:history</code> pour un canal privé) et <code>chat:write</code>, installez-la, puis invitez le bot dans le canal. L’identifiant du canal se
@@ -558,7 +558,7 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
                   >
                     {busy ? 'Connexion…' : 'Tester la connexion'}
                   </Button>
-                  {check && <span className={`text-xs ${check.ok ? 'text-emerald-400' : 'text-destructive'}`}>{check.text}</span>}
+                  {check && <span className={`text-xs ${check.ok ? 'text-state-success' : 'text-destructive'}`}>{check.text}</span>}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Connexion chiffrée (TLS, port 993). Chaque nouveau message lance une exécution : expéditeur, objet et texte sont passés en consigne (les pièces jointes sont ignorées). La boîte est lue une fois par minute, en lecture seule : rien
@@ -579,7 +579,7 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
                   </Button>
                 </div>
                 {token && (
-                  <div className="rounded bg-amber-500/10 p-2 text-xs text-amber-200">
+                  <div className="rounded bg-state-waiting/10 p-2 text-xs text-state-waiting">
                     Jeton (affiché une seule fois, commun à tous les pipelines) : <code className="break-all">{token}</code>
                   </div>
                 )}

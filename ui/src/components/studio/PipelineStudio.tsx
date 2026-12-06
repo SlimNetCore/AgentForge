@@ -769,7 +769,7 @@ export function PipelineStudio() {
             {issues.length > 0 && (
               <ul className="grid gap-1 rounded-md border p-2 text-xs">
                 {issues.map((i) => (
-                  <li key={i.text} className={i.level === 'error' ? 'text-red-300' : 'text-amber-200'}>
+                  <li key={i.text} className={i.level === 'error' ? 'text-state-error' : 'text-state-waiting'}>
                     {i.level === 'error' ? '✖ ' : '⚠ '}
                     {i.text}
                   </li>

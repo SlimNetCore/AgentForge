@@ -26,7 +26,7 @@ export function SystemBanner() {
   if (!lowDisk && !empty && !s.restore_pending && !msg) return null
 
   return (
-    <div className="grid gap-1 border-b bg-amber-500/10 px-4 py-2 text-sm text-amber-100">
+    <div className="grid gap-1 border-b bg-state-waiting/10 px-4 py-2 text-sm text-state-waiting">
       {lowDisk && (
         <div className="flex flex-wrap items-center gap-2">
           <AlertTriangle className="size-4" />

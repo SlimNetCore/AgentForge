@@ -185,7 +185,7 @@ export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromP
       )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
-      {saved && !dirty && <p className="text-xs text-emerald-300">Enregistré.</p>}
+      {saved && !dirty && <p className="text-xs text-state-success">Enregistré.</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button disabled={!dirty} onClick={() => void save()}>
           Enregistrer

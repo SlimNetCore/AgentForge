@@ -18,8 +18,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { versionName } from '@/components/VersionHistory'
 import { api, type TaskVersion } from '@/lib/api'
 import type { Agent, AgentMessage, AgentStep, HumanRequest, PendingApproval, Task } from '@/lib/types'
-import { MESSAGE_COLORS, MESSAGE_LABELS, TASK_COLORS, TASK_LABELS } from '@/lib/ui'
+import { MESSAGE_COLORS, MESSAGE_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
+import { TaskBadge } from '@/components/StatusBadge'
 import { fmtStamp } from '@/lib/time'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
@@ -62,10 +63,10 @@ const STEP_META: Record<string, { label: string; icon: typeof Brain; color: stri
   guard: { label: 'Garde-fou : contenu masqué', icon: ShieldCheck, color: 'text-sky-300' },
   plan: { label: 'Plan', icon: ListChecks, color: 'text-sky-300' },
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
-  compaction: { label: 'Compaction', icon: FoldVertical, color: 'text-emerald-300' },
+  compaction: { label: 'Compaction', icon: FoldVertical, color: 'text-state-success' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },
   observation: { label: 'Résultat d’outil', icon: CircleDot, color: 'text-slate-300' },
-  final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-emerald-300' },
+  final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-state-success' },
 }
 
 const fmtTime = fmtStamp
@@ -163,16 +164,16 @@ function StepRow({ step, agentLabel, n }: { step: AgentStep; agentLabel?: { name
   const [open, setOpen] = useState(step.kind === 'final' || step.kind === 'plan' || step.kind === 'decision' || !!file)
   const Icon = step.is_error ? AlertTriangle : meta.icon
   return (
-    <li className={cn('rounded-md border bg-card/40 text-sm', step.kind === 'decision' && 'border-fuchsia-500/40 bg-fuchsia-500/5', step.is_error && 'border-red-500/40 bg-red-500/5')}>
+    <li className={cn('rounded-md border bg-card/40 text-sm', step.kind === 'decision' && 'border-fuchsia-500/40 bg-fuchsia-500/5', step.is_error && 'border-state-error/40 bg-state-error/5')}>
       <button type="button" className="flex w-full items-start gap-2 p-2 text-left" onClick={() => setOpen(!open)}>
-        <Icon className={cn('mt-0.5 size-4 shrink-0', step.is_error ? 'text-red-400' : meta.color)} />
+        <Icon className={cn('mt-0.5 size-4 shrink-0', step.is_error ? 'text-state-error' : meta.color)} />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
             {n !== undefined && <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">#{n}</span>}
             {agentLabel && <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', agentLabel.chip)}>{agentLabel.name}</span>}
             <span className="font-medium">{meta.label}</span>
             {step.name && <code className="rounded bg-muted px-1 py-0.5 text-xs">{step.name}</code>}
-            {step.is_error && <Badge className="border-0 bg-red-500/15 text-red-300">erreur</Badge>}
+            {step.is_error && <Badge className="border-0 bg-state-error/15 text-state-error">erreur</Badge>}
             <span className="ml-auto font-mono text-[10px] text-muted-foreground">{fmtTime(step.created_at)}</span>
           </span>
           {!open && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{step.content.split('\n')[0]}</span>}
@@ -210,13 +211,13 @@ function ErrorsList({ steps, nameOf, colorOf }: { steps: AgentStep[]; nameOf: (i
   return (
     <ul className="grid gap-1.5" data-testid="errors-list">
       {errors.map(({ s, n, call }) => (
-        <li key={s.id} className="rounded-md border border-red-500/40 bg-red-500/5 text-sm">
+        <li key={s.id} className="rounded-md border border-state-error/40 bg-state-error/5 text-sm">
           <details>
             <summary className="flex cursor-pointer flex-wrap items-center gap-1.5 p-2">
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">#{n}</span>
               <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', colorOf(s.agent_id).chip)}>{nameOf(s.agent_id)}</span>
               {s.name && <code className="rounded bg-muted px-1 py-0.5 text-xs">{s.name}</code>}
-              <span className="min-w-0 flex-1 truncate text-xs text-red-200">{s.content.split('\n')[0]}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-state-error">{s.content.split('\n')[0]}</span>
               <span className="font-mono text-[10px] text-muted-foreground">{fmtTime(s.created_at)}</span>
             </summary>
             <div className="grid gap-2 px-2 pb-2">
@@ -228,7 +229,7 @@ function ErrorsList({ steps, nameOf, colorOf }: { steps: AgentStep[]; nameOf: (i
               )}
               <div>
                 <div className="mb-0.5 text-[11px] text-muted-foreground">Erreur</div>
-                <pre className="max-h-72 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap text-red-200">{s.content}</pre>
+                <pre className="max-h-72 overflow-auto rounded bg-black/30 p-2 text-xs whitespace-pre-wrap text-state-error">{s.content}</pre>
               </div>
             </div>
           </details>
@@ -244,11 +245,11 @@ function LiveOutput({ turn, stream }: { turn: Turn; stream?: string }) {
   const lastCall = [...turn.steps].reverse().find((s) => s.kind === 'tool_call')
   return (
     <div className="grid gap-2">
-      <p className="flex items-center gap-1.5 text-xs text-amber-300">
-        <span className="size-2 animate-pulse rounded-full bg-amber-400" /> L’agent travaille — réponse finale pas encore rendue. Voici où il en est :
+      <p className="flex items-center gap-1.5 text-xs text-state-running">
+        <span className="size-2 animate-pulse rounded-full bg-state-running" /> L’agent travaille — réponse finale pas encore rendue. Voici où il en est :
       </p>
       {stream?.trim() ? (
-        <div className="rounded-md border-l-2 border-sky-400 bg-sky-500/5 p-2 text-sm whitespace-pre-wrap">{stream.slice(-3000)}<span className="animate-pulse">▍</span></div>
+        <div className="rounded-md border-l-2 border-state-running bg-state-running/5 p-2 text-sm whitespace-pre-wrap">{stream.slice(-3000)}<span className="animate-pulse">▍</span></div>
       ) : textual ? (
         <div>
           <div className="mb-0.5 text-[11px] text-muted-foreground">Dernier message ({STEP_META[textual.kind]?.label ?? textual.kind}, {fmtTime(textual.created_at)})</div>
@@ -466,7 +467,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Badge className={cn('border-0', TASK_COLORS[status])}>{TASK_LABELS[status]}</Badge>
+        <TaskBadge status={status} />
         {task.external_ref && <span>{task.external_ref}</span>}
         {version && (
           <Badge variant="outline" data-testid="task-version" title="Version du pipeline utilisée par cette exécution. Ouvrez « Historique » dans le Studio pour la comparer ou la restaurer.">
@@ -525,7 +526,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
       ))}
 
       {error && (
-        <div className="rounded-md border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-200">
+        <div className="rounded-md border border-state-error/40 bg-state-error/10 p-2 text-xs text-state-error">
           <b>Erreur :</b> {error}
         </div>
       )}
@@ -536,7 +537,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
           <TabsTrigger value="timeline">Frise</TabsTrigger>
           <TabsTrigger value="waterfall">Cascade</TabsTrigger>
           <TabsTrigger value="journal">Journal ({allSteps.length})</TabsTrigger>
-          <TabsTrigger value="errors" className={cn(errors > 0 && 'text-red-300')}>Erreurs ({errors})</TabsTrigger>
+          <TabsTrigger value="errors" className={cn(errors > 0 && 'text-state-error')}>Erreurs ({errors})</TabsTrigger>
           <TabsTrigger value="exchanges">Échanges ({allMessages.length})</TabsTrigger>
           {files.length > 0 && <TabsTrigger value="files">Fichiers ({files.length})</TabsTrigger>}
           <TabsTrigger value="result">Résultat</TabsTrigger>
@@ -563,7 +564,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                           colorOf(t.agentId).bar,
                           current?.key === t.key && 'bg-accent ring-1 ring-primary/40',
                           // L'agent au travail se repère d'un coup d'œil ; ceux qui ont fini s'effacent.
-                          t.status === 'running' && 'border-amber-400/70 bg-amber-500/10 ring-1 ring-amber-400/50',
+                          t.status === 'running' && 'border-state-running/70 bg-state-running/10 ring-1 ring-state-running/50',
                           active && t.status === 'done' && current?.key !== t.key && 'opacity-60',
                         )}
                       >
@@ -574,21 +575,21 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
                           <span
                             className={cn(
                               'size-2 shrink-0 rounded-full',
-                              t.status === 'running' && 'animate-pulse bg-amber-400',
-                              t.status === 'done' && 'bg-emerald-400',
-                              t.status === 'error' && 'bg-red-500',
+                              t.status === 'running' && 'animate-pulse bg-state-running',
+                              t.status === 'done' && 'bg-state-success',
+                              t.status === 'error' && 'bg-state-error',
                             )}
                           />
                         </div>
                         <div className="font-mono text-[10px] text-muted-foreground/80">{fmtTime(t.start)}</div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          {t.status === 'running' && <span className="font-medium text-amber-300">au travail · </span>}
-                          {fmtDuration(t.end - t.start)} · {t.toolCalls} outil(s){t.decisions > 0 && <span className="text-fuchsia-300"> · {t.decisions} décision(s)</span>}{t.errors > 0 && <span className="text-red-400"> · {t.errors} erreur(s)</span>}
+                          {t.status === 'running' && <span className="font-medium text-state-running">au travail · </span>}
+                          {fmtDuration(t.end - t.start)} · {t.toolCalls} outil(s){t.decisions > 0 && <span className="text-fuchsia-300"> · {t.decisions} décision(s)</span>}{t.errors > 0 && <span className="text-state-error"> · {t.errors} erreur(s)</span>}
                         </div>
                         {stat && (
                           <div className="mt-1 flex gap-1.5 text-[10px]">
-                            <span className="rounded bg-emerald-500/15 px-1 text-emerald-300">+{stat.added}</span>
-                            <span className="rounded bg-red-500/15 px-1 text-red-300">−{stat.removed}</span>
+                            <span className="rounded bg-state-success/15 px-1 text-state-success">+{stat.added}</span>
+                            <span className="rounded bg-state-error/15 px-1 text-state-error">−{stat.removed}</span>
                             <span className="text-muted-foreground">vs tour {prev?.n}</span>
                           </div>
                         )}

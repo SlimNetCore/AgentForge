@@ -24,10 +24,10 @@ export const MESSAGE_LABELS: Record<MessageKind, string> = {
 
 export const MESSAGE_COLORS: Record<MessageKind, string> = {
   spec: 'bg-blue-500/15 text-blue-300',
-  request: 'bg-amber-500/15 text-amber-300',
+  request: 'bg-state-waiting/15 text-state-waiting',
   response: 'bg-slate-500/15 text-slate-300',
-  approval: 'bg-emerald-500/15 text-emerald-300',
-  rejection: 'bg-red-500/15 text-red-300',
+  approval: 'bg-state-success/15 text-state-success',
+  rejection: 'bg-state-error/15 text-state-error',
   system: 'bg-slate-500/15 text-slate-300',
 }
 
@@ -40,11 +40,11 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
 }
 
 export const TASK_COLORS: Record<TaskStatus, string> = {
-  pending: 'bg-slate-500/15 text-slate-300',
-  running: 'bg-amber-500/15 text-amber-300',
-  succeeded: 'bg-emerald-500/15 text-emerald-300',
-  failed: 'bg-red-500/15 text-red-300',
-  cancelled: 'bg-slate-500/15 text-slate-400',
+  pending: 'bg-state-idle/15 text-state-idle',
+  running: 'bg-state-running/15 text-state-running',
+  succeeded: 'bg-state-success/15 text-state-success',
+  failed: 'bg-state-error/15 text-state-error',
+  cancelled: 'bg-state-idle/15 text-state-idle',
 }
 
 export function timeAgo(iso: string | null | undefined): string {

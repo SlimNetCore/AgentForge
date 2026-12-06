@@ -63,7 +63,7 @@ export function WebCard() {
             >
               Enregistrer
             </Button>
-            <span className={`text-xs ${hasKey ? 'text-emerald-400' : 'text-muted-foreground'}`}>{hasKey ? 'Recherche disponible' : 'Sans clé : lecture de pages uniquement'}</span>
+            <span className={`text-xs ${hasKey ? 'text-state-success' : 'text-muted-foreground'}`}>{hasKey ? 'Recherche disponible' : 'Sans clé : lecture de pages uniquement'}</span>
           </div>
         </div>
         {msg && <p className="text-sm text-muted-foreground">{msg}</p>}

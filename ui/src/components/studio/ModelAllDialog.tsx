@@ -58,7 +58,7 @@ export function ModelAllDialog({ pipeline, agents, onDone }: { pipeline: Pipelin
             </div>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
-          {done !== null && <p className="text-sm text-emerald-400">{done} agent(s) mis à jour.</p>}
+          {done !== null && <p className="text-sm text-state-success">{done} agent(s) mis à jour.</p>}
           <div>
             <Button disabled={busy || !model.trim()} onClick={() => void apply()}>
               {busy ? 'Application…' : 'Appliquer à tous les agents'}

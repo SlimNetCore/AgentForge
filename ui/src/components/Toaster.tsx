@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 import { useToasts } from '@/stores/prefs'
 
 const ICONS = { success: CheckCircle2, error: AlertTriangle, info: Info }
-const TONES = { success: 'text-emerald-400', error: 'text-red-400', info: 'text-sky-300' }
+const TONES = { success: 'text-state-success', error: 'text-state-error', info: 'text-sky-300' }
 
 /** Messages éphémères en bas à droite : fin d'exécution, agent en attente, confirmation d'enregistrement. */
 export function Toaster() {

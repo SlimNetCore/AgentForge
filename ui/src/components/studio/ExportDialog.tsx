@@ -145,7 +145,7 @@ export function ExportDialog({ open, onOpenChange, initialPipelineId }: { open: 
         </div>
         {error && <p className="text-sm text-destructive">{error}</p>}
         {done && (
-          <p className="text-sm text-emerald-400">
+          <p className="text-sm text-state-success">
             {done.length} fichier(s) écrit(s) dans {dest}.
           </p>
         )}

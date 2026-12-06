@@ -21,9 +21,9 @@ const NONE: Guardrails = { blocked_tools: [], confirm_tools: [], redact_secrets:
 /** Outils qui agissent hors de l'application ou de façon difficile à annuler : proposés en premier. */
 const RISKY = ['shell_run', 'git_push', 'pr_create', 'pr_comment', 'issue_comment', 'issue_transition', 'git_commit', 'fs_write', 'fs_edit', 'web_fetch']
 const OUTCOME: Record<AuditEntry['outcome'], { label: string; color: string }> = {
-  ok: { label: 'Exécuté', color: 'bg-emerald-500/15 text-emerald-300' },
-  error: { label: 'Erreur', color: 'bg-red-500/15 text-red-300' },
-  denied: { label: 'Refusé', color: 'bg-amber-500/15 text-amber-300' },
+  ok: { label: 'Exécuté', color: 'bg-state-success/15 text-state-success' },
+  error: { label: 'Erreur', color: 'bg-state-error/15 text-state-error' },
+  denied: { label: 'Refusé', color: 'bg-state-waiting/15 text-state-waiting' },
 }
 
 const csvCell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
@@ -131,7 +131,7 @@ export function GuardrailsDialog({ pipeline }: { pipeline: Pipeline }) {
                               key={s}
                               type="button"
                               aria-pressed={st === s}
-                              className={cn('px-2 py-0.5', st === s ? (s === 'blocked' ? 'bg-red-500/80 text-white' : s === 'confirm' ? 'bg-amber-500/80 text-black' : 'bg-accent') : 'text-muted-foreground hover:bg-accent/60')}
+                              className={cn('px-2 py-0.5', st === s ? (s === 'blocked' ? 'bg-state-error/80 text-white' : s === 'confirm' ? 'bg-state-waiting/80 text-black' : 'bg-accent') : 'text-muted-foreground hover:bg-accent/60')}
                               onClick={() => void setTool(tool, s)}
                             >
                               {s === 'free' ? 'Libre' : s === 'confirm' ? 'Accord' : 'Interdit'}
@@ -144,7 +144,7 @@ export function GuardrailsDialog({ pipeline }: { pipeline: Pipeline }) {
                   {ordered.length === 0 && <li className="text-xs text-muted-foreground">Aucun outil disponible.</li>}
                 </ul>
               </div>
-              {saved && <p className="text-xs text-emerald-300">Enregistré : appliqué dès la prochaine exécution.</p>}
+              {saved && <p className="text-xs text-state-success">Enregistré : appliqué dès la prochaine exécution.</p>}
             </TabsContent>
             <TabsContent value="audit" className="flex max-h-[62vh] flex-col gap-2 overflow-hidden">
               <div className="flex items-center gap-2">

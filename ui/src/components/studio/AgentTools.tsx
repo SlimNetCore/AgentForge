@@ -59,7 +59,7 @@ export function AgentTools({ agentId }: { agentId: string }) {
               </span>
             </label>
           ))}
-          {allowed.length === 0 && <p className="text-xs text-amber-300">Aucun outil coché : l’agent ne peut que rédiger du texte (et consigner ses décisions).</p>}
+          {allowed.length === 0 && <p className="text-xs text-state-waiting">Aucun outil coché : l’agent ne peut que rédiger du texte (et consigner ses décisions).</p>}
         </div>
       )}
       <p className="text-xs text-muted-foreground">Les skills qui limitent les outils s’appliquent en plus. La consignation des décisions reste toujours possible.</p>

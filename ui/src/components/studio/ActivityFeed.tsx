@@ -22,7 +22,7 @@ const META: Record<string, { label: string; icon: typeof Brain; color: string }>
   reflection: { label: 'Réflexion', icon: Brain, color: 'text-violet-300' },
   tool_call: { label: 'Appel d’outil', icon: Wrench, color: 'text-amber-300' },
   observation: { label: 'Résultat d’outil', icon: CircleDot, color: 'text-slate-300' },
-  final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-emerald-300' },
+  final: { label: 'Réponse finale', icon: CheckCircle2, color: 'text-state-success' },
 }
 
 /** Flux en direct de ce que font les agents (plan, outils, réponses), du plus récent au plus ancien. */
@@ -45,9 +45,9 @@ export function ActivityFeed({ agents }: { agents: Agent[] }) {
         const m = META[s.kind] ?? META.reflection
         const Icon = s.is_error ? AlertTriangle : m.icon
         return (
-          <li key={s.id} className={cn('rounded-md border bg-card/40 p-2 text-xs', s.is_error && 'border-red-500/40')}>
+          <li key={s.id} className={cn('rounded-md border bg-card/40 p-2 text-xs', s.is_error && 'border-state-error/40')}>
             <div className="flex items-center gap-1.5">
-              <Icon className={cn('size-3.5 shrink-0', s.is_error ? 'text-red-400' : m.color)} />
+              <Icon className={cn('size-3.5 shrink-0', s.is_error ? 'text-state-error' : m.color)} />
               <span className="font-medium">{nameOf(s.agent_id)}</span>
               <span className="text-muted-foreground">· {m.label}</span>
               {s.name && <code className="rounded bg-muted px-1">{s.name}</code>}

@@ -152,7 +152,7 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: P
       </div>
 
       {unlimited && (
-        <p className="text-xs text-amber-300">
+        <p className="text-xs text-state-waiting">
           Sans limite d’itérations, seuls le budget par exécution (Paramètres), la durée maximale par tentative (Comportement) ou le bouton « Arrêter » interrompent un agent qui tournerait en rond.
         </p>
       )}

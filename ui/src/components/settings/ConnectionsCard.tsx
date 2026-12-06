@@ -76,7 +76,7 @@ function TokenField({ id }: { id: string }) {
       >
         Enregistrer le jeton
       </Button>
-      <span className={`text-xs ${exists ? 'text-emerald-400' : 'text-muted-foreground'}`}>{exists ? 'Jeton dans le trousseau' : 'Aucun jeton'}</span>
+      <span className={`text-xs ${exists ? 'text-state-success' : 'text-muted-foreground'}`}>{exists ? 'Jeton dans le trousseau' : 'Aucun jeton'}</span>
       {error && <span className="text-xs text-destructive">{error}</span>}
     </div>
   )
@@ -165,7 +165,7 @@ export function ConnectionsCard() {
                 <Button size="sm" variant="outline" onClick={() => void test(c)}>
                   Tester
                 </Button>
-                {res ? <span className={`text-xs ${res.ok ? 'text-emerald-400' : 'text-destructive'}`}>{res.text}</span> : <span className="text-xs text-muted-foreground">{connectionSummary(c)}</span>}
+                {res ? <span className={`text-xs ${res.ok ? 'text-state-success' : 'text-destructive'}`}>{res.text}</span> : <span className="text-xs text-muted-foreground">{connectionSummary(c)}</span>}
               </div>
             </div>
           )

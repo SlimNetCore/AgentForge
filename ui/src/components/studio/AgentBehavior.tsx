@@ -76,7 +76,7 @@ export function AgentBehavior({ agent, agents, toolsVersion }: { agent: Agent; a
   return (
     <div className="grid gap-3">
       <Label>Comportement</Label>
-      {ollama && <p className="text-xs text-amber-300">Délégation, questions et confirmations ne sont pas disponibles avec Ollama (tous ses modèles ne gèrent pas les outils).</p>}
+      {ollama && <p className="text-xs text-state-waiting">Délégation, questions et confirmations ne sont pas disponibles avec Ollama (tous ses modèles ne gèrent pas les outils).</p>}
 
       <div className="grid gap-1.5">
         <span className="text-xs font-medium text-muted-foreground">Peut déléguer à</span>
@@ -233,7 +233,7 @@ function OutputSchema({ value, onSave }: { value: string; onSave: (schema: strin
           </Button>
         )}
         {problem && <span className="text-xs text-destructive">{problem}</span>}
-        {!problem && value && !dirty && <span className="text-xs text-emerald-300">Schéma actif</span>}
+        {!problem && value && !dirty && <span className="text-xs text-state-success">Schéma actif</span>}
       </div>
       <p className="text-xs text-muted-foreground">
         L’agent doit rendre un JSON conforme (types, champs obligatoires, listes de valeurs). Une réponse non conforme lui est renvoyée avec la liste des écarts, deux fois au plus ; les agents suivants reçoivent le JSON seul, sans texte autour.

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import type { Task } from '@/lib/types'
-import { TASK_COLORS, TASK_LABELS, timeAgo } from '@/lib/ui'
+import { timeAgo } from '@/lib/ui'
 import { cn } from '@/lib/utils'
+import { TaskBadge, WaitingBadge } from '@/components/StatusBadge'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 
@@ -111,10 +111,10 @@ export function MonitorView() {
                   className={cn('w-full rounded-lg border p-2 text-left text-sm hover:bg-accent/50', task?.id === t.id && 'bg-accent')}
                 >
                   <div className="truncate font-medium">{t.title}</div>
-                  {waiting.has(t.id) && <div className="mt-0.5 text-[11px] font-medium text-amber-300">✋ Vous êtes attendu</div>}
+                  {waiting.has(t.id) && <WaitingBadge className="mt-1" />}
                   <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span className="truncate">{pipelineName(t.pipeline_id)} · {timeAgo(t.created_at)}</span>
-                    <Badge className={cn('border-0', TASK_COLORS[st])}>{TASK_LABELS[st]}</Badge>
+                    <TaskBadge status={st} />
                   </div>
                 </button>
               </li>

@@ -149,7 +149,7 @@ export function LibraryDialog({ pipelines, current }: { pipelines: Pipeline[]; c
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                         {i.pipelines.join(', ') || 'Sans nom'}
-                        {i.installed && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-normal text-emerald-300">déjà présent</span>}
+                        {i.installed && <span className="rounded bg-state-success/15 px-1.5 py-0.5 text-[10px] font-normal text-state-success">déjà présent</span>}
                       </div>
                       {i.description && <p className="text-xs text-muted-foreground">{i.description}</p>}
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -187,9 +187,9 @@ export function LibraryDialog({ pipelines, current }: { pipelines: Pipeline[]; c
           )}
 
           {error && <p className="text-sm text-destructive">{error}</p>}
-          {published && <p className="text-sm text-emerald-300">Publié dans la bibliothèque : {published}</p>}
+          {published && <p className="text-sm text-state-success">Publié dans la bibliothèque : {published}</p>}
           {report && (
-            <p className="text-sm text-emerald-300" data-testid="library-report">
+            <p className="text-sm text-state-success" data-testid="library-report">
               Installé : {report.pipelines_created.join(', ') || '—'} ({report.agents_created.length} agent{report.agents_created.length > 1 ? 's' : ''} créé{report.agents_created.length > 1 ? 's' : ''}
               {report.agents_reused.length > 0 && `, ${report.agents_reused.length} réutilisé(s)`}).{report.warnings.length > 0 && ` ${report.warnings.join(' ')}`}
             </p>

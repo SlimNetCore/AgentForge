@@ -142,19 +142,19 @@ export function VersionHistory({ entityType, entityId, currentText, toText, onRe
                     <button type="button" onClick={() => setSelected(v.id)} className={cn('w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent/60', selected === v.id && 'bg-accent')}>
                       <div className="flex items-center gap-1.5 font-medium">
                         <span>{versionName(v)}</span>
-                        {isLive(v) && <span className="rounded bg-emerald-500/15 px-1 text-[10px] font-normal text-emerald-300">actuelle</span>}
+                        {isLive(v) && <span className="rounded bg-state-success/15 px-1 text-[10px] font-normal text-state-success">actuelle</span>}
                       </div>
                       <div className="text-muted-foreground">{new Date(v.created_at).toLocaleString('fr-FR')}</div>
                       {r && (
                         <div className="text-muted-foreground">
                           {r.runs} exécution{r.runs > 1 ? 's' : ''}
-                          {r.succeeded > 0 && <span className="text-emerald-300"> · {r.succeeded} réussie{r.succeeded > 1 ? 's' : ''}</span>}
-                          {r.failed > 0 && <span className="text-red-300"> · {r.failed} en échec</span>}
+                          {r.succeeded > 0 && <span className="text-state-success"> · {r.succeeded} réussie{r.succeeded > 1 ? 's' : ''}</span>}
+                          {r.failed > 0 && <span className="text-state-error"> · {r.failed} en échec</span>}
                         </div>
                       )}
                       {evals[v.id] && evals[v.id].average !== null && (
                         <div className="text-muted-foreground" title="Dernière campagne du jeu de tests sur cette version">
-                          Jeu de tests : <span className={(evals[v.id].average ?? 0) >= 7 ? 'text-emerald-300' : (evals[v.id].average ?? 0) >= 4 ? 'text-amber-300' : 'text-red-300'}>{(evals[v.id].average ?? 0).toFixed(1)}/10</span>
+                          Jeu de tests : <span className={(evals[v.id].average ?? 0) >= 7 ? 'text-state-success' : (evals[v.id].average ?? 0) >= 4 ? 'text-state-waiting' : 'text-state-error'}>{(evals[v.id].average ?? 0).toFixed(1)}/10</span>
                         </div>
                       )}
                     </button>
@@ -212,7 +212,7 @@ export function VersionHistory({ entityType, entityId, currentText, toText, onRe
             </div>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
-          {notice && <p className="text-sm text-emerald-300">{notice}</p>}
+          {notice && <p className="text-sm text-state-success">{notice}</p>}
           <div className="flex flex-wrap items-center gap-3">
             <Button disabled={!current || isLive(current)} onClick={() => void restore()}>
               <RotateCcw className="size-4" /> Restaurer {current ? versionName(current) : 'cette version'}

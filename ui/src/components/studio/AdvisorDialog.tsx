@@ -19,7 +19,7 @@ const CATEGORIES: { id: AdviceCategory; label: string; icon: typeof Coins }[] = 
   { id: 'mcp', label: 'Serveurs MCP', icon: Plug },
 ]
 
-const LEVELS = { high: { label: 'fort impact', className: 'border-red-500/50 text-red-400' }, medium: { label: 'impact moyen', className: 'border-amber-500/50 text-amber-300' }, low: { label: 'à envisager', className: 'text-muted-foreground' } } as const
+const LEVELS = { high: { label: 'fort impact', className: 'border-state-error/50 text-state-error' }, medium: { label: 'impact moyen', className: 'border-state-waiting/50 text-state-waiting' }, low: { label: 'à envisager', className: 'text-muted-foreground' } } as const
 
 const nf = (n: number) => Math.round(n).toLocaleString('fr-FR')
 
@@ -512,7 +512,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                   </div>
                   <p className="text-xs leading-5 text-muted-foreground">{a.detail}</p>
                   <div className="flex flex-wrap items-center gap-2">
-                    {a.gain && <span className="text-xs text-emerald-400">Gain : {a.gain}</span>}
+                    {a.gain && <span className="text-xs text-state-success">Gain : {a.gain}</span>}
                     <div className="ml-auto flex gap-1.5">
                       {a.agentId && (
                         <Button
@@ -583,7 +583,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                           <span className="grid min-w-0 flex-1 gap-0.5">
                             <span className="text-sm font-medium">{a.title}</span>
                             {a.action && <span className="text-xs text-foreground/80">{describe(a.action, nameOf)}</span>}
-                            {a.gain && <span className="text-xs text-emerald-400">Gain : {a.gain}</span>}
+                            {a.gain && <span className="text-xs text-state-success">Gain : {a.gain}</span>}
                           </span>
                           <Badge variant="outline" className={cn('shrink-0', LEVELS[a.level].className)}>
                             {LEVELS[a.level].label}
@@ -670,12 +670,12 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                           <span className="text-sm font-medium">{p.target.kind === 'skill' ? `Skill « ${p.target.name} »` : p.target.name}</span>
                           {p.status === 'waiting' && <span className="text-xs text-muted-foreground">Rédaction par {p.model || 'le modèle de l’agent'}…</span>}
                           {p.status === 'ready' && (
-                            <span className="text-xs text-emerald-400">
+                            <span className="text-xs text-state-success">
                               {nf(was)} → {nf(now)} jetons (−{Math.round((1 - now / Math.max(1, was)) * 100)} %)
                             </span>
                           )}
                           {p.status === 'same' && <span className="text-xs text-muted-foreground">Déjà dense : la proposition ne gagne presque rien ({nf(was)} → {nf(now)} jetons). Texte laissé tel quel.</span>}
-                          {p.status === 'failed' && <span className="text-xs text-red-400">Échec : {p.note}</span>}
+                          {p.status === 'failed' && <span className="text-xs text-state-error">Échec : {p.note}</span>}
                         </span>
                       </label>
                       {p.status === 'ready' && (
@@ -728,7 +728,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                   const Icon = o.status === 'done' ? CheckCircle2 : o.status === 'skipped' ? MinusCircle : XCircle
                   return (
                     <li key={i} className="flex items-start gap-2 text-sm">
-                      <Icon className={cn('mt-0.5 size-4 shrink-0', o.status === 'done' ? 'text-emerald-400' : o.status === 'skipped' ? 'text-muted-foreground' : 'text-red-400')} />
+                      <Icon className={cn('mt-0.5 size-4 shrink-0', o.status === 'done' ? 'text-state-success' : o.status === 'skipped' ? 'text-muted-foreground' : 'text-state-error')} />
                       <span>
                         {o.title}
                         {o.note && <span className="block text-xs text-muted-foreground">{o.status === 'failed' ? `Échec : ${o.note}` : `Non appliqué : ${o.note}`}</span>}

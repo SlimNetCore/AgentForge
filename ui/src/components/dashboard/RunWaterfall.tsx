@@ -224,7 +224,7 @@ export function RunWaterfall({ turns, agents, selected, onSelect }: Props) {
               {expanded &&
                 tools.map((s, i) => (
                   <div key={`${t.key}-${i}`} className="contents">
-                    <span className={cn('truncate pl-9 font-mono text-[11px]', s.failed ? 'text-red-300' : 'text-muted-foreground')} title={s.name}>
+                    <span className={cn('truncate pl-9 font-mono text-[11px]', s.failed ? 'text-state-error' : 'text-muted-foreground')} title={s.name}>
                       {s.kind === 'human' ? 'réponse attendue' : s.name}
                       {s.failed && ' (échec)'}
                     </span>

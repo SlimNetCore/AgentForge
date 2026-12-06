@@ -259,7 +259,7 @@ export function AssistantView() {
             <div key={i} className="flex gap-3">
               <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">{t.role === 'user' ? <User className="size-4" /> : <Bot className="size-4" />}</span>
               <div className="min-w-0 flex-1">
-                {t.error ? <pre className="rounded border border-red-500/40 bg-red-500/10 p-2 text-xs whitespace-pre-wrap text-red-200">{t.content}</pre> : <Markdown text={splitSuggestions(t.content).text} />}
+                {t.error ? <pre className="rounded border border-state-error/40 bg-state-error/10 p-2 text-xs whitespace-pre-wrap text-state-error">{t.content}</pre> : <Markdown text={splitSuggestions(t.content).text} />}
                 {t.actions && t.actions.length > 0 && <ActionsRecap actions={t.actions} />}
                 {!t.error && i === turns.length - 1 && !busy && splitSuggestions(t.content).suggestions.length > 0 && (
                   <div className="mt-2 grid gap-1.5">
@@ -287,11 +287,11 @@ export function AssistantView() {
           ))}
           {busy && (
             <div className="flex gap-3">
-              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
+              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-state-waiting/15 text-state-waiting">
                 <Bot className="size-4 animate-pulse" />
               </span>
               <div className="grid min-w-0 flex-1 gap-1 text-xs text-muted-foreground">
-                <span className="text-amber-300">L’assistant travaille…</span>
+                <span className="text-state-waiting">L’assistant travaille…</span>
                 {activity.slice(-8).map((a) => (
                   <span key={a.id} title={a.detail} className="truncate">
                     ▸ {a.label}
@@ -313,7 +313,7 @@ export function AssistantView() {
       <div className="border-t p-3">
         <div className="mx-auto grid max-w-3xl gap-2">
           {error && <p className="text-sm text-destructive">{error}</p>}
-          {!model && <p className="text-xs text-amber-300">Choisissez un modèle ci-dessus pour commencer.</p>}
+          {!model && <p className="text-xs text-state-waiting">Choisissez un modèle ci-dessus pour commencer.</p>}
           <div className="flex gap-2">
             <Textarea
               rows={2}

@@ -72,7 +72,7 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
 
         {done ? (
           <div className="grid gap-3 text-sm" data-testid="deploy-done">
-            <p className="flex items-start gap-2 text-emerald-400">
+            <p className="flex items-start gap-2 text-state-success">
               <Check className="mt-0.5 size-4 shrink-0" />
               <span>
                 Application créée : {done.agents} agent(s), {done.knowledge_bases} base(s), {done.files.toLocaleString('fr-FR')} fichier(s), {done.chunks.toLocaleString('fr-FR')} extrait(s).
@@ -102,7 +102,7 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
                 Les clés ne sont pas copiées dans le dossier. Sur ce poste, celles enregistrées dans AgentForge sont réutilisées. Le fichier LISEZMOI.md du dossier explique comment protéger et exposer l’API.
               </p>
             </div>
-            {started && <p className="text-xs text-emerald-400">Serveur lancé dans une fenêtre à part ; le chat s’ouvre dans votre navigateur.</p>}
+            {started && <p className="text-xs text-state-success">Serveur lancé dans une fenêtre à part ; le chat s’ouvre dans votre navigateur.</p>}
             {error && <p className="text-xs text-destructive">{error}</p>}
             <DialogFooter>
               <Button variant="outline" onClick={() => setDone(null)}>

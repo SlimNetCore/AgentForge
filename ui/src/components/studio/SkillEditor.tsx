@@ -235,7 +235,7 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
         <span className="text-sm font-medium">{skill ? skill.name : 'Nouveau skill'}</span>
         {skill && <Badge variant="outline">{skill.origin === 'learned' ? 'appris par un agent' : 'écrit à la main'}</Badge>}
         {skill && <span className="text-xs text-muted-foreground">{timeAgo(skill.created_at)}</span>}
-        {skill && dirty && <span className="text-xs text-amber-300">modifications non enregistrées</span>}
+        {skill && dirty && <span className="text-xs text-state-waiting">modifications non enregistrées</span>}
         <span className="text-xs text-muted-foreground">≈ {tokens} jetons</span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="flex overflow-hidden rounded-md border text-xs">
@@ -305,7 +305,7 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
 
           {mode === 'source' || !doc ? (
             <>
-              {!doc && <p className="text-sm text-amber-300">Le frontmatter est illisible : corrigez la source pour retrouver le formulaire.</p>}
+              {!doc && <p className="text-sm text-state-waiting">Le frontmatter est illisible : corrigez la source pour retrouver le formulaire.</p>}
               <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
                 <CodeMirror ref={sourceEditor} value={content} theme={theme} height="62vh" extensions={sourceExtensions} basicSetup={SETUP} onChange={setContent} />
               </div>
@@ -350,7 +350,7 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
                           type="button"
                           title={catalog.find((t) => t.name === name)?.description ?? 'Outil inconnu dans cette installation'}
                           onClick={() => patch({ tools: on ? doc.tools.filter((t) => t !== name) : [...doc.tools, name] })}
-                          className={cn('rounded-md border px-2 py-0.5 font-mono text-xs', on ? 'border-primary bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent/50', !known && 'border-amber-500/50')}
+                          className={cn('rounded-md border px-2 py-0.5 font-mono text-xs', on ? 'border-primary bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent/50', !known && 'border-state-waiting/50')}
                         >
                           {name}
                         </button>
@@ -378,7 +378,7 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
           <section data-testid="skill-problems">
             <div className="mb-1.5 flex items-center gap-2">
               <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Compilation</span>
-              <span className={cn('text-xs', errors > 0 ? 'text-red-400' : warnings > 0 ? 'text-amber-300' : 'text-emerald-400')}>
+              <span className={cn('text-xs', errors > 0 ? 'text-state-error' : warnings > 0 ? 'text-state-waiting' : 'text-state-success')}>
                 {errors > 0 ? `${errors} erreur${errors > 1 ? 's' : ''}` : 'aucune erreur'}
                 {warnings > 0 && ` · ${warnings} avertissement${warnings > 1 ? 's' : ''}`}
               </span>
@@ -388,10 +388,10 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
                 </Button>
               )}
             </div>
-            {errors > 0 && <p className="mb-1.5 text-xs text-red-400">Le skill ne peut pas être enregistré tant qu’il reste une erreur.</p>}
+            {errors > 0 && <p className="mb-1.5 text-xs text-state-error">Le skill ne peut pas être enregistré tant qu’il reste une erreur.</p>}
             {problems.length === 0 ? (
               <p className="flex items-center gap-1.5 text-xs">
-                <CheckCircle2 className="size-3.5 text-emerald-400" /> Le skill est valide et suit les bonnes pratiques.
+                <CheckCircle2 className="size-3.5 text-state-success" /> Le skill est valide et suit les bonnes pratiques.
               </p>
             ) : (
               <ul className="grid gap-0.5">
@@ -400,7 +400,7 @@ export function SkillEditor({ skill, skills, agents, onSaved, onDeleted }: Props
                   return (
                     <li key={`${p.rule}-${p.from}-${i}`} className="flex items-start gap-1.5 text-xs">
                       <button type="button" onClick={() => reveal(p)} title="Aller à ce passage" className="flex min-w-0 flex-1 items-start gap-1.5 rounded px-1 py-0.5 text-left hover:bg-accent/60">
-                        <Icon className={cn('mt-0.5 size-3.5 shrink-0', p.severity === 'error' ? 'text-red-400' : p.severity === 'warning' ? 'text-amber-300' : 'text-sky-400')} />
+                        <Icon className={cn('mt-0.5 size-3.5 shrink-0', p.severity === 'error' ? 'text-state-error' : p.severity === 'warning' ? 'text-state-waiting' : 'text-sky-400')} />
                         <span className="shrink-0 font-mono text-[11px] text-muted-foreground">L{p.line}</span>
                         <span>{p.message}</span>
                       </button>

@@ -187,7 +187,7 @@ export function ReplayBar({ pipelineId, agents }: { pipelineId: string; agents: 
         {marks.map((e, i) => (
           <span
             key={i}
-            className={cn('absolute top-1 h-3 w-px', e.step?.is_error ? 'bg-red-400' : e.message ? 'bg-sky-400' : e.step?.kind === 'final' ? 'bg-emerald-400' : 'bg-muted-foreground/40')}
+            className={cn('absolute top-1 h-3 w-px', e.step?.is_error ? 'bg-state-error' : e.message ? 'bg-sky-400' : e.step?.kind === 'final' ? 'bg-state-success' : 'bg-muted-foreground/40')}
             style={{ left: `${pct(e.at)}%` }}
           />
         ))}

@@ -69,7 +69,7 @@ export function FilePreview({ path, taskId, compact = false }: { path: string; t
   return (
     <div className="overflow-hidden rounded-lg border bg-card/40">
       <div className="flex items-center gap-2 border-b px-2 py-1 text-xs">
-        {isPdf ? <FileText className="size-3.5 text-red-300" /> : <ImageIcon className="size-3.5 text-sky-300" />}
+        {isPdf ? <FileText className="size-3.5 text-state-error" /> : <ImageIcon className="size-3.5 text-sky-300" />}
         <code className="min-w-0 flex-1 truncate" title={path}>
           {path}
         </code>

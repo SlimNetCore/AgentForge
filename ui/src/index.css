@@ -25,6 +25,11 @@
     --color-input: var(--input);
     --color-border: var(--border);
     --color-destructive: var(--destructive);
+    --color-state-idle: var(--state-idle);
+    --color-state-running: var(--state-running);
+    --color-state-success: var(--state-success);
+    --color-state-error: var(--state-error);
+    --color-state-waiting: var(--state-waiting);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
@@ -127,6 +132,26 @@
   html {
     @apply font-sans;
     }
+}
+
+/*
+ * Couleurs d'état : une seule signification par couleur, partout dans l'application.
+ * bleu = en cours, vert = réussi, rouge = erreur, ambre = vous êtes attendu ou attention, gris = en attente ou annulé.
+ * Chaque valeur est lisible comme texte sur le fond de son thème.
+ */
+:root {
+    --state-idle: #5f6368;
+    --state-running: #1a66c9;
+    --state-success: #0b7a2a;
+    --state-error: #c62828;
+    --state-waiting: #9a5800;
+}
+.dark {
+    --state-idle: #a1a1aa;
+    --state-running: #6cb0ff;
+    --state-success: #3fcf73;
+    --state-error: #f87171;
+    --state-waiting: #fbbf24;
 }
 
 /* Couleurs des graphiques : palette catégorielle validée (ordre fixe, sûr pour les daltoniens), états et grille. */

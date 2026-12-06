@@ -92,8 +92,8 @@ export function AgentConnections({ agentId, onChanged }: { agentId: string; onCh
             ? 'Aucune connexion cochée : cet agent utilise les connecteurs globaux et le dossier de travail commun.'
             : 'Cet agent n’utilise que les connexions cochées. Sans dossier modifiable coché, il écrit dans le dossier de l’exécution.'}
         </p>
-        {writable.length > 1 && <p className="text-xs text-amber-300">Plusieurs dossiers modifiables cochés : seul « {writable[0].name} » sert de dossier de travail.</p>}
-        {forges.length > 1 && <p className="text-xs text-amber-300">Plusieurs dépôts cochés : seul « {forges[0].name} » est utilisé.</p>}
+        {writable.length > 1 && <p className="text-xs text-state-waiting">Plusieurs dossiers modifiables cochés : seul « {writable[0].name} » sert de dossier de travail.</p>}
+        {forges.length > 1 && <p className="text-xs text-state-waiting">Plusieurs dépôts cochés : seul « {forges[0].name} » est utilisé.</p>}
       </div>
 
       <div className="grid gap-2" data-testid="agent-mcp">
@@ -137,7 +137,7 @@ export function AgentConnections({ agentId, onChanged }: { agentId: string; onCh
                   ? 'Cet agent n’utilise aucun serveur MCP.'
                   : `Cet agent ne reçoit que les outils des serveurs cochés (${pickedServers.filter((s) => servers.includes(s)).length} sur ${servers.length}).`}
             </p>
-            {missing.length > 0 && <p className="text-xs text-amber-300">Serveur(s) choisi(s) mais absent(s) des Paramètres : {missing.join(', ')}.</p>}
+            {missing.length > 0 && <p className="text-xs text-state-waiting">Serveur(s) choisi(s) mais absent(s) des Paramètres : {missing.join(', ')}.</p>}
           </>
         )}
       </div>

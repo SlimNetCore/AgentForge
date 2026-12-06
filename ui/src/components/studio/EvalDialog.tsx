@@ -32,7 +32,7 @@ interface EvalConfig {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const scoreColor = (s: number | null) => (s === null ? 'text-muted-foreground' : s >= 7 ? 'text-emerald-400' : s >= 4 ? 'text-amber-300' : 'text-red-400')
+const scoreColor = (s: number | null) => (s === null ? 'text-muted-foreground' : s >= 7 ? 'text-state-success' : s >= 4 ? 'text-state-waiting' : 'text-state-error')
 const fmt = (s: number | null) => (s === null ? '—' : s.toFixed(1))
 
 const outputOf = (t: Task): string => {
@@ -209,7 +209,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
             </Button>
             {progress && (
               <>
-                <span className="text-sm text-amber-300">{progress}</span>
+                <span className="text-sm text-state-waiting">{progress}</span>
                 <Button size="sm" variant="destructive" onClick={() => (stop.current = true)}>
                   Interrompre
                 </Button>
@@ -225,7 +225,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
                   <span className="mr-2 rounded bg-muted px-1.5 py-0.5 text-xs">{versionTag(latestRun)}</span>
                   Moyenne : <b className={scoreColor(latest)}>{fmt(latest)}/10</b>
                   {previous !== null && baseline && (
-                    <span className={cn('ml-2', latest >= previous ? 'text-emerald-400' : 'text-red-400')}>
+                    <span className={cn('ml-2', latest >= previous ? 'text-state-success' : 'text-state-error')}>
                       {latest >= previous ? '▲' : '▼'} {Math.abs(latest - previous).toFixed(1)} par rapport à {versionTag(baseline)}
                     </span>
                   )}
@@ -234,10 +234,10 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
               {!progress && latestRun && (
                 <div
                   data-testid="eval-verdict"
-                  className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-2 text-sm', regressions > 0 || (latest !== null && latest < threshold) ? 'border-red-500/50 bg-red-500/5' : 'border-emerald-500/40 bg-emerald-500/5')}
+                  className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-2 text-sm', regressions > 0 || (latest !== null && latest < threshold) ? 'border-state-error/50 bg-state-error/5' : 'border-state-success/40 bg-state-success/5')}
                 >
                   <b>{regressions > 0 ? `${regressions} régression${regressions > 1 ? 's' : ''}` : latest !== null && latest < threshold ? 'Sous le seuil' : baseline ? 'Aucune régression' : 'Première campagne'}</b>
-                  {improvements > 0 && <span className="text-emerald-300">{improvements} amélioration{improvements > 1 ? 's' : ''}</span>}
+                  {improvements > 0 && <span className="text-state-success">{improvements} amélioration{improvements > 1 ? 's' : ''}</span>}
                   {latest !== null && <span className="text-xs text-muted-foreground">Seuil {threshold}/10 : {latest >= threshold ? 'atteint' : 'non atteint'}</span>}
                   {runs.length > 2 && (
                     <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -264,17 +264,17 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
                 </thead>
                 <tbody>
                   {shown.map(({ result: r, trend, delta, before }, i) => (
-                    <tr key={i} className={cn('border-t align-top', trend === 'regression' && 'bg-red-500/5')}>
+                    <tr key={i} className={cn('border-t align-top', trend === 'regression' && 'bg-state-error/5')}>
                       <td className="py-1.5 pr-3">{r.case || 'sans nom'}</td>
                       <td className={cn('py-1.5 pr-3 font-medium whitespace-nowrap', scoreColor(r.score))}>{fmt(r.score)}{r.score !== null && '/10'}</td>
                       <td className="py-1.5 pr-3 text-xs whitespace-nowrap">
                         {trend === 'regression' && (
-                          <span className="flex items-center gap-1 text-red-400" title={`Avant : ${fmt(before?.score ?? null)}`}>
+                          <span className="flex items-center gap-1 text-state-error" title={`Avant : ${fmt(before?.score ?? null)}`}>
                             <TrendingDown className="size-3.5" /> {delta ? delta.toFixed(1) : 'échec'}
                           </span>
                         )}
                         {trend === 'improvement' && (
-                          <span className="flex items-center gap-1 text-emerald-400" title={`Avant : ${fmt(before?.score ?? null)}`}>
+                          <span className="flex items-center gap-1 text-state-success" title={`Avant : ${fmt(before?.score ?? null)}`}>
                             <TrendingUp className="size-3.5" /> {delta ? `+${delta.toFixed(1)}` : 'réparé'}
                           </span>
                         )}

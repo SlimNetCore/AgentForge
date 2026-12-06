@@ -222,7 +222,7 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
             </li>
           ))}
         </ul>
-        {notice && <p className="mt-3 text-xs text-emerald-400">{notice}</p>}
+        {notice && <p className="mt-3 text-xs text-state-success">{notice}</p>}
         {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
       </div>
 
@@ -293,7 +293,7 @@ export function KnowledgePanel({ agentId, kbs, accessible, links, stats, onChang
             <div className="grid gap-1.5">
               <Label>Modèle d’embedding</Label>
               <SimpleSelect value={embedding} onChange={setEmbedding} options={EMBEDDINGS} />
-              {editing && embedding !== editing.embedding_model && <p className="text-xs text-amber-400">Changer de modèle vide l’index : tout sera ré-indexé (peut être long).</p>}
+              {editing && embedding !== editing.embedding_model && <p className="text-xs text-state-waiting">Changer de modèle vide l’index : tout sera ré-indexé (peut être long).</p>}
             </div>
           </div>
           <DialogFooter>

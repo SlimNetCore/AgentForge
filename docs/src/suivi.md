@@ -41,3 +41,17 @@ Dans le détail d'une exécution, l'onglet **Cascade** la présente comme une tr
 - **Qui a attendu qui** : un trait pointillé relie un passage à celui dont il attendait la fin ; deux barres qui se chevauchent ont tourné en parallèle.
 - **Où part le temps** et **où part l'argent** : deux barres de synthèse, par nature de travail et par agent (en jetons si aucun tarif n'est configuré).
 - Dépliez une ligne pour voir chaque appel d'outil et sa durée ; cliquez le nom pour ouvrir le détail du passage.
+
+## Couleurs d'état
+
+Une couleur a la même signification sur le canevas, dans la console d'un agent, dans le suivi et sur le tableau de bord :
+
+| Couleur | Signification | Exemples |
+|---|---|---|
+| **Bleu** | en cours | nœud qui travaille, exécution « En cours », texte en train de s'écrire |
+| **Vert** | réussi | nœud terminé, exécution « Réussie », test réussi |
+| **Rouge** | erreur | nœud en échec, étape en erreur, exécution « Échec » |
+| **Ambre** | vous êtes attendu, ou attention | validation, question, point d'arrêt, pause, avertissement, durée dépassée |
+| **Gris** | en attente ou annulé | exécution pas encore démarrée, exécution annulée |
+
+L'état d'une exécution porte toujours une icône et un libellé en plus de la couleur. Les teintes s'adaptent au thème clair et au thème sombre.

@@ -5,7 +5,6 @@ import { DiffView } from '@/components/DiffView'
 import { RichText } from '@/components/RichText'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { fmtUsage, sumUsage } from '@/components/dashboard/TaskDetail'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
@@ -14,8 +13,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
 import type { Agent, AgentStep, LlmProvider, Task } from '@/lib/types'
-import { TASK_COLORS, TASK_LABELS } from '@/lib/ui'
 import { cn } from '@/lib/utils'
+import { TaskBadge } from '@/components/StatusBadge'
 import { useLiveStore } from '@/stores/live'
 
 import { ModelPicker } from './ModelPicker'
@@ -73,8 +72,8 @@ function RunCard({ title, taskId, run }: { title: string; taskId: string; run: R
     <div className="flex min-w-0 flex-col gap-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{title}</span>
-        {run.status && <Badge className={cn('border-0', TASK_COLORS[run.status])}>{TASK_LABELS[run.status]}</Badge>}
-        {active && <span className="text-xs text-amber-300">{run.activity}</span>}
+        {run.status && <TaskBadge status={run.status} />}
+        {active && <span className="text-xs text-state-waiting">{run.activity}</span>}
         {active && (
           <Button size="xs" variant="destructive" className="ml-auto" onClick={() => void api.taskCancel(taskId)}>
             <Square className="size-3" /> Arrêter
@@ -86,7 +85,7 @@ function RunCard({ title, taskId, run }: { title: string; taskId: string; run: R
           {duration.toFixed(1)} s{(usage.tokensIn > 0 || usage.tokensOut > 0) && <> · {fmtUsage(usage)}</>}
         </div>
       )}
-      {run.task?.error && <pre className="rounded bg-red-500/10 p-2 text-xs whitespace-pre-wrap text-red-200">{run.task.error}</pre>}
+      {run.task?.error && <pre className="rounded bg-state-error/10 p-2 text-xs whitespace-pre-wrap text-state-error">{run.task.error}</pre>}
       {!active && <RichText text={run.output} empty="Aucune sortie." />}
     </div>
   )

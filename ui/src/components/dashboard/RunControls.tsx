@@ -70,8 +70,8 @@ export function ApprovalPanel({ approval, agents, onDone }: { approval: PendingA
   }
 
   return (
-    <div className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3">
-      <div className="mb-2 flex items-center gap-2 text-sm font-medium text-amber-200">
+    <div className="rounded-lg border border-state-waiting/50 bg-state-waiting/5 p-3">
+      <div className="mb-2 flex items-center gap-2 text-sm font-medium text-state-waiting">
         <Hand className="size-4" /> Validation requise : la sortie de {name(approval.from_agent_id)} attend votre accord avant de passer à {name(approval.to_agent_id)}
       </div>
       <Tabs defaultValue="edit" className="gap-2">

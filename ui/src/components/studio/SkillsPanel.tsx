@@ -82,8 +82,8 @@ export function SkillsPanel() {
         <div className="flex-1 overflow-y-auto px-3 pb-3">
           {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
           {pending.length > 0 && (
-            <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2">
-              <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-amber-300">
+            <div className="mb-3 rounded-lg border border-state-waiting/40 bg-state-waiting/5 p-2">
+              <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-state-waiting">
                 <span>Appris par les agents, à valider ({pending.length})</span>
                 <ConfirmDelete
                   title={`Supprimer les ${pending.length} skill(s) à valider ?`}
@@ -154,7 +154,7 @@ export function SkillsPanel() {
                 <button type="button" onClick={() => setSelected(s.id)} className={cn('min-w-0 flex-1 rounded-lg border p-2 text-left text-sm hover:bg-accent', selected === s.id && 'bg-accent ring-1 ring-primary/40')}>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-medium">{s.name}</span>
-                    <Badge variant="outline" className={cn(s.status === 'rejected' && 'text-red-300')}>
+                    <Badge variant="outline" className={cn(s.status === 'rejected' && 'text-state-error')}>
                       {s.status === 'rejected' ? 'rejeté' : s.origin === 'learned' ? 'appris' : 'écrit'}
                     </Badge>
                   </div>

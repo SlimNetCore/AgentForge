@@ -13,13 +13,13 @@ function Trend({ now, before, money }: { now: number | null; before: number | nu
   const b = before ?? 0
   if (a === 0 && b === 0) return <span className="text-muted-foreground">—</span>
   const text = money ? `${a.toFixed(2)} $` : `${a}`
-  if (b === 0) return <span>{text} <ArrowUpRight className="inline size-3 text-amber-300" /></span>
+  if (b === 0) return <span>{text} <ArrowUpRight className="inline size-3 text-state-waiting" /></span>
   const pct = Math.round(((a - b) / b) * 100)
   const Icon = pct > 0 ? ArrowUpRight : pct < 0 ? ArrowDownRight : Minus
   return (
     <span className="whitespace-nowrap">
       {text}{' '}
-      <span className={pct > 0 && money ? 'text-amber-300' : 'text-muted-foreground'}>
+      <span className={pct > 0 && money ? 'text-state-waiting' : 'text-muted-foreground'}>
         <Icon className="inline size-3" /> {pct > 0 ? '+' : ''}
         {pct} %
       </span>

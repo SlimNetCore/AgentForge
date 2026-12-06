@@ -76,7 +76,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         {error && <p className="text-sm text-destructive">{error}</p>}
         {report && (
           <div className="grid gap-2 rounded-md border p-3 text-sm">
-            <p className="text-emerald-400">Import terminé — format : {report.formats.join(', ') || '—'}</p>
+            <p className="text-state-success">Import terminé — format : {report.formats.join(', ') || '—'}</p>
             <ul className="grid gap-1">
               <Line label="Agents créés" items={report.agents_created} />
               <Line label="Agents déjà présents (réutilisés)" items={report.agents_reused} />
@@ -85,7 +85,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               <Line label="Pipelines créés" items={report.pipelines_created} />
             </ul>
             {report.warnings.length > 0 && (
-              <div className="rounded bg-amber-500/10 p-2 text-xs text-amber-200">
+              <div className="rounded bg-state-waiting/10 p-2 text-xs text-state-waiting">
                 {report.warnings.map((w) => (
                   <div key={w}>{w}</div>
                 ))}

@@ -14,8 +14,8 @@ function BreakpointPanel({ request, busy, error, collapsible, onSend }: { reques
   const edited = input !== request.detail
   const answer = (action: 'continue' | 'step' | 'stop') => onSend(JSON.stringify(edited && action !== 'stop' ? { action, input } : { action }))
   return (
-    <div className="rounded-lg border border-red-500/50 bg-red-500/5 p-3" data-testid="breakpoint-panel">
-      <div className="mb-2 flex items-center gap-2 text-sm font-medium text-red-200">
+    <div className="rounded-lg border border-state-waiting/50 bg-state-waiting/5 p-3" data-testid="breakpoint-panel">
+      <div className="mb-2 flex items-center gap-2 text-sm font-medium text-state-waiting">
         <Bug className="size-4" /> {request.title}
       </div>
       <button type="button" className="mb-1 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
@@ -78,8 +78,8 @@ export function HumanPanel({ request, agents, onDone, collapsible = false }: { r
 
   if (request.kind === 'confirmation') {
     return (
-      <div className="rounded-lg border border-orange-500/50 bg-orange-500/5 p-3">
-        <div className="mb-2 flex items-center gap-2 text-sm font-medium text-orange-200">
+      <div className="rounded-lg border border-state-waiting/50 bg-state-waiting/5 p-3">
+        <div className="mb-2 flex items-center gap-2 text-sm font-medium text-state-waiting">
           <ShieldAlert className="size-4" /> {name} demande votre accord — {request.title}
         </div>
         {collapsible && (
@@ -106,8 +106,8 @@ export function HumanPanel({ request, agents, onDone, collapsible = false }: { r
   }
 
   return (
-    <div className="rounded-lg border border-sky-500/50 bg-sky-500/5 p-3">
-      <div className="mb-1 flex items-center gap-2 text-sm font-medium text-sky-200">
+    <div className="rounded-lg border border-state-waiting/50 bg-state-waiting/5 p-3">
+      <div className="mb-1 flex items-center gap-2 text-sm font-medium text-state-waiting">
         <MessageCircleQuestion className="size-4" /> {name} vous pose une question
       </div>
       <p className="text-sm">{request.title}</p>

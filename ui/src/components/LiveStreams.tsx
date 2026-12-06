@@ -19,15 +19,15 @@ function Stream({ name, text, writing }: { name: string; text: string; writing: 
   }, [text, open])
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <div className={cn('rounded-lg border transition-colors', writing ? 'border-sky-400 bg-sky-500/10 shadow-[0_0_0_1px] shadow-sky-400/40' : 'border-border bg-card/40')} data-testid="stream" data-writing={writing}>
-      <button type="button" className={cn('flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs font-medium', writing ? 'text-sky-200' : 'text-muted-foreground')} onClick={() => setForced(!open)}>
+    <div className={cn('rounded-lg border transition-colors', writing ? 'border-state-running bg-state-running/10 shadow-[0_0_0_1px] shadow-state-running/40' : 'border-border bg-card/40')} data-testid="stream" data-writing={writing}>
+      <button type="button" className={cn('flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs font-medium', writing ? 'text-state-running' : 'text-muted-foreground')} onClick={() => setForced(!open)}>
         <Chevron className="size-3.5 shrink-0" />
         {writing ? <PenLine className="size-3.5 shrink-0 animate-pulse" /> : <Hourglass className="size-3.5 shrink-0" />}
         <span className="shrink-0">{writing ? `${name} écrit…` : `${name} — en pause (outil ou modèle en attente)`}</span>
         {!open && <span className="min-w-0 flex-1 truncate font-normal opacity-70">{text.trim().split('\n').pop()}</span>}
       </button>
       {open && (
-        <pre ref={box} className={cn('overflow-y-auto border-t p-2 text-xs whitespace-pre-wrap', writing ? 'max-h-56 border-sky-500/20' : 'max-h-32 text-muted-foreground')}>
+        <pre ref={box} className={cn('overflow-y-auto border-t p-2 text-xs whitespace-pre-wrap', writing ? 'max-h-56 border-state-running/20' : 'max-h-32 text-muted-foreground')}>
           {text}
         </pre>
       )}

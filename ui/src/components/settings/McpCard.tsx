@@ -95,7 +95,7 @@ export function McpCard() {
               <Button size="sm" variant="outline" disabled={!r.name.trim() || !r.line.trim()} onClick={() => void test(i)}>
                 Tester
               </Button>
-              {r.result && <span className={`text-xs ${r.result.ok ? 'text-emerald-400' : 'text-destructive'}`}>{r.result.text}</span>}
+              {r.result && <span className={`text-xs ${r.result.ok ? 'text-state-success' : 'text-destructive'}`}>{r.result.text}</span>}
             </div>
           </div>
         ))}

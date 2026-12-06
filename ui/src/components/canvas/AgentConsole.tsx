@@ -57,7 +57,7 @@ const STEP_LINE: Record<string, { tag: string; color: string }> = {
   input: { tag: 'entrée', color: 'text-blue-300' },
   plan: { tag: 'plan', color: 'text-sky-300' },
   reflection: { tag: 'réflexion', color: 'text-violet-300' },
-  compaction: { tag: 'compaction', color: 'text-emerald-300' },
+  compaction: { tag: 'compaction', color: 'text-state-success' },
   decision: { tag: 'décision', color: 'text-fuchsia-300' },
   tool_call: { tag: 'outil', color: 'text-amber-300' },
   observation: { tag: 'résultat', color: 'text-slate-300' },
@@ -70,7 +70,7 @@ const STEP_LINE: Record<string, { tag: string; color: string }> = {
   guard: { tag: 'garde-fou', color: 'text-sky-300' },
   memory: { tag: 'mémoire', color: 'text-teal-300' },
   shared_memory: { tag: 'mémoire partagée', color: 'text-teal-300' },
-  final: { tag: 'terminé', color: 'text-emerald-300' },
+  final: { tag: 'terminé', color: 'text-state-success' },
 }
 
 /**
@@ -227,7 +227,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
     }
   }
 
-  const tone = running ? 'border-amber-400/70' : stopped ? 'border-border' : stuck ? 'border-red-500/70' : status === 'done' ? 'border-emerald-500/60' : 'border-border'
+  const tone = running ? 'border-state-running/70' : stopped ? 'border-border' : stuck ? 'border-state-error/70' : status === 'done' ? 'border-state-success/60' : 'border-border'
   return (
     <section
       ref={box}
@@ -239,7 +239,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
       <header className={cn('flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5', !large && 'cursor-move select-none touch-none')} title={large ? undefined : 'Glissez l’en-tête pour déplacer la console ; tirez le coin pour la redimensionner'} onPointerDown={startDrag} onDoubleClick={() => setPos(null)}>
         <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-sm font-medium">{agent.name}</span>
-        <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', running ? 'bg-amber-500/15 text-amber-300' : stopped ? 'bg-muted text-foreground' : stuck ? 'bg-red-500/15 text-red-300' : status === 'done' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-muted text-muted-foreground')}>
+        <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', running ? 'bg-state-running/15 text-state-running' : stopped ? 'bg-muted text-foreground' : stuck ? 'bg-state-error/15 text-state-error' : status === 'done' ? 'bg-state-success/15 text-state-success' : 'bg-muted text-muted-foreground')}>
           {running ? 'au travail' : stopped ? 'arrêté par vous' : stuck ? 'en erreur' : status === 'done' ? 'terminé' : 'inactif'}
         </span>
         <div className="ml-auto flex items-center gap-1">
@@ -262,8 +262,8 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
         </div>
       </header>
 
-      {error && <p className="border-b bg-red-500/10 px-3 py-1 text-xs text-red-300">{error}</p>}
-      {stuck && taskActive && <p className="border-b bg-red-500/10 px-3 py-1 text-xs text-red-200">Cet agent a échoué, mais l’exécution continue pour les autres. « Reprendre » sera proposé dès qu’elle sera terminée ou arrêtée.</p>}
+      {error && <p className="border-b bg-state-error/10 px-3 py-1 text-xs text-state-error">{error}</p>}
+      {stuck && taskActive && <p className="border-b bg-state-error/10 px-3 py-1 text-xs text-state-error">Cet agent a échoué, mais l’exécution continue pour les autres. « Reprendre » sera proposé dès qu’elle sera terminée ou arrêtée.</p>}
 
       {!taskId ? (
         <p className="p-3 text-sm text-muted-foreground">Cet agent n’a pas encore travaillé depuis l’ouverture de l’application. Lancez le pipeline : sa console se remplira en direct.</p>
@@ -271,7 +271,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
         <div className={cn('grid min-h-0 flex-1', large ? 'grid-cols-[minmax(0,22rem)_1fr]' : 'grid-rows-[auto_1fr]')}>
           <div className={cn('grid content-start gap-2 overflow-y-auto p-3 text-xs', large ? 'border-r' : 'max-h-44 border-b')}>
             <div className="flex items-start gap-1.5">
-              <Activity className={cn('mt-0.5 size-3.5 shrink-0', running && 'animate-pulse text-amber-300')} />
+              <Activity className={cn('mt-0.5 size-3.5 shrink-0', running && 'animate-pulse text-state-running')} />
               <span className="min-w-0 font-medium" data-testid="console-doing">{doing}</span>
             </div>
 
@@ -286,7 +286,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
                   {usual ? (
                     <>
                       <div className="h-1 overflow-hidden rounded bg-muted">
-                        <div className={cn('h-full', elapsed > usual ? 'bg-orange-400' : 'bg-amber-400')} style={{ width: `${Math.min(100, (elapsed / usual) * 100)}%` }} />
+                        <div className={cn('h-full', elapsed > usual ? 'bg-state-waiting' : 'bg-state-running')} style={{ width: `${Math.min(100, (elapsed / usual) * 100)}%` }} />
                       </div>
                       <div className="mt-1 text-muted-foreground">
                         {elapsed <= usual ? <>Fin estimée dans environ <b className="text-foreground">{fmtSpan(usual - elapsed)}</b></> : <>Dépasse sa durée habituelle de <b className="text-orange-300">{fmtSpan(elapsed - usual)}</b></>}
@@ -301,15 +301,15 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
             </div>
 
             {errors.length > 0 && (
-              <details className="rounded-md border border-red-500/40 bg-red-500/5 p-2 text-red-200" data-testid="console-errors">
+              <details className="rounded-md border border-state-error/40 bg-state-error/5 p-2 text-state-error" data-testid="console-errors">
                 <summary className="grid cursor-pointer gap-0.5">
-                  <span className="flex items-center gap-1 font-medium"><AlertTriangle className="size-3.5" /> {errors.length} erreur{errors.length > 1 ? 's' : ''} dans ce passage <span className="font-normal text-red-300/70">(cliquer pour le détail)</span></span>
+                  <span className="flex items-center gap-1 font-medium"><AlertTriangle className="size-3.5" /> {errors.length} erreur{errors.length > 1 ? 's' : ''} dans ce passage <span className="font-normal text-state-error/70">(cliquer pour le détail)</span></span>
                   <span className="break-words opacity-90">Dernière{errors[errors.length - 1].name ? ` (${errors[errors.length - 1].name})` : ''} : {firstLine(errors[errors.length - 1].content, 220)}</span>
                 </summary>
                 <ul className="mt-2 grid max-h-60 gap-1.5 overflow-y-auto">
                   {[...errors].reverse().map((e) => (
                     <li key={e.id} className="rounded bg-black/30 p-1.5">
-                      <div className="mb-0.5 flex items-center gap-1.5 text-[10px] text-red-300/80">
+                      <div className="mb-0.5 flex items-center gap-1.5 text-[10px] text-state-error/80">
                         <span className="font-mono">{fmtClock(e.created_at)}</span>
                         {e.name && <code>{e.name}</code>}
                       </div>
@@ -334,10 +334,10 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
                   {files.map((f) => {
                     const m = FILE_MODES[f.mode]
                     return (
-                      <li key={f.path} className={cn('flex items-center gap-1.5 rounded px-1 py-0.5', f.pending && 'bg-amber-500/10')} title={`${f.tool} · ${fmtClock(f.at)}`}>
-                        <m.icon className={cn('size-3 shrink-0', f.failed ? 'text-red-400' : m.color, f.pending && 'animate-pulse')} />
+                      <li key={f.path} className={cn('flex items-center gap-1.5 rounded px-1 py-0.5', f.pending && 'bg-state-running/10')} title={`${f.tool} · ${fmtClock(f.at)}`}>
+                        <m.icon className={cn('size-3 shrink-0', f.failed ? 'text-state-error' : m.color, f.pending && 'animate-pulse')} />
                         <code className="min-w-0 flex-1 truncate">{f.path}</code>
-                        <span className={cn('shrink-0 text-[10px]', f.failed ? 'text-red-400' : m.color)}>{f.failed ? 'échec' : f.pending ? `${m.label === 'modifié' ? 'modification' : m.label === 'lu' ? 'lecture' : m.label} en cours…` : m.label}</span>
+                        <span className={cn('shrink-0 text-[10px]', f.failed ? 'text-state-error' : m.color)}>{f.failed ? 'échec' : f.pending ? `${m.label === 'modifié' ? 'modification' : m.label === 'lu' ? 'lecture' : m.label} en cours…` : m.label}</span>
                       </li>
                     )
                   })}
@@ -356,10 +356,10 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
               const meta = STEP_LINE[s.kind] ?? { tag: s.kind, color: 'text-muted-foreground' }
               const Icon = s.is_error ? AlertTriangle : s.kind === 'tool_call' ? Wrench : s.kind === 'final' ? CheckCircle2 : FileText
               return (
-                <div key={s.id} className={cn('flex gap-1.5', s.is_error && 'text-red-300')} title={s.content.slice(0, 1500)}>
+                <div key={s.id} className={cn('flex gap-1.5', s.is_error && 'text-state-error')} title={s.content.slice(0, 1500)}>
                   <span className="shrink-0 text-muted-foreground">{fmtClock(s.created_at)}</span>
-                  <Icon className={cn('mt-1 size-3 shrink-0', s.is_error ? 'text-red-400' : meta.color)} />
-                  <span className={cn('shrink-0', s.is_error ? 'text-red-400' : meta.color)}>{s.is_error ? 'erreur' : meta.tag}</span>
+                  <Icon className={cn('mt-1 size-3 shrink-0', s.is_error ? 'text-state-error' : meta.color)} />
+                  <span className={cn('shrink-0', s.is_error ? 'text-state-error' : meta.color)}>{s.is_error ? 'erreur' : meta.tag}</span>
                   <span className={cn('min-w-0 flex-1', large ? 'break-words whitespace-pre-wrap' : 'truncate')}>
                     {s.name && <b className="font-semibold">{s.name} </b>}
                     {cutCall(s) ? 'appel coupé : contenu trop long pour une seule réponse du modèle' : large ? s.content.slice(0, 1200) : s.kind === 'tool_call' ? (targetOf(s)?.path ?? firstLine(s.content.replace(/\s+/g, ' '))) : firstLine(s.content)}
@@ -368,7 +368,7 @@ export function AgentConsole({ agent, onClose, index = 0, onRaise }: { agent: Ag
               )
             })}
             {stream && (
-              <div className={cn('mt-1 border-l-2 pl-2 whitespace-pre-wrap', writing ? 'border-sky-400 text-sky-100' : 'border-border text-muted-foreground')}>
+              <div className={cn('mt-1 border-l-2 pl-2 whitespace-pre-wrap', writing ? 'border-state-running text-state-running' : 'border-border text-muted-foreground')}>
                 {large ? stream : stream.slice(-600)}
                 {writing && <span className="animate-pulse">▍</span>}
               </div>

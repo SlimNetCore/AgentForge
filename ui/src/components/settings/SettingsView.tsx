@@ -45,7 +45,7 @@ function SecretField({ label, secretKey, placeholder }: { label: string; secretK
     <div className="grid gap-1.5">
       <Label className="flex items-center gap-2">
         <KeyRound className="size-3.5" /> {label}
-        {exists && <Badge variant="outline" className="text-emerald-400">enregistré</Badge>}
+        {exists && <Badge variant="outline" className="text-state-success">enregistré</Badge>}
       </Label>
       <div className="flex gap-2">
         <Input type="password" autoComplete="off" value={value} placeholder={exists ? '•••••••• (remplacer)' : placeholder} onChange={(e) => setValue(e.target.value)} />
@@ -80,7 +80,7 @@ function LlmTest({ provider }: { provider: LlmProvider }) {
       <Button variant="outline" size="sm" disabled={state === 'loading'} onClick={() => void test()}>
         <Zap className="size-3.5" /> {state === 'loading' ? 'Test…' : 'Tester la connexion'}
       </Button>
-      {state && state !== 'loading' && <span className={`text-sm ${state.ok ? 'text-emerald-400' : 'text-destructive'}`}>{state.text}</span>}
+      {state && state !== 'loading' && <span className={`text-sm ${state.ok ? 'text-state-success' : 'text-destructive'}`}>{state.text}</span>}
     </div>
   )
 }
@@ -157,7 +157,7 @@ function ConnectorCard({
               Tester la connexion
             </Button>
           )}
-          {result && <span className={`text-sm ${result.ok ? 'text-emerald-400' : 'text-destructive'}`}>{result.text}</span>}
+          {result && <span className={`text-sm ${result.ok ? 'text-state-success' : 'text-destructive'}`}>{result.text}</span>}
         </div>
       </CardContent>
     </Card>
@@ -390,7 +390,7 @@ function TranscriptionCard() {
         </div>
         <div className="flex items-center gap-3">
           <Button onClick={() => void save()}>Enregistrer</Button>
-          {saved && <span className="text-sm text-emerald-400">Enregistré</span>}
+          {saved && <span className="text-sm text-state-success">Enregistré</span>}
           {error && <span className="text-sm text-destructive">{error}</span>}
         </div>
       </CardContent>

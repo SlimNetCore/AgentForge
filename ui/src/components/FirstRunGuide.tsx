@@ -107,7 +107,7 @@ export function FirstRunGuide() {
                 <span
                   className={cn(
                     'flex size-4 items-center justify-center rounded-full text-[10px] tabular-nums',
-                    done[i] ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400' : 'bg-muted',
+                    done[i] ? 'bg-state-success/20 text-state-success' : 'bg-muted',
                   )}
                 >
                   {done[i] ? <Check className="size-3" /> : i + 1}

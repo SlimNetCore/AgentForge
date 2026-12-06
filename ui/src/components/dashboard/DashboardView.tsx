@@ -6,15 +6,14 @@ import { MessageList } from '@/components/canvas/ConversationInspector'
 import { TaskDetail } from './TaskDetail'
 import { ActivityCharts } from './ActivityCharts'
 import { EmptyState } from '@/components/EmptyState'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, errorMessage } from '@/lib/api'
 import { Markdown } from '@/components/chat/Markdown'
 import type { AgentStat, AgentStep, DashboardStats, Skill, Task } from '@/lib/types'
-import { TASK_COLORS, TASK_LABELS, timeAgo } from '@/lib/ui'
-import { cn } from '@/lib/utils'
+import { timeAgo } from '@/lib/ui'
+import { TaskBadge } from '@/components/StatusBadge'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 
@@ -97,7 +96,7 @@ export function DashboardView() {
         </div>
 
         {pending.length > 0 && (
-          <Card size="sm" className="border-amber-500/40">
+          <Card size="sm" className="border-state-waiting/40">
             <CardHeader>
               <CardTitle>Skills appris en attente de validation</CardTitle>
             </CardHeader>
@@ -158,7 +157,7 @@ export function DashboardView() {
                             </td>
                             <td className="py-1.5 pr-3 text-muted-foreground">{pipelineName(t.pipeline_id)}</td>
                             <td className="py-1.5 pr-3">
-                              <Badge className={cn('border-0', TASK_COLORS[st])}>{TASK_LABELS[st]}</Badge>
+                              <TaskBadge status={st} />
                             </td>
                             <td className="py-1.5 text-muted-foreground">{timeAgo(t.created_at)}</td>
                           </tr>
@@ -203,8 +202,8 @@ export function DashboardView() {
                         <td className="py-1.5 pr-3">{s.avg_seconds >= 60 ? `${(s.avg_seconds / 60).toFixed(1)} min` : `${s.avg_seconds.toFixed(1)} s`}</td>
                         <td className="py-1.5 pr-3">{s.tool_calls}</td>
                         <td className="py-1.5 pr-3">{s.decisions}</td>
-                        <td className={`py-1.5 pr-3 ${s.errors > 0 ? 'text-red-400' : ''}`}>{s.errors}</td>
-                        <td className={`py-1.5 pr-3 ${s.rejections > 0 ? 'text-amber-300' : ''}`}>{s.rejections}</td>
+                        <td className={`py-1.5 pr-3 ${s.errors > 0 ? 'text-state-error' : ''}`}>{s.errors}</td>
+                        <td className={`py-1.5 pr-3 ${s.rejections > 0 ? 'text-state-waiting' : ''}`}>{s.rejections}</td>
                         <td className="py-1.5 pr-3 whitespace-nowrap">
                           {s.input_tokens.toLocaleString('fr-FR')} / {s.output_tokens.toLocaleString('fr-FR')}
                         </td>
