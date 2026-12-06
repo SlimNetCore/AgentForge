@@ -164,6 +164,7 @@ export const api = {
   taskVersion: (taskId: string) => invoke<TaskVersion | null>('task_version', { taskId }),
   pipelineCurrentSnapshot: (pipelineId: string) => invoke<string>('pipeline_current_snapshot', { pipelineId }),
   pipelineSnapshot: (pipelineId: string, label: string) => invoke<void>('pipeline_snapshot', { pipelineId, label }),
+  telemetryTest: () => invoke<string>('telemetry_test'),
   libraryGet: () => invoke<LibraryState>('library_get'),
   librarySync: (url: string) => invoke<LibraryState>('library_sync', { url }),
   libraryInstall: (file: string) => invoke<ImportReport>('library_install', { file }),

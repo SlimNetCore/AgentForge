@@ -2,6 +2,7 @@
 //! orchestrateur et déclencheurs. L'application de bureau et le serveur `agentforge-server` s'appuient dessus.
 
 pub mod server;
+pub mod telemetry;
 pub mod triggers;
 
 use std::path::{Path, PathBuf};
@@ -369,6 +370,8 @@ impl Runtime {
             bus: Some(bus.clone()),
             human: Some(human.clone()),
         };
+        // Observabilité : chaque exécution terminée part vers le collecteur OpenTelemetry, s'il est configuré.
+        telemetry::spawn(db.clone(), secrets.clone(), &bus);
         let orchestrator = Orchestrator::new(db.clone(), Arc::new(executor), bus.clone(), max_concurrent);
         Ok(Self { db, secrets, bus, orchestrator, rag, default_workspace: data_dir.join("workspace"), data_dir: data_dir.to_path_buf(), tools, human })
     }

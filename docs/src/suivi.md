@@ -20,3 +20,15 @@ Le **budget** (Paramètres) fixe un plafond de dépense et de jetons par périod
 - **Évaluer** (pipeline) : jeux de cas avec critères ; note chaque exécution, compare des versions.
 - **Banc d'essai** (agent) : plusieurs **jeux d'entrées**, plusieurs modèles côte à côte, pour choisir le meilleur rapport qualité/prix.
 - **Historique des versions** : revenez à une version antérieure d'un pipeline.
+
+## Observabilité (OpenTelemetry)
+
+Paramètres → *Observabilité* : AgentForge peut envoyer chaque exécution terminée à votre outil de supervision (Jaeger, Grafana Tempo, Honeycomb, Datadog, Langfuse…) au format **OTLP sur HTTP**.
+
+- **Une trace par exécution** ; un span par passage d'agent (ou de nœud) et un span par appel d'outil, avec durées et erreurs.
+- **Attributs** : nom et version du pipeline, modèle et fournisseur (`gen_ai.request.model`, `gen_ai.provider.name`), jetons (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`) et coût (`agentforge.cost_usd`).
+- **Contenu** : par défaut, aucune consigne ni résultat ne quitte la machine. L'option « Joindre le contenu » les ajoute aux spans (tronqués à 4 000 caractères).
+- **Authentification** : les en-têtes exigés par le collecteur sont gardés dans le trousseau du système.
+- Le bouton « Envoyer une trace d'essai » vérifie l'adresse et les en-têtes ; le résultat du dernier envoi est affiché.
+
+En mode serveur, sans réglage enregistré, les variables standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` et `OTEL_SERVICE_NAME` sont utilisées.

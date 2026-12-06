@@ -128,6 +128,7 @@ fn main() -> anyhow::Result<()> {
             commands::lab::version_restore,
             commands::lab::version_rename,
             commands::lab::audit_list,
+            commands::lab::telemetry_test,
             commands::library::library_get,
             commands::library::library_sync,
             commands::library::library_install,

@@ -14,6 +14,7 @@ import { FilesCard } from './FilesCard'
 import { ConnectionsCard } from './ConnectionsCard'
 import { usePrefs } from '@/stores/prefs'
 import { SandboxCard, WebCard } from './AccessCards'
+import { TelemetryCard } from './TelemetryCard'
 import { notificationsEnabled, notify, setNotificationsEnabled } from '@/lib/notify'
 import { api, errorMessage } from '@/lib/api'
 import type { LlmProvider } from '@/lib/types'
@@ -560,6 +561,7 @@ export function SettingsView() {
           testable={false}
         />
         <WorkspaceCard />
+        <TelemetryCard />
         <WebCard />
         <SandboxCard />
         <McpCard />

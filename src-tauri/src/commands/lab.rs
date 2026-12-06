@@ -104,6 +104,12 @@ pub async fn task_version(state: State<'_, AppState>, task_id: String) -> Comman
     Ok(state.db.task_version(&task_id).await?)
 }
 
+/// Envoie un span d'essai au collecteur OpenTelemetry configuré ; renvoie ce qu'il a répondu.
+#[tauri::command]
+pub async fn telemetry_test(state: State<'_, AppState>) -> CommandResult<String> {
+    forge_runtime::telemetry::test(&state.db, &state.secrets).await.map_err(CommandError::Invalid)
+}
+
 /// Mémoire partagée d'un pipeline : notes communes à ses agents.
 #[tauri::command]
 pub async fn pipeline_memory_list(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<Vec<forge_db::shared_memory::PipelineMemory>> {

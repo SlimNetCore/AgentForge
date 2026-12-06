@@ -365,6 +365,11 @@ Tâche : $ARGUMENTS
     case 'task_version': { const v = db.versions.find((x) => x.id === db.taskVersions[a.taskId as string]); return v ? { version_id: v.id, number: v.number, label: v.label } : null }
     case 'pipeline_current_snapshot': return pipelineSnapshot(a.pipelineId as string)
     case 'pipeline_snapshot': saveVersion('pipeline', a.pipelineId as string, (a.label as string).trim(), pipelineSnapshot(a.pipelineId as string)); return null
+    case 'telemetry_test': {
+      const t = db.settings.telemetry as { enabled?: boolean; endpoint?: string } | undefined
+      if (!t?.enabled || !t.endpoint) throw new Error('activez l\u2019export et renseignez l\u2019adresse du collecteur')
+      return `${t.endpoint.replace(/\/$/, '')}/v1/traces a répondu 200`
+    }
     case 'library_get':
     case 'library_sync': {
       if (cmd === 'library_sync') db.library = { url: a.url as string, synced_at: now() }
