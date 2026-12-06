@@ -15,8 +15,6 @@ export function UndoButton({ sessionId, turnId, count, undone, disabled, onDone 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (undone) return <p className="mt-2 text-xs text-muted-foreground">Les changements de ce tour ont été annulés.</p>
-
   const show = async () => {
     setReport(null)
     setError(null)
@@ -42,9 +40,15 @@ export function UndoButton({ sessionId, turnId, count, undone, disabled, onDone 
 
   return (
     <>
-      <Button size="xs" variant="outline" className="mt-2" disabled={disabled} onClick={() => void show()} data-testid="undo-button">
-        <Undo2 className="size-3" /> Annuler ces changements ({count})
-      </Button>
+      {undone ? (
+        !open && (
+          <p className="mt-2 text-xs text-muted-foreground">{report && report.skipped.length > 0 ? `Changements annulés en partie : ${report.skipped.length} élément${report.skipped.length > 1 ? 's' : ''} laissé${report.skipped.length > 1 ? 's' : ''} tel${report.skipped.length > 1 ? 's' : ''} quel${report.skipped.length > 1 ? 's' : ''}.` : 'Les changements de ce tour ont été annulés.'}</p>
+        )
+      ) : (
+        <Button size="xs" variant="outline" className="mt-2" disabled={disabled} onClick={() => void show()} data-testid="undo-button">
+          <Undo2 className="size-3" /> Annuler ces changements ({count})
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>

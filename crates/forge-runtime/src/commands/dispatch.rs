@@ -103,12 +103,7 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
         // Seul le membre dont l'Assistant travaille répond à ses demandes d'accord.
         "human_answer" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
-            if let Some(request) = rt.human.pending().into_iter().find(|r| r.id == id)
-                && let Some(owner) = rt.db.assistant_owner_for_task(&request.task_id).await?
-                && owner != caller.user_id.clone().unwrap_or_default()
-            {
-                return Err(CommandError::Forbidden("cette demande appartient à la conversation d'un autre membre".into()));
-            }
+            super::lab::ensure_may_answer(rt, &caller.user_id.clone().unwrap_or_default(), id).await?;
         }
         "pipeline_create" => {
             if let Some(trigger) = args.get_mut("trigger") {

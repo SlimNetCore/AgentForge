@@ -339,11 +339,8 @@ builder_tool!(
         for id in &ids {
             let col = level.get(id).copied().unwrap_or(0);
             let row = *rows.entry(col).and_modify(|r| *r += 1).or_insert(0);
-            if let Ok(mut a) = ctx.db.get_agent(id).await {
-                a.pos_x = 80.0 + col as f64 * 300.0;
-                a.pos_y = 80.0 + row as f64 * 190.0;
-                ctx.db.update_agent(&a).await.map_err(|e| e.to_string())?;
-            }
+            // Une mise en page ne modifie pas l'agent : sa version ne bouge pas.
+            ctx.db.move_agent(id, 80.0 + col as f64 * 300.0, 80.0 + row as f64 * 190.0).await.map_err(|e| e.to_string())?;
         }
         Ok(format!("Pipeline « {} » disposé et affiché dans le Studio.", p.name))
     }
@@ -390,8 +387,10 @@ struct Gated {
 }
 
 impl Gated {
-    async fn mode(&self) -> String {
-        self.ctx.db.assistant_session_mode_for_task(&self.run.task_id).await.ok().flatten().unwrap_or_else(|| "auto".into())
+    /// Mode de la conversation. Une lecture impossible n'est pas un « oui » : l'appel est refusé. Sans conversation
+    /// (banc d'essai), l'Assistant est libre.
+    async fn mode(&self) -> Result<String, String> {
+        read_mode(&self.ctx.db, &self.run.task_id).await
     }
 
     /// État sérialisé du pipeline désigné par l'argument `pipeline`, s'il existe.
@@ -406,6 +405,59 @@ impl Gated {
             tracing::warn!(error = %e, "failed to journal an assistant change");
         }
     }
+
+    /// Remet à jour l'état « après » de ce que ce tour a déjà journalisé (pipelines et agents) : attribuer un skill à
+    /// un agent change l'agent et les pipelines qui le contiennent, sans que ce soit l'œuvre d'un autre.
+    async fn refresh_journal(&self) {
+        for c in self.ctx.db.assistant_journal(&self.run.task_id).await.unwrap_or_default() {
+            let now = match c.entity_type.as_str() {
+                "pipeline" => self.ctx.db.pipeline_snapshot(&c.entity_id).await.ok().and_then(|x| serde_json::to_string(&x).ok()),
+                "agent" => self.ctx.db.agent_snapshot(&c.entity_id).await.ok().and_then(|x| serde_json::to_string(&x).ok()),
+                _ => None,
+            };
+            if let Some(now) = now {
+                self.touch(&c.entity_type, &c.entity_id, &c.label, None, &now).await;
+            }
+        }
+    }
+}
+
+/// Mode de la conversation dont `task_id` est le tour en cours.
+async fn read_mode(db: &Db, task_id: &str) -> Result<String, String> {
+    match db.assistant_session_mode_for_task(task_id).await {
+        Ok(mode) => Ok(mode.unwrap_or_else(|| "auto".into())),
+        Err(e) => Err(format!("Impossible de lire le mode de la conversation ({e}) : rien n'a été fait.")),
+    }
+}
+
+const PLAN_REFUSAL: &str = "Mode plan : tu ne peux rien modifier. Décris ce que tu ferais et attends l'accord de l'utilisateur.";
+
+/// Enveloppe des outils qui ne sont pas de lecture (fichiers, commandes, git…) : si la conversation passe en mode
+/// plan en plein tour, ils sont refusés dès l'appel suivant.
+struct PlanGuard {
+    inner: Arc<dyn Tool>,
+    db: Db,
+    task_id: String,
+}
+
+#[async_trait]
+impl Tool for PlanGuard {
+    fn spec(&self) -> ToolSpec {
+        self.inner.spec()
+    }
+
+    async fn call(&self, args: Value) -> Result<String, String> {
+        if read_mode(&self.db, &self.task_id).await? == "plan" {
+            return Err(PLAN_REFUSAL.into());
+        }
+        self.inner.call(args).await
+    }
+}
+
+/// Protège tous les outils du registre qui ne sont ni de lecture seule ni déjà soumis au mode (outils de construction).
+pub fn guard_non_reading_tools(tools: &mut ToolRegistry, db: &Db, task_id: &str) {
+    let names: Vec<String> = tools.specs().into_iter().map(|s| s.name).filter(|n| !PLAN_MODE_TOOLS.contains(&n.as_str()) && !WRITE_TOOLS.contains(&n.as_str())).collect();
+    tools.wrap(&names, |inner| Arc::new(PlanGuard { inner, db: db.clone(), task_id: task_id.to_owned() }));
 }
 
 #[async_trait]
@@ -416,55 +468,65 @@ impl Tool for Gated {
 
     async fn call(&self, args: Value) -> Result<String, String> {
         let name = self.inner.spec().name;
-        match self.mode().await.as_str() {
-            "plan" => return Err("Mode plan : tu ne peux rien modifier. Décris ce que tu ferais et attends l'accord de l'utilisateur.".into()),
+        match self.mode().await?.as_str() {
+            "plan" => return Err(PLAN_REFUSAL.into()),
             "ask" if name != OPEN_TOOL => {
                 let detail = serde_json::to_string_pretty(&args).unwrap_or_else(|_| args.to_string());
                 let title = format!("L'Assistant veut : {}", describe_call(&name, &args));
                 let answer = self.run.gate.ask(&self.run.task_id, &self.run.agent_id, "confirmation", &title, &detail).await?;
-                if answer.trim() != crate::agent_tools::APPROVE {
+                // « Autoriser pour la session » (Boîte de réception) vaut accord pour cet appel seulement.
+                if !matches!(answer.trim(), crate::agent_tools::APPROVE | crate::agent_tools::APPROVE_SESSION) {
                     let reason = answer.trim().strip_prefix("deny:").unwrap_or(answer.trim()).trim();
+                    let reason = if reason == "deny" { "" } else { reason };
                     return Err(format!(
                         "Action refusée par l'utilisateur{}. Rien n'a été modifié. Ne retente pas cette action telle quelle : propose une autre approche ou termine en expliquant ce qui n'a pas été fait.",
                         if reason.is_empty() { String::new() } else { format!(" : {reason}") }
                     ));
                 }
                 // Passé en plan pendant l'attente : l'accord ne vaut plus.
-                if self.mode().await == "plan" {
+                if self.mode().await? == "plan" {
                     return Err("Mode plan : la conversation est passée en lecture seule. Rien n'a été modifié.".into());
                 }
             }
             _ => {}
         }
         // État d'avant, pour le journal.
-        let skill_existed = match name.as_str() {
-            "create_skill" => self.ctx.db.list_skills().await.map(|all| all.iter().any(|k| s(&args, "name").is_some_and(|n| k.name.eq_ignore_ascii_case(n)))).unwrap_or(true),
-            _ => false,
+        let wanted = s(&args, "name").map(str::to_owned);
+        let skill_existed = name == "create_skill" && self.ctx.db.list_skills().await.map(|all| all.iter().any(|k| wanted.as_deref().is_some_and(|n| k.name.eq_ignore_ascii_case(n)))).unwrap_or(true);
+        let agent_existed = name == "create_agent" && match wanted.as_deref() {
+            Some(n) => self.ctx.agent(n).await.is_ok(),
+            None => true,
         };
-        let pipeline_existed = name == "create_pipeline" && self.pipeline_state(&json!({"pipeline": s(&args, "name")})).await.is_some();
+        let pipeline_existed = name == "create_pipeline" && self.pipeline_state(&json!({"pipeline": wanted})).await.is_some();
         let before = match name.as_str() {
             "add_agent_to_pipeline" | "link_agents" | "set_pipeline_mode" => self.pipeline_state(&args).await,
             _ => None,
         };
 
-        let result = self.inner.call(args.clone()).await?;
+        // L'outil a pu écrire avant d'échouer (skill créé puis agent inconnu, agents ajoutés puis lien refusé) : le
+        // journal est tenu dans tous les cas.
+        let result = self.inner.call(args.clone()).await;
 
         match name.as_str() {
-            "create_agent" => {
-                if let Some(a) = s(&args, "name")
+            "create_agent" if !agent_existed => {
+                if let Some(a) = wanted.as_deref()
                     && let Ok(agent) = self.ctx.agent(a).await
+                    && let Ok(snap) = self.ctx.db.agent_snapshot(&agent.id).await
                 {
-                    self.touch("agent", &agent.id, &format!("Agent « {} » créé", agent.name), None, &agent.version.to_string()).await;
+                    self.touch("agent", &agent.id, &format!("Agent « {} » créé", agent.name), None, &serde_json::to_string(&snap).unwrap_or_default()).await;
                 }
             }
-            "create_skill" if !skill_existed => {
-                let found = self.ctx.db.list_skills().await.ok().and_then(|all| all.into_iter().find(|k| s(&args, "name").is_some_and(|n| k.name.eq_ignore_ascii_case(n))));
-                if let Some(k) = found {
-                    self.touch("skill", &k.id, &format!("Skill « {} » créé", k.name), None, &serde_json::to_string(&k).unwrap_or_default()).await;
+            "create_skill" => {
+                if !skill_existed {
+                    let found = self.ctx.db.list_skills().await.ok().and_then(|all| all.into_iter().find(|k| wanted.as_deref().is_some_and(|n| k.name.eq_ignore_ascii_case(n))));
+                    if let Some(k) = found {
+                        self.touch("skill", &k.id, &format!("Skill « {} » créé", k.name), None, &serde_json::to_string(&k).unwrap_or_default()).await;
+                    }
                 }
+                self.refresh_journal().await;
             }
             "create_pipeline" if !pipeline_existed => {
-                if let Some((p, snap)) = self.pipeline_state(&json!({"pipeline": s(&args, "name")})).await {
+                if let Some((p, snap)) = self.pipeline_state(&json!({"pipeline": wanted})).await {
                     self.touch("pipeline", &p.id, &format!("Pipeline « {} » créé", p.name), None, &snap).await;
                 }
             }
@@ -475,18 +537,10 @@ impl Tool for Gated {
                     self.touch("pipeline", &p.id, &format!("Pipeline « {} » modifié", p.name), Some(&old), &new).await;
                 }
             }
-            // La mise en page change la version des agents : on met à jour celle des agents créés pendant ce tour,
-            // pour que l'annulation reconnaisse encore ce qu'elle a créé.
-            OPEN_TOOL => {
-                for c in self.ctx.db.assistant_journal(&self.run.task_id).await.unwrap_or_default().into_iter().filter(|c| c.entity_type == "agent") {
-                    if let Ok(agent) = self.ctx.db.get_agent(&c.entity_id).await {
-                        self.touch("agent", &agent.id, &c.label, None, &agent.version.to_string()).await;
-                    }
-                }
-            }
+            OPEN_TOOL => self.refresh_journal().await,
             _ => {}
         }
-        Ok(result)
+        result
     }
 }
 
@@ -676,7 +730,7 @@ mod tests {
         let agent = db.list_agents().await.unwrap().remove(0);
         assert_eq!(j.len(), 2, "{j:?}");
         assert_eq!((j[0].entity_type.as_str(), j[0].action.as_str(), j[0].before.as_deref()), ("agent", "created", None));
-        assert_eq!(j[0].after, agent.version.to_string(), "la mise en page a changé la version, le journal la suit");
+        assert_eq!(j[0].after, serde_json::to_string(&db.agent_snapshot(&agent.id).await.unwrap()).unwrap(), "l'état journalisé est celui de l'agent à la fin du tour");
         assert_eq!((j[1].entity_type.as_str(), j[1].action.as_str(), j[1].entity_id.as_str()), ("pipeline", "modified", before.id.as_str()));
         assert_ne!(j[1].before.as_deref(), Some(j[1].after.as_str()));
         assert!(j[1].before.as_deref().is_some_and(|b| !b.contains(&agent.id)) && j[1].after.contains(&agent.id));
@@ -687,5 +741,91 @@ mod tests {
         assert_eq!(describe_call("create_agent", &json!({"name": "Dev", "role": "code"})), "créer l'agent « Dev » (code)");
         assert_eq!(describe_call("link_agents", &json!({"pipeline": "P", "from": "A", "to": "B", "kind": "loop"})), "relier « A » à « B » (loop) dans le pipeline « P »");
         assert_eq!(describe_call("inconnu", &json!({})), "utiliser l'outil inconnu");
+    }
+
+    struct Dummy;
+    #[async_trait]
+    impl Tool for Dummy {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec { name: "fs_write".into(), description: "écrit".into(), parameters: json!({"type": "object"}) }
+        }
+        async fn call(&self, _args: Value) -> Result<String, String> {
+            Ok("écrit".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_to_plan_mid_turn_blocks_file_tools_too() {
+        let (db, mut reg, _, session) = gated("auto").await;
+        reg.register(Arc::new(Dummy));
+        guard_non_reading_tools(&mut reg, &db, "t1");
+        assert_eq!(call_tool(&reg, "fs_write", json!({})).await.unwrap(), "écrit");
+        db.assistant_session_update(&session, "", None, None, None, Some("plan")).await.unwrap();
+        let err = call_tool(&reg, "fs_write", json!({})).await.unwrap_err();
+        assert!(err.contains("Mode plan"), "{err}");
+        assert!(call_tool(&reg, "platform_overview", json!({})).await.is_ok(), "la lecture reste permise");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mode_refuses_instead_of_acting() {
+        let (db, reg, _, _) = gated("ask").await;
+        db.pool().close().await;
+        let err = call_tool(&reg, "create_pipeline", json!({"name": "P"})).await.unwrap_err();
+        assert!(err.contains("mode"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_fails_after_writing_is_still_journaled() {
+        let (db, reg, _, _) = gated("auto").await;
+        // Le skill est créé, puis l'attribution à un agent inconnu échoue.
+        let err = call_tool(&reg, "create_skill", json!({"name": "K", "description": "d", "content": "c", "agent": "Inconnu"})).await.unwrap_err();
+        assert!(err.contains("inconnu"), "{err}");
+        assert_eq!(db.assistant_journal("t1").await.unwrap().iter().filter(|c| c.entity_type == "skill").count(), 1);
+        // Un agent qui existait déjà n'est pas journalisé comme créé quand la création est refusée.
+        call_tool(&reg, "create_agent", json!({"name": "A", "role": "r", "system_prompt": "x"})).await.unwrap();
+        let entries = db.assistant_journal("t1").await.unwrap().len();
+        assert!(call_tool(&reg, "create_agent", json!({"name": "A", "role": "r", "system_prompt": "x"})).await.is_err());
+        assert_eq!(db.assistant_journal("t1").await.unwrap().len(), entries, "un agent déjà là n'est pas « créé » une seconde fois");
+    }
+
+    #[tokio::test]
+    async fn a_skill_given_to_an_agent_keeps_the_journaled_pipeline_current() {
+        let (db, reg, _, _) = gated("auto").await;
+        call_tool(&reg, "create_pipeline", json!({"name": "P"})).await.unwrap();
+        call_tool(&reg, "create_agent", json!({"name": "Dev", "role": "r", "system_prompt": "x"})).await.unwrap();
+        call_tool(&reg, "add_agent_to_pipeline", json!({"pipeline": "P", "agent": "Dev"})).await.unwrap();
+        call_tool(&reg, "create_skill", json!({"name": "K", "description": "d", "content": "c", "agent": "Dev"})).await.unwrap();
+        call_tool(&reg, "open_in_studio", json!({"pipeline": "P"})).await.unwrap();
+        let p = db.list_pipelines().await.unwrap().remove(0);
+        let journaled = db.assistant_journal("t1").await.unwrap().into_iter().find(|c| c.entity_id == p.id).unwrap();
+        let after: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(&journaled.after).unwrap();
+        assert_eq!(after.fingerprint(), db.pipeline_snapshot(&p.id).await.unwrap().fingerprint());
+        let dev = db.list_agents().await.unwrap().remove(0);
+        let a = db.assistant_journal("t1").await.unwrap().into_iter().find(|c| c.entity_id == dev.id).unwrap();
+        let snap: forge_db::snapshots::AgentSnapshot = serde_json::from_str(&a.after).unwrap();
+        assert_eq!(snap.fingerprint(), db.agent_snapshot(&dev.id).await.unwrap().fingerprint());
+    }
+
+    #[tokio::test]
+    async fn open_in_studio_leaves_agent_versions_alone() {
+        let (db, reg, _, _) = gated("auto").await;
+        call_tool(&reg, "create_pipeline", json!({"name": "P"})).await.unwrap();
+        call_tool(&reg, "create_agent", json!({"name": "Dev", "role": "r", "system_prompt": "x"})).await.unwrap();
+        call_tool(&reg, "add_agent_to_pipeline", json!({"pipeline": "P", "agent": "Dev"})).await.unwrap();
+        let before = db.list_agents().await.unwrap().remove(0).version;
+        call_tool(&reg, "open_in_studio", json!({"pipeline": "P"})).await.unwrap();
+        assert_eq!(db.list_agents().await.unwrap().remove(0).version, before);
+    }
+
+    #[tokio::test]
+    async fn approve_session_from_the_inbox_counts_as_an_approval() {
+        let (db, reg, gate, _) = gated("ask").await;
+        let reg = Arc::new(reg);
+        let r = reg.clone();
+        let call = tokio::spawn(async move { r.get("create_pipeline").expect("outil").call(json!({"name": "P"})).await });
+        answer_next(&gate, "approve_session").await;
+        assert!(call.await.unwrap().is_ok());
+        assert_eq!(db.list_pipelines().await.unwrap().len(), 1);
+        assert!(!gate.is_allowed("create_pipeline"), "l'accord ne vaut que pour cet appel, pas pour toute l'application");
     }
 }

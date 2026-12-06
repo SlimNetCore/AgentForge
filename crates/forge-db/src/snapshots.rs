@@ -27,6 +27,29 @@ pub struct AgentSnapshot {
     pub skills: Vec<String>,
 }
 
+impl AgentSnapshot {
+    /// Empreinte du contenu, pour savoir si l'agent a changé.
+    pub fn fingerprint(&self) -> String {
+        serde_json::to_string(&AgentSnapshot { agent: Agent { version: 0, ..self.agent.clone() }, ..self.clone() }).unwrap_or_default()
+    }
+}
+
+impl PipelineSnapshot {
+    /// Empreinte du contenu, pour savoir si le pipeline a changé. Les identifiants des liens n'en font pas partie
+    /// (restaurer un pipeline les recrée).
+    pub fn fingerprint(&self) -> String {
+        let mut edges: Vec<String> = self
+            .edges
+            .iter()
+            .map(|e| serde_json::to_string(&PipelineEdge { id: String::new(), ..e.clone() }).unwrap_or_default())
+            .collect();
+        edges.sort();
+        let mut agents: Vec<String> = self.agents.iter().map(AgentSnapshot::fingerprint).collect();
+        agents.sort();
+        format!("{}|{:?}|{}|{}|{}", serde_json::to_string(&Pipeline { version: 0, ..self.pipeline.clone() }).unwrap_or_default(), self.agent_ids, edges.join(","), agents.join(","), serde_json::to_string(&self.settings).unwrap_or_default())
+    }
+}
+
 /// Contenu d'une version de pipeline. Les anciennes versions n'ont que la structure (`agents` et `settings` vides).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineSnapshot {
@@ -58,6 +81,25 @@ pub struct TaskVersion {
 }
 
 impl Db {
+    /// État actuel d'un agent (position, dates et numéro de version écartés : ce ne sont pas des réglages).
+    pub async fn agent_snapshot(&self, id: &str) -> DbResult<AgentSnapshot> {
+        let agent = self.get_agent(id).await?;
+        self.agent_snapshot_of(agent).await
+    }
+
+    async fn agent_snapshot_of(&self, agent: Agent) -> DbResult<AgentSnapshot> {
+        let id = agent.id.clone();
+        let mut skills: Vec<String> = self.skills_for_agent(&id).await?.into_iter().map(|s| s.id).collect();
+        skills.sort();
+        Ok(AgentSnapshot {
+            agent: Agent { pos_x: 0.0, pos_y: 0.0, updated_at: agent.created_at, version: 0, ..agent },
+            tools: self.agent_tools(&id).await?,
+            connections: self.agent_connection_ids(&id).await?,
+            options: self.agent_options(&id).await?,
+            skills,
+        })
+    }
+
     /// État actuel du pipeline. La position des agents et les dates ne comptent pas : déplacer un nœud ne
     /// crée pas de version.
     pub async fn pipeline_snapshot(&self, pipeline_id: &str) -> DbResult<PipelineSnapshot> {
@@ -70,15 +112,7 @@ impl Db {
         let mut agents = Vec::new();
         for id in &agent_ids {
             let Ok(agent) = self.get_agent(id).await else { continue };
-            let mut skills: Vec<String> = self.skills_for_agent(id).await?.into_iter().map(|s| s.id).collect();
-            skills.sort();
-            agents.push(AgentSnapshot {
-                agent: Agent { pos_x: 0.0, pos_y: 0.0, updated_at: agent.created_at, version: 0, ..agent },
-                tools: self.agent_tools(id).await?,
-                connections: self.agent_connection_ids(id).await?,
-                options: self.agent_options(id).await?,
-                skills,
-            });
+            agents.push(self.agent_snapshot_of(agent).await?);
         }
         let mut settings = Map::new();
         for (name, key) in PIPELINE_SETTINGS {
@@ -188,5 +222,29 @@ impl Db {
             }
         }
         Ok(missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::models::{EdgeKind, Pipeline, PipelineEdge};
+
+    #[tokio::test]
+    async fn restoring_a_snapshot_keeps_its_fingerprint_even_though_edge_ids_change() -> DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let p = db.create_pipeline(&Pipeline { version: 1, id: String::new(), name: "P".into(), description: String::new(), enabled: true, trigger: serde_json::json!({"type": "manual"}), created_at: chrono::Utc::now() }).await?;
+        let mk = |n: &str| Agent { version: 1, id: String::new(), name: n.into(), role: "r".into(), system_prompt: "x".into(), provider: forge_core::models::LlmProvider::Gemini, model: "m".into(), temperature: 0.2, max_iterations: 5, pos_x: 0.0, pos_y: 0.0, created_at: chrono::Utc::now(), updated_at: chrono::Utc::now() };
+        let (a, b) = (db.create_agent(&mk("A")).await?, db.create_agent(&mk("B")).await?);
+        db.add_pipeline_agent(&p.id, &a.id).await?;
+        db.add_pipeline_agent(&p.id, &b.id).await?;
+        db.add_edge(&PipelineEdge { id: String::new(), pipeline_id: p.id.clone(), from_agent_id: a.id.clone(), to_agent_id: b.id.clone(), kind: EdgeKind::Delegation, max_iterations: 3, condition: None }).await?;
+        let before = db.pipeline_snapshot(&p.id).await?;
+        db.restore_pipeline_snapshot(&p.id, &before).await?;
+        let after = db.pipeline_snapshot(&p.id).await?;
+        assert_ne!(serde_json::to_string(&before).unwrap_or_default(), serde_json::to_string(&after).unwrap_or_default(), "les liens ont de nouveaux identifiants");
+        assert_eq!(before.fingerprint(), after.fingerprint());
+        assert_eq!(db.agent_snapshot(&a.id).await?.fingerprint(), before.agents.iter().find(|s| s.agent.id == a.id).map(AgentSnapshot::fingerprint).unwrap_or_default(), "un agent se compare par son contenu, pas par sa version");
+        Ok(())
     }
 }

@@ -226,7 +226,13 @@ struct AnswerBody {
     answer: String,
 }
 
-async fn answer(State(s): State<ServerState>, UrlPath(id): UrlPath<String>, Json(body): Json<AnswerBody>) -> ApiResult<Value> {
+async fn answer(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(id): UrlPath<String>, Json(body): Json<AnswerBody>) -> ApiResult<Value> {
+    // Une demande de l'Assistant ne se règle que par le membre dont c'est la conversation, quelle que soit la route.
+    let user_id = match crate::team::authenticate(&s, crate::team::bearer(&headers)).await {
+        Ok(caller) => caller.user_id.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    crate::commands::lab::ensure_may_answer(&s.runtime, &user_id, &id).await.map_err(|e| ApiError(StatusCode::FORBIDDEN, e.to_string()))?;
     if s.runtime.human.answer(&id, body.answer) {
         Ok(Json(json!({ "answered": true })))
     } else {

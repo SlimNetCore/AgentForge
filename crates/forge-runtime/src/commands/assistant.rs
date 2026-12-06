@@ -187,24 +187,22 @@ async fn undo_one(state: &Runtime, c: &forge_db::assistant::AssistantChange) -> 
     let changed = || "modifié depuis par quelqu'un d'autre".to_owned();
     let failed = |e: forge_db::DbError| e.to_string();
     match (c.entity_type.as_str(), c.action.as_str()) {
-        ("pipeline", "created") => {
+        ("pipeline", action) => {
             let now = db.pipeline_snapshot(&c.entity_id).await.map_err(|_| gone())?;
-            if serde_json::to_string(&now).map_err(|e| e.to_string())? != c.after {
+            let after: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(&c.after).map_err(|e| e.to_string())?;
+            if now.fingerprint() != after.fingerprint() {
                 return Err(changed());
             }
-            db.delete_pipeline(&c.entity_id).await.map_err(failed)
-        }
-        ("pipeline", _) => {
-            let now = db.pipeline_snapshot(&c.entity_id).await.map_err(|_| gone())?;
-            if serde_json::to_string(&now).map_err(|e| e.to_string())? != c.after {
-                return Err(changed());
+            if action == "created" {
+                return db.delete_pipeline(&c.entity_id).await.map_err(failed);
             }
             let before: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(c.before.as_deref().unwrap_or_default()).map_err(|e| e.to_string())?;
             db.restore_pipeline_snapshot(&c.entity_id, &before).await.map(|_| ()).map_err(failed)
         }
         ("agent", "created") => {
-            let agent = db.get_agent(&c.entity_id).await.map_err(|_| gone())?;
-            if agent.version.to_string() != c.after {
+            let now = db.agent_snapshot(&c.entity_id).await.map_err(|_| gone())?;
+            let after: forge_db::snapshots::AgentSnapshot = serde_json::from_str(&c.after).map_err(|e| e.to_string())?;
+            if now.fingerprint() != after.fingerprint() {
                 return Err(changed());
             }
             // Un collègue l'a mis dans un pipeline depuis : on ne le retire pas de son pipeline.
@@ -219,6 +217,12 @@ async fn undo_one(state: &Runtime, c: &forge_db::assistant::AssistantChange) -> 
             let skill = db.get_skill(&c.entity_id).await.map_err(|_| gone())?;
             if serde_json::to_string(&skill).map_err(|e| e.to_string())? != c.after {
                 return Err(changed());
+            }
+            // Un agent (qui n'est pas parti avec ce tour) l'utilise : le supprimer le lui retirerait.
+            for agent in db.list_agents().await.map_err(failed)? {
+                if db.skills_for_agent(&agent.id).await.map_err(failed)?.iter().any(|k| k.id == c.entity_id) {
+                    return Err(format!("utilisé par l'agent « {} »", agent.name));
+                }
             }
             db.delete_skill(&c.entity_id).await.map_err(failed)
         }
@@ -503,6 +507,10 @@ mod tests {
         Ok(rt.db.create_pipeline(&forge_core::models::Pipeline { version: 1, id: String::new(), name: name.into(), description: String::new(), enabled: true, trigger: json!({"type": "manual"}), created_at: chrono::Utc::now() }).await?)
     }
 
+    async fn agent_after(rt: &Runtime, id: &str) -> anyhow::Result<String> {
+        Ok(serde_json::to_string(&rt.db.agent_snapshot(id).await?)?)
+    }
+
     async fn snap(rt: &Runtime, pipeline_id: &str) -> anyhow::Result<String> {
         Ok(serde_json::to_string(&rt.db.pipeline_snapshot(pipeline_id).await?)?)
     }
@@ -546,7 +554,7 @@ mod tests {
         rt.db.add_pipeline_agent(&p.id, &a.id).await?;
         let k = rt.db.create_skill(&forge_core::models::Skill { id: String::new(), name: "K".into(), description: "d".into(), content: "c".into(), origin: forge_core::models::SkillOrigin::Static, status: forge_core::models::SkillStatus::Approved, agent_id: None, created_at: chrono::Utc::now() }).await?;
         rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » créé", None, &snap(&rt, &p.id).await?).await?;
-        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &rt.db.get_agent(&a.id).await?.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &agent_after(&rt, &a.id).await?).await?;
         rt.db.assistant_journal_touch("t1", "skill", &k.id, "Skill « K » créé", None, &serde_json::to_string(&k)?).await?;
         let turn = finished_turn(&rt, &sid, "t1").await?;
 
@@ -570,7 +578,7 @@ mod tests {
         let local = Caller::local();
         let sid = session_of(&rt, &local).await?;
         let a = new_agent(&rt, "A").await?;
-        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &agent_after(&rt, &a.id).await?).await?;
         let turn = finished_turn(&rt, &sid, "t1").await?;
         dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
         // Entre-temps quelqu'un recrée un agent de même nom : un second retour ne doit rien toucher.
@@ -608,7 +616,7 @@ mod tests {
         // Un agent créé par le tour, puis modifié par un collègue ; un pipeline créé, puis complété par un collègue.
         let mut a = new_agent(&rt, "A").await?;
         let (p, other) = (new_pipeline(&rt, "P").await?, new_agent(&rt, "Collègue").await?);
-        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &agent_after(&rt, &a.id).await?).await?;
         rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » créé", None, &snap(&rt, &p.id).await?).await?;
         a.role = "modifié par un collègue".into();
         rt.db.update_agent(&a).await?;
@@ -631,7 +639,7 @@ mod tests {
         let local = Caller::local();
         let sid = session_of(&rt, &local).await?;
         let (a, theirs) = (new_agent(&rt, "A").await?, new_pipeline(&rt, "Le leur").await?);
-        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &agent_after(&rt, &a.id).await?).await?;
         rt.db.add_pipeline_agent(&theirs.id, &a.id).await?;
         let turn = finished_turn(&rt, &sid, "t1").await?;
         let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
@@ -667,6 +675,94 @@ mod tests {
             let r = dispatch(&rt, &amine, cmd, json!({ "sessionId": sid, "turnId": turn, "owner": "sara" }), None).await;
             assert!(matches!(r, Err(CommandError::Db(forge_db::DbError::NotFound { .. }))), "{cmd}: {r:?}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undoing_a_created_skill_keeps_it_when_a_colleagues_agent_uses_it() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (colleague, k) = (new_agent(&rt, "Collègue").await?, rt.db.create_skill(&forge_core::models::Skill { id: String::new(), name: "K".into(), description: "d".into(), content: "c".into(), origin: forge_core::models::SkillOrigin::Static, status: forge_core::models::SkillStatus::Approved, agent_id: None, created_at: chrono::Utc::now() }).await?);
+        rt.db.assistant_journal_touch("t1", "skill", &k.id, "Skill « K » créé", None, &serde_json::to_string(&k)?).await?;
+        rt.db.assign_skill(&colleague.id, &k.id).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!(report["skipped"].as_array().map(Vec::len), Some(1), "{report}");
+        assert_eq!(rt.db.skills_for_agent(&colleague.id).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_colleague_changing_a_created_agents_tools_is_respected() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let a = new_agent(&rt, "A").await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &agent_after(&rt, &a.id).await?).await?;
+        rt.db.set_agent_tools(&a.id, Some(&["fs_read".to_owned()])).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!((report["undone"].as_array().map(Vec::len), report["skipped"].as_array().map(Vec::len)), (Some(0), Some(1)), "{report}");
+        assert!(rt.db.get_agent(&a.id).await.is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn two_turns_can_be_undone_newest_first_then_oldest() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (p, a, b) = (new_pipeline(&rt, "P").await?, new_agent(&rt, "A").await?, new_agent(&rt, "B").await?);
+        for x in [&a, &b] {
+            rt.db.add_pipeline_agent(&p.id, &x.id).await?;
+        }
+        let edge = |kind| forge_core::models::PipelineEdge { id: String::new(), pipeline_id: p.id.clone(), from_agent_id: a.id.clone(), to_agent_id: b.id.clone(), kind, max_iterations: 3, condition: None };
+        rt.db.add_edge(&edge(forge_core::models::EdgeKind::Delegation)).await?;
+        // Tour 1 : crée tout.
+        let s1 = snap(&rt, &p.id).await?;
+        rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » créé", None, &s1).await?;
+        for (x, label) in [(&a, "Agent « A » créé"), (&b, "Agent « B » créé")] {
+            rt.db.assistant_journal_touch("t1", "agent", &x.id, label, None, &agent_after(&rt, &x.id).await?).await?;
+        }
+        let t1 = finished_turn(&rt, &sid, "t1").await?;
+        // Tour 2 : ajoute un lien.
+        rt.db.add_edge(&edge(forge_core::models::EdgeKind::Review)).await?;
+        rt.db.assistant_journal_touch("t2", "pipeline", &p.id, "Pipeline « P » modifié", Some(&s1), &snap(&rt, &p.id).await?).await?;
+        let t2 = finished_turn(&rt, &sid, "t2").await?;
+        let r2 = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": t2 }), None).await?;
+        assert_eq!(r2["undone"].as_array().map(Vec::len), Some(1), "{r2}");
+        let r1 = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": t1 }), None).await?;
+        assert_eq!((r1["undone"].as_array().map(Vec::len), r1["skipped"].as_array().map(Vec::len)), (Some(3), Some(0)), "{r1}");
+        assert!(rt.db.list_pipelines().await?.is_empty() && rt.db.list_agents().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_may_answer_an_assistant_request_whatever_the_route() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = member("sara", Role::Editor);
+        let sid = session_of(&rt, &sara).await?;
+        rt.db.assistant_session_set_running(&sid, Some("t1")).await?;
+        let gate = rt.human.clone();
+        let asking = tokio::spawn(async move { gate.ask("t1", "platform-assistant", "confirmation", "L'Assistant veut : créer", "{}").await });
+        let id = loop {
+            if let Some(r) = rt.human.pending().first() {
+                break r.id.clone();
+            }
+            tokio::task::yield_now().await;
+        };
+        for who in ["amine", ""] {
+            let r = crate::commands::lab::ensure_may_answer(&rt, who, &id).await;
+            assert!(matches!(r, Err(CommandError::Forbidden(_))), "{who:?}: {r:?}");
+        }
+        assert!(crate::commands::lab::ensure_may_answer(&rt, "sara", &id).await.is_ok());
+        rt.human.answer(&id, "approve".into());
+        let _ = asking.await;
         Ok(())
     }
 }

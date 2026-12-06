@@ -395,6 +395,19 @@ pub async fn human_answer(state: &Runtime, id: String, answer: String) -> Comman
     Ok(state.human.answer(&id, answer))
 }
 
+/// Une demande née d'une conversation avec l'Assistant n'est réglable que par le propriétaire de la conversation
+/// (`user_id` vide : application locale ou clé d'API, qui ne possèdent que les conversations sans propriétaire).
+/// Commun à la commande et à la route REST `/api/questions/{id}`.
+pub async fn ensure_may_answer(state: &Runtime, user_id: &str, request_id: &str) -> CommandResult<()> {
+    if let Some(request) = state.human.pending().into_iter().find(|r| r.id == request_id)
+        && let Some(owner) = state.db.assistant_owner_for_task(&request.task_id).await?
+        && owner != user_id
+    {
+        return Err(crate::commands::error::CommandError::Forbidden("cette demande appartient à la conversation d'un autre membre".into()));
+    }
+    Ok(())
+}
+
 /// Débogueur : la prochaine exécution de ce pipeline s'arrêtera avant chaque agent (pas à pas).
 pub async fn debug_arm(pipeline_id: String) -> CommandResult<()> {
     forge_orchestrator::debug::arm(&pipeline_id);

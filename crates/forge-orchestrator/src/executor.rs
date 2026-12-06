@@ -506,10 +506,14 @@ impl LlmAgentExecutor {
             let run = self.human.as_ref().map(|gate| crate::builder_tools::AssistantRun { task_id: req.task_id.clone(), agent_id: agent.id.clone(), gate: gate.clone() });
             crate::builder_tools::register(&mut tools, self.db.clone(), agent.provider, agent.model.clone(), known, run);
             // Mode plan au départ : plus aucun outil qui modifie (fichiers, commandes, git compris).
-            if self.db.assistant_session_mode_for_task(&req.task_id).await.ok().flatten().as_deref() == Some("plan") {
+            // Une lecture impossible du mode vaut « plan » : dans le doute, rien ne s'écrit.
+            if self.db.assistant_session_mode_for_task(&req.task_id).await.map_or(true, |m| m.as_deref() == Some("plan")) {
                 let allowed: Vec<String> = crate::builder_tools::PLAN_MODE_TOOLS.iter().map(|n| (*n).to_owned()).collect();
                 tools = tools.restricted_to(&allowed);
                 plan_mode = true;
+            } else {
+                // Passer en plan en plein tour doit aussi couper fichiers, commandes et git.
+                crate::builder_tools::guard_non_reading_tools(&mut tools, &self.db, &req.task_id);
             }
         }
         // Les décisions autonomes sont toujours disponibles (sauf Ollama : tous ses modèles ne gèrent pas les outils).
