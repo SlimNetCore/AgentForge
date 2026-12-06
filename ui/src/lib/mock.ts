@@ -65,6 +65,14 @@ const agent = (id: string, name: string, role: string, x: number, y: number, pro
   pos_x: x, pos_y: y, created_at: now(), updated_at: now(),
 })
 
+/** Conversations du chat de connaissance (démonstration) : les miennes et celle d'une collègue. */
+const kbConvs: { id: string; owner: string; agent_id: string; title: string; shared: boolean; data: string; created_at: string; updated_at: string }[] = []
+const kbConvShared = (agentId: string) => ({
+  conversation: { id: 'kc-partagee', owner: 'sara', agent_id: agentId, title: 'Comment déployer en production ?', shared: true, created_at: now(), updated_at: now(),
+    data: JSON.stringify({ msgs: [{ role: 'user', content: 'Comment déployer en production ?' }, { role: 'assistant', content: 'Lancez `kubectl apply -f deploy.yaml` [1].', citations: [{ kb_id: 'kb-1', index: 1, path: 'docs/deploiement.md', start_line: 1, end_line: 12, snippet: '# Déploiement' }] }] }) },
+  owner_name: 'Sara',
+})
+
 const db = {
   agents: [
     agent('a-po', 'Alice', 'Product Owner / Raffineur', 40, 120, 'anthropic'),
@@ -629,6 +637,22 @@ Tâche : $ARGUMENTS
     case 'kb_update': { const k = db.kbs.find((x) => x.id === a.kbId); if (k) { k.name = a.name as string; k.source = a.source; k.embedding_model = a.embeddingSpec as string } return k }
     case 'kb_delete': db.kbs = db.kbs.filter((k) => k.id !== a.kbId); return null
     case 'chat_send': return simulateChat(a.question as string, a.onEvent as Channel<ChatEvent>)
+    case 'chat_cancel': return true
+    case 'kb_conv_list': return kbConvs.filter((c) => c.agent_id === a.agentId).map((c) => ({ ...c, data: '' })).sort((x, y) => y.updated_at.localeCompare(x.updated_at))
+    case 'kb_conv_get': { const c = kbConvs.find((x) => x.id === a.id); if (!c) throw 'introuvable'; return c }
+    case 'kb_conv_save': {
+      const prev = kbConvs.find((x) => x.id === a.id)
+      const c = { id: prev?.id ?? nid('kc'), owner: '', agent_id: a.agentId as string, title: a.title as string, shared: prev?.shared ?? false, data: JSON.stringify(a.data), created_at: prev?.created_at ?? now(), updated_at: now() }
+      if (prev) Object.assign(prev, c)
+      else kbConvs.push(c)
+      return c
+    }
+    case 'kb_conv_delete': { const i = kbConvs.findIndex((x) => x.id === a.id); if (i >= 0) kbConvs.splice(i, 1); return null }
+    case 'kb_conv_share': { const c = kbConvs.find((x) => x.id === a.id); if (!c) throw 'introuvable'; c.shared = a.shared as boolean; return c }
+    case 'kb_conv_shared_list': return [kbConvShared(a.agentId as string)]
+    case 'kb_conv_shared_get': { if (a.id !== 'kc-partagee') throw 'introuvable'; return kbConvShared('') }
+    case 'kb_conv_fork': { const s = kbConvShared(''); const c = { ...s.conversation, id: nid('kc'), owner: '', shared: false, title: `Copie de ${s.conversation.title}` }; kbConvs.push(c); return c }
+    case 'kb_conv_import_legacy': return 0
 
     case 'settings_get': return db.settings[a.key as string] ?? null
     case 'settings_set': db.settings[a.key as string] = a.value; return null

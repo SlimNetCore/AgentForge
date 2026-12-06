@@ -120,6 +120,36 @@ export interface PromptPreview {
   variables: { name: string; description: string }[]
 }
 
+/** Conversation du chat de connaissance ; `data` est le JSON `{ msgs }` (vide dans les listes). */
+export interface KbConversation {
+  id: string
+  owner: string
+  agent_id: string
+  title: string
+  shared: boolean
+  data: string
+  created_at: string
+  updated_at: string
+}
+
+/** Conversation du chat de connaissance partagée par un collègue, en lecture. */
+export interface SharedKbConversation {
+  conversation: KbConversation
+  owner_name: string
+}
+
+/** Réglages d'une question posée à la base de connaissance. */
+export interface ChatOptions {
+  files?: string[]
+  wide?: boolean
+  /** Bases interrogées (vide : toutes celles de l'agent). */
+  kbs?: string[]
+  /** Re-classement des extraits par le modèle. */
+  rerank?: boolean
+  /** Identifiant pour pouvoir arrêter la réponse (`chatCancel`). */
+  requestId?: string
+}
+
 /** Conversation d'un collègue, partagée en lecture. */
 export interface SharedSession {
   session: AssistantSession
@@ -388,9 +418,21 @@ export const api = {
   kbAgentsAll: () => invoke<Record<string, string[]>>('kb_agents_all'),
   kbAgentsSet: (kbId: string, agentIds: string[]) => invoke<void>('kb_agents_set', { kbId, agentIds }),
   /** Streame les événements sur `onEvent` ; renvoie la réponse complète. */
-  chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void, files: string[] = [], wide = false) => {
-    return stream<string, ChatEvent>('chat_send', { agentId, history, question, files, wide }, onEvent)
+  chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void, o: ChatOptions = {}) => {
+    return stream<string, ChatEvent>('chat_send', { agentId, history, question, files: o.files ?? [], wide: o.wide ?? false, kbs: o.kbs ?? [], rerank: o.rerank ?? false, requestId: o.requestId }, onEvent)
   },
+  /** Arrête une réponse en cours (seul son demandeur le peut) ; `false` si elle est déjà finie. */
+  chatCancel: (requestId: string) => invoke<boolean>('chat_cancel', { requestId }),
+  kbConvList: (agentId: string) => invoke<KbConversation[]>('kb_conv_list', { agentId }),
+  kbConvGet: (id: string) => invoke<KbConversation>('kb_conv_get', { id }),
+  kbConvSave: (agentId: string, id: string | null, title: string, data: unknown) => invoke<KbConversation>('kb_conv_save', { agentId, id, title, data }),
+  kbConvDelete: (id: string) => invoke<void>('kb_conv_delete', { id }),
+  kbConvShare: (id: string, shared: boolean) => invoke<KbConversation>('kb_conv_share', { id, shared }),
+  kbConvSharedList: (agentId: string) => invoke<SharedKbConversation[]>('kb_conv_shared_list', { agentId }),
+  kbConvSharedGet: (id: string) => invoke<SharedKbConversation>('kb_conv_shared_get', { id }),
+  kbConvFork: (id: string) => invoke<KbConversation>('kb_conv_fork', { id }),
+  /** Application locale : reprend l'ancien historique (une fois) ; renvoie le nombre de conversations reprises. */
+  kbConvImportLegacy: (agentId: string) => invoke<number>('kb_conv_import_legacy', { agentId }),
   /** Fichiers indexés interrogeables par l'agent (filtre du chat). */
   chatFiles: (agentId: string) => invoke<string[]>('chat_files', { agentId }),
 

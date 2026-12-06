@@ -1,34 +1,58 @@
-import { Bot, FileText, Filter, PanelRightClose, PanelRightOpen, Plus, Send, Trash2, User, X } from 'lucide-react'
+import { Bot, Check, Copy, Download, FileText, Filter, Pencil, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Send, Share2, Square, ThumbsDown, ThumbsUp, Trash2, User, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { api, errorMessage } from '@/lib/api'
-import type { Citation } from '@/lib/types'
+import { api, errorMessage, type SharedKbConversation } from '@/lib/api'
+import type { Citation, KnowledgeBase } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { useSession } from '@/stores/session'
 
+import { keepRecent, regenerateSource, setFeedback, toMarkdown, truncateForEdit, type ChatMsg as Msg } from './chat'
+import { KbSharedReader } from './KbSharedReader'
 import { Markdown } from './Markdown'
 
-interface Msg {
-  role: 'user' | 'assistant'
-  content: string
-  citations?: Citation[]
-  /** Question réécrite en question autonome pour la recherche. */
-  rewritten?: string
-  error?: string
-}
-
+/** Une conversation enregistrée (sans son contenu tant qu'elle n'est pas ouverte). */
 interface Conversation {
   id: string
   title: string
   updated: number
-  msgs: Msg[]
+  shared: boolean
 }
 
 const MAX_CONVERSATIONS = 30
 
+function parseMsgs(data: string): Msg[] {
+  try {
+    const v = JSON.parse(data) as { msgs?: Msg[] }
+    return Array.isArray(v.msgs) ? v.msgs : []
+  } catch {
+    return []
+  }
+}
+
+const toConversation = (c: { id: string; title: string; updated_at: string; shared: boolean }): Conversation => ({ id: c.id, title: c.title, updated: Date.parse(c.updated_at) || Date.now(), shared: c.shared })
+
+/** Réglage mémorisé par agent dans le navigateur (bases choisies, précision renforcée). */
+function remembered<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw === null ? fallback : (JSON.parse(raw) as T)
+  } catch {
+    return fallback
+  }
+}
+const remember = (key: string, value: unknown) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    /* stockage indisponible : le réglage vaut pour cette session seulement */
+  }
+}
+
 export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: string }) {
+  const inTeam = useSession((st) => st.serverUrl !== null)
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -39,61 +63,159 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   const [selected, setSelected] = useState<string[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
-  // Historique : conversations enregistrées par agent (réglage `chat_history:<agent>`), la plus récente en premier.
-  const historyKey = `chat_history:${agentId}`
+  // Bases interrogées : toutes celles de l'agent par défaut ; le choix est mémorisé par agent.
+  const [kbs, setKbs] = useState<KnowledgeBase[]>([])
+  const [kbChoice, setKbChoice] = useState<string[]>([])
+  const [rerank, setRerank] = useState(false)
+  const [kbPickerOpen, setKbPickerOpen] = useState(false)
+  // Conversations enregistrées côté application ; la plus récente en premier.
   const [convs, setConvs] = useState<Conversation[]>([])
+  const [sharedConvs, setSharedConvs] = useState<SharedKbConversation[]>([])
   const [currentId, setCurrentId] = useState<string | null>(null)
+  const [reader, setReader] = useState<{ id: string; owner: string } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const currentRef = useRef<string | null>(null)
   const msgsRef = useRef<Msg[]>([])
   msgsRef.current = msgs
+  const requestRef = useRef<string | null>(null)
+  const stoppedRef = useRef(false)
+  const current = convs.find((c) => c.id === currentId)
+
+  const loadConvs = async () => {
+    try {
+      const list = await api.kbConvList(agentId)
+      setConvs(keepRecent(list.map(toConversation), MAX_CONVERSATIONS))
+    } catch {
+      setConvs([])
+    }
+    if (inTeam) setSharedConvs(await api.kbConvSharedList(agentId).catch(() => []))
+  }
   useEffect(() => {
     let cancelled = false
     setConvs([])
-    void api.settingsGet<{ items?: Conversation[] }>(historyKey).then((v) => !cancelled && setConvs(v?.items ?? [])).catch(() => undefined)
+    setSharedConvs([])
+    void (async () => {
+      // L'ancien historique (réglage) est repris une fois, en application locale seulement.
+      await api.kbConvImportLegacy(agentId).catch(() => 0)
+      if (!cancelled) await loadConvs()
+    })()
     return () => {
       cancelled = true
     }
-  }, [historyKey])
+  }, [agentId, inTeam])
   const startNew = () => {
     currentRef.current = null
     setCurrentId(null)
+    setReader(null)
     setMsgs([])
     setFocus(null)
+    setNotice(null)
   }
-  const openConversation = (id: string) => {
-    const conv = convs.find((x) => x.id === id)
-    if (!conv || busy) return
-    currentRef.current = id
-    setCurrentId(id)
-    setMsgs(conv.msgs)
-    setFocus(null)
+  const openConversation = async (id: string) => {
+    if (busy) return
+    try {
+      const conv = await api.kbConvGet(id)
+      currentRef.current = id
+      setCurrentId(id)
+      setReader(null)
+      setMsgs(parseMsgs(conv.data))
+      setFocus(null)
+      setNotice(null)
+    } catch (e) {
+      setNotice(errorMessage(e))
+    }
   }
-  const persist = (next: Conversation[]) => {
-    setConvs(next)
-    void api.settingsSet(historyKey, { items: next }).catch(() => undefined)
+  const openShared = async (id: string) => {
+    if (busy) return
+    try {
+      const view = await api.kbConvSharedGet(id)
+      currentRef.current = null
+      setCurrentId(null)
+      setReader({ id, owner: view.owner_name })
+      setMsgs(parseMsgs(view.conversation.data))
+      setFocus(null)
+      setNotice(null)
+    } catch (e) {
+      setNotice(errorMessage(e))
+      void loadConvs()
+    }
   }
-  const saveCurrent = () => {
+  const forkShared = async () => {
+    if (!reader) return
+    try {
+      const copy = await api.kbConvFork(reader.id)
+      await loadConvs()
+      await openConversation(copy.id)
+    } catch (e) {
+      setNotice(errorMessage(e))
+    }
+  }
+  const saveCurrent = async () => {
     const list = msgsRef.current.filter((m) => m.content || m.error)
     const firstQuestion = list.find((m) => m.role === 'user')
     if (!firstQuestion) return
-    const id = currentRef.current ?? crypto.randomUUID()
-    currentRef.current = id
-    setCurrentId(id)
     const stored = list.map((m) => (m.citations ? { ...m, citations: m.citations.map((c) => ({ ...c, snippet: c.snippet.slice(0, 600) })) } : m))
-    const conv: Conversation = { id, title: firstQuestion.content.slice(0, 70), updated: Date.now(), msgs: stored }
-    persist([conv, ...convs.filter((x) => x.id !== id)].slice(0, MAX_CONVERSATIONS))
+    try {
+      const saved = await api.kbConvSave(agentId, currentRef.current, firstQuestion.content.slice(0, 70), { msgs: stored })
+      currentRef.current = saved.id
+      setCurrentId(saved.id)
+      setConvs((prev) => keepRecent([toConversation(saved), ...prev.filter((x) => x.id !== saved.id)], MAX_CONVERSATIONS))
+    } catch (e) {
+      setNotice(`Conversation non enregistrée : ${errorMessage(e)}`)
+    }
   }
-  const deleteCurrent = () => {
-    if (currentId) persist(convs.filter((x) => x.id !== currentId))
+  const deleteCurrent = async () => {
+    if (currentId) {
+      await api.kbConvDelete(currentId).catch((e) => setNotice(errorMessage(e)))
+      setConvs((prev) => prev.filter((x) => x.id !== currentId))
+    }
     startNew()
+  }
+  const toggleShare = async () => {
+    if (!currentId || !current) return
+    try {
+      const saved = await api.kbConvShare(currentId, !current.shared)
+      setConvs((prev) => prev.map((x) => (x.id === saved.id ? toConversation(saved) : x)))
+    } catch (e) {
+      setNotice(errorMessage(e))
+    }
+  }
+  const exportMarkdown = () => {
+    const title = current?.title ?? msgs.find((m) => m.role === 'user')?.content.slice(0, 70) ?? ''
+    const blob = new Blob([toMarkdown(title, agentName, msgs)], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(title || 'conversation').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 50) || 'conversation'}.md`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+  const [copied, setCopied] = useState<number | null>(null)
+  const copyAnswer = async (i: number) => {
+    try {
+      await navigator.clipboard.writeText(msgs[i].content)
+      setCopied(i)
+      setTimeout(() => setCopied((c) => (c === i ? null : c)), 1500)
+    } catch {
+      setNotice('Copie impossible : le presse-papiers est indisponible.')
+    }
+  }
+  const rate = (i: number, value: 'up' | 'down') => {
+    setMsgs((prev) => setFeedback(prev, i, value))
+    setTimeout(() => void saveCurrent(), 0)
   }
 
   useEffect(() => {
     startNew()
     setSelected([])
     setPickerOpen(false)
+    setKbPickerOpen(false)
+    setKbs([])
+    setKbChoice(remembered<string[]>(`chat_kbs:${agentId}`, []))
+    setRerank(remembered<boolean>(`chat_rerank:${agentId}`, false))
     let cancelled = false
     void api.chatFiles(agentId).then((f) => !cancelled && setFiles(f)).catch(() => !cancelled && setFiles([]))
+    void api.kbListForAgent(agentId).then((k) => !cancelled && setKbs(k)).catch(() => !cancelled && setKbs([]))
     return () => {
       cancelled = true
     }
@@ -101,6 +223,12 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [msgs])
+  // Une base retirée de l'agent ne reste pas cochée.
+  const activeKbs = kbChoice.filter((id) => kbs.some((k) => k.id === id))
+  const chooseKbs = (next: string[]) => {
+    setKbChoice(next)
+    remember(`chat_kbs:${agentId}`, next)
+  }
 
   const patchLast = (fn: (m: Msg) => Msg) => setMsgs((prev) => prev.map((m, i) => (i === prev.length - 1 ? fn(m) : m)))
 
@@ -131,22 +259,40 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
 
   const send = () => {
     const question = input.trim()
-    if (!question || busy) return
+    if (!question || busy || reader) return
     setInput('')
     void ask(question, msgs, false)
   }
 
-  /** Repose la dernière question avec plus d'extraits (25 au lieu de 10), en remplaçant la réponse. */
-  const regenerate = () => {
-    if (busy || msgs.length < 2) return
-    const question = msgs[msgs.length - 2]
-    if (question.role !== 'user') return
-    void ask(question.content, msgs.slice(0, -2), true)
+  /** Repose la dernière question en remplaçant la réponse ; `wide` : 25 extraits au lieu de 10. */
+  const regenerate = (wide: boolean) => {
+    if (busy || reader) return
+    const source = regenerateSource(msgs)
+    if (source) void ask(source.question, source.msgs, wide)
+  }
+
+  /** Modifier une question envoyée : elle revient dans la zone de saisie, la suite de la conversation est retirée. */
+  const editQuestion = (index: number) => {
+    if (busy || reader) return
+    const edit = truncateForEdit(msgs, index)
+    if (!edit) return
+    setMsgs(edit.msgs)
+    setInput(edit.question)
+    setFocus(null)
+  }
+
+  const stop = () => {
+    stoppedRef.current = true
+    if (requestRef.current) void api.chatCancel(requestRef.current).catch(() => undefined)
   }
 
   const ask = async (question: string, before: Msg[], wide: boolean) => {
     const history = before.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }))
+    const requestId = crypto.randomUUID()
+    requestRef.current = requestId
+    stoppedRef.current = false
     setBusy(true)
+    setNotice(null)
     setMsgs([...before, { role: 'user', content: question }, { role: 'assistant', content: '' }])
     try {
       await api.chatSend(agentId, history, question, (e) => {
@@ -154,13 +300,15 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
         else if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
         else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
         else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
-      }, selected, wide)
+      }, { files: selected, wide, kbs: activeKbs, rerank, requestId })
+      if (stoppedRef.current) patchLast((m) => (m.content ? m : { ...m, error: 'Réponse arrêtée.' }))
     } catch (e) {
       patchLast((m) => ({ ...m, error: errorMessage(e) }))
     } finally {
+      requestRef.current = null
       setBusy(false)
       // L'état n'est à jour qu'après le rendu : on enregistre au tour suivant.
-      setTimeout(saveCurrent, 0)
+      setTimeout(() => void saveCurrent(), 0)
     }
   }
 
@@ -170,9 +318,14 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
       <div className="flex items-center gap-2 border-b px-4 py-2 text-xs">
         <select
           className="h-8 min-w-0 max-w-sm flex-1 rounded-md border bg-background px-2"
-          value={currentId ?? ''}
+          value={reader ? `shared:${reader.id}` : (currentId ?? '')}
           disabled={busy}
-          onChange={(e) => (e.target.value ? openConversation(e.target.value) : startNew())}
+          onChange={(e) => {
+            const v = e.target.value
+            if (!v) startNew()
+            else if (v.startsWith('shared:')) void openShared(v.slice(7))
+            else void openConversation(v)
+          }}
           aria-label="Conversations précédentes"
         >
           <option value="">{convs.length === 0 ? 'Nouvelle conversation' : `Nouvelle conversation (${convs.length} enregistrée${convs.length > 1 ? 's' : ''})`}</option>
@@ -181,6 +334,15 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
               {new Date(x.updated).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} — {x.title}
             </option>
           ))}
+          {sharedConvs.length > 0 && (
+            <optgroup label="Partagées avec moi">
+              {sharedConvs.map((x) => (
+                <option key={x.conversation.id} value={`shared:${x.conversation.id}`}>
+                  {x.owner_name} — {x.conversation.title}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
         <Button type="button" size="sm" variant="outline" disabled={busy || msgs.length === 0} onClick={startNew}>
           <Plus className="size-3.5" /> Nouvelle
@@ -188,10 +350,19 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
         <Button type="button" size="sm" variant={panelOpen ? 'secondary' : 'outline'} className="ml-auto" onClick={() => setPanelOpen((o) => !o)} title="Afficher ou masquer le panneau des sources">
           {panelOpen ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />} Sources{lastSourced >= 0 ? ` (${panelCitations.length})` : ''}
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={busy || !currentId} onClick={deleteCurrent} title="Supprimer cette conversation de l’historique">
+        <Button type="button" size="sm" variant="outline" disabled={msgs.length === 0} onClick={exportMarkdown} title="Exporter la conversation en Markdown (sans les extraits de code)">
+          <Download className="size-3.5" /> Exporter
+        </Button>
+        {inTeam && !reader && (
+          <Button type="button" size="sm" variant={current?.shared ? 'secondary' : 'outline'} disabled={busy || !currentId} onClick={() => void toggleShare()} title={current?.shared ? 'Partagée en lecture avec l’équipe : cliquer pour arrêter' : 'Partager cette conversation en lecture avec l’équipe'}>
+            <Share2 className="size-3.5" /> {current?.shared ? 'Partagée' : 'Partager'}
+          </Button>
+        )}
+        <Button type="button" size="sm" variant="outline" disabled={busy || !currentId} onClick={() => void deleteCurrent()} title="Supprimer cette conversation de l’historique">
           <Trash2 className="size-3.5" />
         </Button>
       </div>
+      {reader && <KbSharedReader ownerName={reader.owner} busy={busy} onFork={() => void forkShared()} onClose={startNew} />}
       <div className="flex-1 overflow-y-auto p-4">
         {msgs.length === 0 && (
           <p className="mx-auto mt-10 max-w-md text-center text-sm text-muted-foreground">
@@ -206,7 +377,14 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
               </div>
               <div className={cn('min-w-0 max-w-[85%] rounded-xl px-3.5 py-2 text-sm', m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-card ring-1 ring-foreground/10')}>
                 {m.role === 'user' ? (
-                  <p className="whitespace-pre-wrap">{m.content}</p>
+                  <>
+                    <p className="whitespace-pre-wrap">{m.content}</p>
+                    {!busy && !reader && (
+                      <button type="button" className="mt-1 inline-flex items-center gap-1 text-[11px] opacity-70 hover:opacity-100" onClick={() => editQuestion(i)} title="Modifier cette question et la renvoyer (la suite de la conversation est retirée)">
+                        <Pencil className="size-3" /> Modifier
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <>
                     {m.content ? <Markdown
@@ -221,10 +399,32 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
                         }}
                       /> : !m.error && <span className="text-muted-foreground">…</span>}
                     {m.error && <p className="text-destructive">{m.error}</p>}
-                    {i === msgs.length - 1 && !busy && m.citations !== undefined && (
-                      <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={regenerate} title="Repose la même question avec 25 extraits au lieu de 10">
-                        Régénérer avec plus de contexte
-                      </button>
+                    {!busy && m.content && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => void copyAnswer(i)} title="Copier la réponse">
+                          {copied === i ? <Check className="size-3" /> : <Copy className="size-3" />} {copied === i ? 'Copié' : 'Copier'}
+                        </button>
+                        {!reader && (
+                          <>
+                            <button type="button" className={cn('inline-flex items-center gap-1 hover:text-foreground', m.feedback === 'up' && 'text-primary')} aria-pressed={m.feedback === 'up'} onClick={() => rate(i, 'up')} title="Réponse utile">
+                              <ThumbsUp className="size-3" />
+                            </button>
+                            <button type="button" className={cn('inline-flex items-center gap-1 hover:text-foreground', m.feedback === 'down' && 'text-destructive')} aria-pressed={m.feedback === 'down'} onClick={() => rate(i, 'down')} title="Réponse à côté">
+                              <ThumbsDown className="size-3" />
+                            </button>
+                          </>
+                        )}
+                        {i === msgs.length - 1 && !reader && m.citations !== undefined && (
+                          <>
+                            <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => regenerate(false)} title="Repose la même question">
+                              <RefreshCw className="size-3" /> Régénérer
+                            </button>
+                            <button type="button" className="text-primary hover:underline" onClick={() => regenerate(true)} title="Repose la même question avec 25 extraits au lieu de 10">
+                              Régénérer avec plus de contexte
+                            </button>
+                          </>
+                        )}
+                      </div>
                     )}
                     {m.rewritten && (
                       <p className="mt-2 text-xs text-muted-foreground" title="Votre question de suivi a été reformulée pour la recherche">
@@ -273,7 +473,40 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
       </div>
       <div className="border-t p-3">
         {openError && <p className="mx-auto mb-2 max-w-3xl text-xs text-destructive">{openError}</p>}
-        {files.length > 0 && (
+        {notice && <p className="mx-auto mb-2 max-w-3xl text-xs text-destructive" role="alert">{notice}</p>}
+        {!reader && (
+          <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-2 text-xs">
+            {kbs.length > 1 && (
+              <Button type="button" size="sm" variant={activeKbs.length > 0 ? 'secondary' : 'outline'} onClick={() => setKbPickerOpen((o) => !o)} title="Choisir les bases de connaissance interrogées">
+                {activeKbs.length > 0 ? `${activeKbs.length} base${activeKbs.length > 1 ? 's' : ''} sur ${kbs.length}` : 'Toutes les bases'}
+              </Button>
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground" title="Le modèle relit les extraits trouvés, écarte ceux qui n'aident pas et trie les autres : plus précis, un peu plus lent">
+              <input type="checkbox" checked={rerank} onChange={(e) => { setRerank(e.target.checked); remember(`chat_rerank:${agentId}`, e.target.checked) }} />
+              Précision renforcée
+            </label>
+          </div>
+        )}
+        {!reader && kbPickerOpen && kbs.length > 1 && (
+          <div className="mx-auto mb-2 max-w-3xl rounded-md border bg-card p-2 text-xs">
+            <ul>
+              {kbs.map((k) => (
+                <li key={k.id}>
+                  <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 hover:bg-accent">
+                    <input type="checkbox" checked={activeKbs.length === 0 || activeKbs.includes(k.id)} onChange={() => {
+                      const base = activeKbs.length === 0 ? kbs.map((x) => x.id) : activeKbs
+                      const next = base.includes(k.id) ? base.filter((x) => x !== k.id) : [...base, k.id]
+                      chooseKbs(next.length === kbs.length ? [] : next)
+                    }} />
+                    <span className="truncate">{k.name}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {activeKbs.length > 0 && <button type="button" className="mt-1 text-muted-foreground hover:underline" onClick={() => chooseKbs([])}>Toutes les bases</button>}
+          </div>
+        )}
+        {!reader && files.length > 0 && (
           <div className="mx-auto mb-2 max-w-3xl text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <Button type="button" size="sm" variant={selected.length > 0 ? 'secondary' : 'outline'} onClick={() => setPickerOpen((o) => !o)} title="Limiter la recherche à certains fichiers indexés">
@@ -314,7 +547,7 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
             )}
           </div>
         )}
-        <div className="mx-auto flex max-w-3xl items-end gap-2">
+        {!reader && <div className="mx-auto flex max-w-3xl items-end gap-2">
           <Textarea
             rows={2}
             value={input}
@@ -327,10 +560,16 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
               }
             }}
           />
-          <Button disabled={busy || !input.trim()} onClick={send}>
-            <Send className="size-4" />
-          </Button>
-        </div>
+          {busy ? (
+            <Button type="button" variant="outline" onClick={stop} title="Arrêter la réponse (le texte déjà reçu est conservé)">
+              <Square className="size-4" /> Arrêter
+            </Button>
+          ) : (
+            <Button disabled={!input.trim()} onClick={send}>
+              <Send className="size-4" />
+            </Button>
+          )}
+        </div>}
       </div>
     </div>
     {panelOpen && (
