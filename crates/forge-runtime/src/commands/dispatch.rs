@@ -214,7 +214,9 @@ fn changed_id(entity: &str, args: &Value) -> Option<String> {
 /// une écriture réussie est annoncée aux autres membres (type, identifiant, auteur ; jamais le contenu).
 pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sink: Option<Sink>) -> CommandResult<Value> {
     // Les conversations de l'Assistant ne regardent pas les collègues : rien n'est annoncé pour elles.
-    let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_") && !cmd.starts_with("kb_conv_");
+    // Une commande réservée aux administrateurs peut ne faire que lire (liste des membres, des invitations…) : rien à annoncer.
+    let reads = ["_list", "_get"].iter().any(|suffix| cmd.ends_with(suffix));
+    let writes = caller.team && !reads && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_") && !cmd.starts_with("kb_conv_");
     let entity = changed_entity(cmd);
     let known_id = if writes { changed_id(entity, &args) } else { None };
     // Actions que le fil d'activité garde : les écritures (sauf le glissement d'un agent) et les actions sur les exécutions.
@@ -539,6 +541,20 @@ mod tests {
         dispatch(&rt, &sara, "agent_move", serde_json::json!({ "id": agent["id"], "posX": 5.0, "posY": 6.0 }), None).await?;
         let kinds: Vec<String> = rt.db.activity_list(10, None).await?.into_iter().map(|e| e.kind).collect();
         assert_eq!(kinds, ["agent_create"], "ni conversation ni glissement");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reading_with_an_admin_command_records_and_announces_nothing() -> anyhow::Result<()> {
+        use forge_orchestrator::events::BusEvent;
+        let (rt, _dir) = team_rt().await?;
+        let mut bus = rt.bus.subscribe();
+        let admin = member_named("u1", "Sara", Role::Admin);
+        for cmd in ["user_list", "group_list", "invitation_list", "pipeline_access_get"] {
+            dispatch(&rt, &admin, cmd, serde_json::json!({ "pipelineId": "p" }), None).await.ok();
+        }
+        assert!(rt.db.activity_list(10, None).await?.is_empty(), "une lecture n'est pas une action");
+        assert!(!matches!(bus.try_recv(), Ok(BusEvent::Changed { .. } | BusEvent::Activity { .. })));
         Ok(())
     }
 

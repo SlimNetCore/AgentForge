@@ -20,6 +20,7 @@ const NATURE: Record<string, string> = {
   task: "l'exécution",
   setting: 'un réglage',
   member: 'un membre',
+  other: 'un élément',
 }
 
 const ACTION: Record<string, string> = { create: 'a créé', update: 'a modifié', delete: 'a supprimé', save: 'a enregistré', import: 'a importé', restore: 'a restauré' }
@@ -34,6 +35,16 @@ export function describe(e: ActivityEntry): string {
   const who = e.actor_name || 'Un membre'
   switch (e.kind) {
     case 'login': return `${who} s'est connecté`
+    case 'join': return `${who} a rejoint l'espace`
+    case 'invitation_create': return `${who} a créé une invitation`
+    case 'invitation_revoke': return `${who} a révoqué une invitation`
+    case 'group_create': return `${who} a créé un groupe`
+    case 'group_delete': return `${who} a supprimé un groupe`
+    case 'group_set_members': return `${who} a modifié les membres d'un groupe`
+    case 'pipeline_access_set': return `${who} a modifié qui voit ${e.subject_name ? `le pipeline « ${e.subject_name} »` : 'un pipeline'}`
+    case 'user_create': return `${who} a ajouté un membre`
+    case 'user_update': return `${who} a modifié un membre`
+    case 'user_reset_password': return `${who} a changé le mot de passe d'un membre`
     case 'pipeline_run': return `${who} a lancé ${e.subject_name ? `le pipeline « ${e.subject_name} »` : 'un pipeline'}`
     case 'task_cancel': return `${who} a arrêté ${e.subject_name ? `une exécution de « ${e.subject_name} »` : 'une exécution'}`
     case 'task_resume': return `${who} a repris ${e.subject_name ? `une exécution de « ${e.subject_name} »` : 'une exécution'}`

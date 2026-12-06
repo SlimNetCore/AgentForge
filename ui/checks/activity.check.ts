@@ -19,6 +19,12 @@ assert.equal(describe(e('agent_delete', 'agent')), "Sara a supprimé l'agent", '
 assert.equal(describe(e('settings_set', 'setting')), 'Sara a modifié un réglage')
 assert.equal(describe(e('skill_save', 'skill', 'Lire')), 'Sara a enregistré la compétence « Lire »')
 assert.equal(describe(e('truc_inconnu', 'agent', 'X')), "Sara a modifié l'agent « X »", 'action inconnue : repli lisible')
+assert.equal(describe(e('join', 'member')), "Sara a rejoint l'espace")
+assert.equal(describe(e('invitation_create', 'other')), 'Sara a créé une invitation')
+assert.equal(describe(e('group_set_members', 'other')), "Sara a modifié les membres d'un groupe")
+assert.equal(describe(e('pipeline_access_set', 'pipeline', 'Support')), 'Sara a modifié qui voit le pipeline « Support »')
+assert.equal(describe(e('user_update', 'member')), 'Sara a modifié un membre')
+assert.equal(describe(e('chose_create', 'other')), 'Sara a créé un élément', 'objet sans nature connue')
 assert.equal(describe(e('login', 'member', '', '')), "Un membre s'est connecté", 'auteur sans nom')
 
 const a = e('agent_create', 'agent', 'A', 'Sara', '1')
