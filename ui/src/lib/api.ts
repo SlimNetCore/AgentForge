@@ -35,6 +35,25 @@ import type {
   Task,
 } from './types'
 
+/** Paquet proposé par la bibliothèque partagée. */
+export interface LibraryItem {
+  file: string
+  path: string
+  pipelines: string[]
+  description: string
+  agents: number
+  skills: number
+  exported_at: string
+  /** Un pipeline de même nom existe déjà ici. */
+  installed: boolean
+}
+
+export interface LibraryState {
+  url: string
+  synced_at: string | null
+  items: LibraryItem[]
+}
+
 /** Note de la mémoire partagée d'un pipeline. */
 export interface PipelineMemory {
   id: string
@@ -145,6 +164,10 @@ export const api = {
   taskVersion: (taskId: string) => invoke<TaskVersion | null>('task_version', { taskId }),
   pipelineCurrentSnapshot: (pipelineId: string) => invoke<string>('pipeline_current_snapshot', { pipelineId }),
   pipelineSnapshot: (pipelineId: string, label: string) => invoke<void>('pipeline_snapshot', { pipelineId, label }),
+  libraryGet: () => invoke<LibraryState>('library_get'),
+  librarySync: (url: string) => invoke<LibraryState>('library_sync', { url }),
+  libraryInstall: (file: string) => invoke<ImportReport>('library_install', { file }),
+  libraryPublish: (pipelineId: string, message: string) => invoke<string>('library_publish', { pipelineId, message }),
   pipelineMemoryList: (pipelineId: string) => invoke<PipelineMemory[]>('pipeline_memory_list', { pipelineId }),
   pipelineMemoryAdd: (pipelineId: string, content: string) => invoke<PipelineMemory>('pipeline_memory_add', { pipelineId, content }),
   pipelineMemoryUpdate: (id: string, content: string) => invoke<void>('pipeline_memory_update', { id, content }),

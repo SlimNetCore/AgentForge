@@ -31,6 +31,7 @@ import { SharedMemoryDialog } from './SharedMemoryDialog'
 import { ReplayBar } from './ReplayBar'
 import { ExportDialog } from './ExportDialog'
 import { ImportDialog } from './ImportDialog'
+import { LibraryDialog } from './LibraryDialog'
 import { TemplatesDialog } from './TemplatesDialog'
 import { DeletePipeline } from './DeletePipeline'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
@@ -323,6 +324,7 @@ export function PipelineStudio() {
         <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
           <FolderInput className="size-3.5" /> Importer
         </Button>
+        <LibraryDialog pipelines={pipelines} current={pipelineId} />
         <TemplatesDialog onCreated={setPipelineId} />
         {pipeline && (
           <>

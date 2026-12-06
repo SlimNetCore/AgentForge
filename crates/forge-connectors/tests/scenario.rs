@@ -127,3 +127,31 @@ async fn jira_ticket_to_gitlab_merge_request() {
     assert!(pushed.find_reference("refs/heads/feat/jira-123").is_ok(), "branch not pushed to origin");
     // Les `expect(1)` des mocks sont vérifiés à la destruction des serveurs.
 }
+
+/// Bibliothèque partagée : un clone suit ce qu'un autre poste publie, et abandonne ses modifications locales.
+#[tokio::test]
+async fn clone_follows_what_another_clone_publishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (remote, a, b) = (tmp.path().join("remote.git"), tmp.path().join("a"), tmp.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    let author = LocalGit::init(&a).await.unwrap();
+    std::fs::write(a.join("un.agentforge.json"), "{}").unwrap();
+    author.commit_all("premier", "Test", "test@localhost").await.unwrap();
+    let branch = author.current_branch().await.unwrap();
+    git2::Repository::init_bare(&remote).unwrap().set_head(&format!("refs/heads/{branch}")).unwrap();
+    let url = remote.to_string_lossy().into_owned();
+    author.add_remote("origin", &url).await.unwrap();
+    author.push(&branch, None).await.unwrap();
+
+    let reader = LocalGit::clone_repo(&url, &b, None).await.unwrap();
+    assert!(b.join("un.agentforge.json").is_file());
+
+    std::fs::write(a.join("deux.agentforge.json"), "{}").unwrap();
+    author.commit_all("second", "Test", "test@localhost").await.unwrap();
+    author.push(&branch, None).await.unwrap();
+    std::fs::write(b.join("un.agentforge.json"), "modifié localement").unwrap();
+
+    reader.update(None).await.unwrap();
+    assert!(b.join("deux.agentforge.json").is_file());
+    assert_eq!(std::fs::read_to_string(b.join("un.agentforge.json")).unwrap(), "{}");
+}

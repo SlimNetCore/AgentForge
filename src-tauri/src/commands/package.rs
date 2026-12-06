@@ -175,6 +175,21 @@ pub async fn package_preview(state: State<'_, AppState>, pipeline_ids: Vec<Strin
     serde_json::to_string_pretty(&pkg).map_err(|e| CommandError::Invalid(e.to_string()))
 }
 
+/// Paquet d'un pipeline destiné à être partagé avec d'autres personnes : sans réglages de la machine, et sans les
+/// mémoires (des agents comme du pipeline), qui peuvent contenir des informations propres à leur auteur.
+/// Renvoie le nom de fichier (sans extension) et le JSON.
+pub(crate) async fn shareable(state: &AppState, pipeline_id: &str) -> CommandResult<(String, String)> {
+    let mut pkg = build_package(state, &[pipeline_id.to_owned()], false).await?;
+    for a in &mut pkg.agents {
+        a.memories.clear();
+    }
+    for p in &mut pkg.pipelines {
+        p.memory.clear();
+    }
+    let name = pkg.pipelines.first().map_or_else(|| "pipeline".to_owned(), |p| slug(&p.pipeline.name));
+    Ok((name, serde_json::to_string_pretty(&pkg).map_err(|e| CommandError::Invalid(e.to_string()))?))
+}
+
 /// Écrit `<dest>/<pipeline>.agentforge.json` ; renvoie le chemin créé.
 #[tauri::command]
 pub async fn package_export(state: State<'_, AppState>, pipeline_ids: Vec<String>, include_env: bool, dest: String) -> CommandResult<Vec<String>> {
@@ -368,6 +383,8 @@ pub async fn import_package(state: &AppState, path: &std::path::Path, report: &m
 pub struct PackageInfo {
     pub file: String,
     pub pipelines: Vec<String>,
+    /// Description du premier pipeline du paquet.
+    pub description: String,
     pub agents: usize,
     pub skills: usize,
     pub exported_at: String,
@@ -380,9 +397,14 @@ pub async fn package_list(dir: String) -> CommandResult<Vec<PackageInfo>> {
     if !root.is_dir() {
         return Ok(Vec::new());
     }
+    Ok(describe(&find_packages(&root)).await)
+}
+
+/// Résumé de chaque fichier qui est bien un paquet AgentForge ; les autres sont ignorés.
+pub(crate) async fn describe(files: &[std::path::PathBuf]) -> Vec<PackageInfo> {
     let mut out = Vec::new();
-    for f in find_packages(&root) {
-        let Ok(text) = tokio::fs::read_to_string(&f).await else { continue };
+    for f in files {
+        let Ok(text) = tokio::fs::read_to_string(f).await else { continue };
         let Ok(pkg) = serde_json::from_str::<Package>(&text) else { continue };
         if pkg.format != FORMAT {
             continue;
@@ -390,10 +412,11 @@ pub async fn package_list(dir: String) -> CommandResult<Vec<PackageInfo>> {
         out.push(PackageInfo {
             file: f.display().to_string(),
             pipelines: pkg.pipelines.iter().map(|p| p.pipeline.name.clone()).collect(),
+            description: pkg.pipelines.first().map(|p| p.pipeline.description.clone()).unwrap_or_default(),
             agents: pkg.agents.len(),
             skills: pkg.skills.len(),
             exported_at: pkg.exported_at,
         });
     }
-    Ok(out)
+    out
 }

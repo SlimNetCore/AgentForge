@@ -51,6 +51,23 @@ impl LocalGit {
         Ok(Self { path: dest_buf })
     }
 
+    /// Remet le clone au niveau du serveur : récupère `origin` et aligne la branche courante dessus.
+    /// Les modifications locales sont abandonnées : à réserver à un clone que l'application gère seule.
+    pub async fn update(&self, token: Option<&str>) -> ConnectorResult<()> {
+        let (p, token) = (self.path.clone(), token.map(str::to_owned));
+        blocking(move || {
+            let repo = Repository::open(&p)?;
+            let branch = repo.head()?.shorthand().unwrap_or("HEAD").to_owned();
+            let mut fo = FetchOptions::new();
+            fo.remote_callbacks(callbacks(token));
+            repo.find_remote("origin")?.fetch(&[] as &[&str], Some(&mut fo), None)?;
+            let target = repo.revparse_single(&format!("refs/remotes/origin/{branch}"))?;
+            repo.reset(&target, git2::ResetType::Hard, None)?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn init(path: &Path) -> ConnectorResult<Self> {
         let p = path.to_owned();
         let p2 = p.clone();

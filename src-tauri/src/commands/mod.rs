@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod deploy;
 pub mod knowledge;
 pub mod lab;
+pub mod library;
 pub mod package;
 pub mod pipelines;
 pub mod secrets;

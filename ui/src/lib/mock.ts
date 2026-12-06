@@ -103,6 +103,7 @@ const db = {
   versions: [] as Version[],
   taskVersions: {} as Record<string, string>,
   memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
+  library: { url: '', synced_at: null as string | null },
   pipelineMemories: [
     { id: 'pm-1', pipeline_id: 'p-1', content: 'La branche principale est protégée : toute modification passe par une MR.', author: 'Alice', task_id: 't-1', created_at: now() },
     { id: 'pm-2', pipeline_id: 'p-1', content: 'Les tests d’intégration exigent Docker démarré.', author: 'QA', task_id: 't-1', created_at: now() },
@@ -364,6 +365,27 @@ Tâche : $ARGUMENTS
     case 'task_version': { const v = db.versions.find((x) => x.id === db.taskVersions[a.taskId as string]); return v ? { version_id: v.id, number: v.number, label: v.label } : null }
     case 'pipeline_current_snapshot': return pipelineSnapshot(a.pipelineId as string)
     case 'pipeline_snapshot': saveVersion('pipeline', a.pipelineId as string, (a.label as string).trim(), pipelineSnapshot(a.pipelineId as string)); return null
+    case 'library_get':
+    case 'library_sync': {
+      if (cmd === 'library_sync') db.library = { url: a.url as string, synced_at: now() }
+      const item = (file: string, name: string, description: string, agents: number, skills: number) => ({ file: `C:/bibliotheque/${file}`, path: file, pipelines: [name], description, agents, skills, exported_at: now(), installed: db.pipelines.some((p) => p.name === name) })
+      return {
+        ...db.library,
+        items: db.library.url
+          ? [
+              item('support/tri-des-tickets.agentforge.json', 'Tri des tickets', 'Classe les tickets entrants, propose une réponse et escalade les cas sensibles.', 3, 1),
+              item('veille-concurrentielle.agentforge.json', 'Veille concurrentielle', 'Parcourt le web chaque semaine et rédige une synthèse.', 2, 0),
+              item('jira-mr.agentforge.json', 'Jira → MR', 'Du ticket à la merge request, avec revue et tests.', 4, 2),
+            ]
+          : [],
+      }
+    }
+    case 'library_install': {
+      const name = (a.file as string).includes('veille') ? 'Veille concurrentielle' : 'Tri des tickets'
+      db.pipelines.push({ id: nid('p'), name, description: '', enabled: true, trigger: { type: 'manual' }, created_at: now() } as Pipeline)
+      return { formats: [], agents_created: ['Trieur', 'Rédacteur'], agents_reused: [], skills_created: [], skills_reused: [], pipelines_created: [name], warnings: [] }
+    }
+    case 'library_publish': return 'jira-mr.agentforge.json'
     case 'pipeline_memory_list': return db.pipelineMemories.filter((x) => x.pipeline_id === a.pipelineId)
     case 'pipeline_memory_add': { const n = { id: nid('pm'), pipeline_id: a.pipelineId as string, content: a.content as string, author: 'Vous', task_id: null as string | null, created_at: now() }; db.pipelineMemories.push(n); return n }
     case 'pipeline_memory_update': { const n = db.pipelineMemories.find((x) => x.id === a.id); if (n) n.content = a.content as string; return null }
