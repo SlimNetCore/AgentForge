@@ -47,7 +47,9 @@ export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromP
     setNode(options.node as NodeConfig)
     setRetries(options.retries)
     setTimeoutSecs(options.timeout_secs)
-  }, [agent, options])
+    // Seul un autre agent réinitialise la saisie : l'activité d'un collègue ailleurs ne doit pas l'effacer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id])
   const meta = NODE_KINDS[node.kind]
   const dirty = name !== agent.name || JSON.stringify(node) !== JSON.stringify(options.node) || retries !== options.retries || timeout !== options.timeout_secs
   const edit = (patch: Partial<NodeConfig>) => {

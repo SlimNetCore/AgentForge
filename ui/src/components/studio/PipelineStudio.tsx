@@ -185,7 +185,8 @@ export function PipelineStudio() {
 
   const reload = useCallback(async () => {
     if (!pipelineId) return setDetail(null)
-    setDetail(await api.pipelineDetail(pipelineId))
+    const next = await api.pipelineDetail(pipelineId)
+    setDetail((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
   }, [pipelineId])
   useEffect(() => {
     setSelection(null)

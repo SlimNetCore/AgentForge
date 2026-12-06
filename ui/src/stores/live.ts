@@ -217,27 +217,54 @@ export function startLiveListener(): Promise<() => void> {
     // (sinon des agents resteraient affichés « en cours »).
     useLiveStore.getState().reset()
     void hydrateLive().catch(() => undefined)
+    // Les modifications des collègues manquées pendant la coupure : tout se relit.
+    changed.add('agent').add('pipeline').add('setting')
+    scheduleChanges()
     useLiveStore.setState((l) => ({ finishedCount: l.finishedCount + 1, approvalTick: l.approvalTick + 1 }))
   })
   const stopPresence = startPresence()
-  // Modifications des collègues : regroupées, pour qu'une rafale (import d'un modèle) ne relise l'état qu'une fois.
+  // Modifications des collègues : une rafale (import d'un modèle) se relit une fois, quand elle se calme (250 ms
+  // sans nouvelle modification, 1,5 s au plus), et jamais deux relectures à la fois.
   const changed = new Set<string>()
   let flush: number | undefined
-  const applyChanges = () => {
+  let firstAt = 0
+  let reading = false
+  let again = false
+  const applyChanges = async (): Promise<void> => {
     flush = undefined
+    if (reading) {
+      again = true
+      return
+    }
+    reading = true
     const entities = [...changed]
     changed.clear()
+    firstAt = 0
     const app = useAppStore.getState()
-    if (entities.some((e) => e === 'agent' || e === 'pipeline' || e === 'other')) void Promise.all([app.refreshAgents(), app.refreshPipelines()]).catch(() => undefined)
-    app.noteChanges(entities)
+    try {
+      if (entities.some((e) => e === 'agent' || e === 'pipeline' || e === 'other')) await Promise.all([app.refreshAgents(), app.refreshPipelines()]).catch(() => undefined)
+      app.noteChanges(entities)
+    } finally {
+      reading = false
+      if (again || changed.size > 0) {
+        again = false
+        void applyChanges()
+      }
+    }
+  }
+  const scheduleChanges = () => {
+    const now = Date.now()
+    firstAt ||= now
+    window.clearTimeout(flush)
+    flush = window.setTimeout(() => void applyChanges(), Math.max(0, Math.min(250, firstAt + 1500 - now)))
   }
   const stopEvents = subscribe((e) => {
     if (e.type === 'changed') {
       if (e.client === CLIENT_ID) return
-      if (e.id) useAppStore.setState((s) => ({ changedBy: { ...s.changedBy, [`${e.entity}:${e.id}`]: e.by } }))
+      if (e.id) useAppStore.setState((s) => ({ changedBy: { ...s.changedBy, [`${e.entity}:${e.id}`]: { by: e.by, version: e.version ?? null } } }))
       if (e.entity === 'agent') clearDrag(e.id)
       changed.add(e.entity)
-      flush ??= window.setTimeout(applyChanges, 150)
+      scheduleChanges()
       return
     }
     useLiveStore.getState().handle(e)

@@ -2,7 +2,7 @@
 //   node --experimental-strip-types ui/checks/merge.check.ts
 import assert from 'node:assert/strict'
 
-import { mergeFields } from '../src/lib/merge.ts'
+import { keepSame, mergeFields } from '../src/lib/merge.ts'
 
 const base = { id: 'a', name: 'Dev', role: 'dev', system_prompt: 'v1', version: 1, updated_at: 't1', pos_x: 0, pos_y: 0 }
 
@@ -41,3 +41,16 @@ const base = { id: 'a', name: 'Dev', role: 'dev', system_prompt: 'v1', version: 
 // Rien de mon côté : je reçois sa version telle quelle.
 assert.deepEqual(mergeFields(base, base, { ...base, name: 'Autre', version: 2 }).merged, { ...base, name: 'Autre', version: 2 })
 console.log('mergeFields : 5 cas vérifiés')
+
+// keepSame : une relecture identique garde les objets déjà affichés (les éditeurs ne se réinitialisent pas pour rien).
+{
+  const a = { id: '1', name: 'A' }
+  const b = { id: '2', name: 'B' }
+  const prev = [a, b]
+  const next = keepSame(prev, [{ id: '1', name: 'A' }, { id: '2', name: 'B2' }])
+  assert.equal(next[0], a)
+  assert.notEqual(next[1], b)
+  assert.equal(keepSame(prev, [{ id: '1', name: 'A' }, { id: '2', name: 'B' }]), prev)
+  assert.equal(keepSame(undefined, 5), 5)
+  console.log('keepSame : vérifié')
+}

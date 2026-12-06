@@ -89,11 +89,15 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
       setDraft(agent)
       return setTheirs(null)
     }
+    // Hors espace d'équipe, personne d'autre n'écrit : la version relue (restauration…) remplace le brouillon.
+    if (!isTeam()) return setDraft(agent)
     // La version affichée vient de changer (mon enregistrement, ou celui d'un collègue) : ce que je n'ai pas
     // touché suit, ma saisie en cours reste.
     const { merged, conflicts } = mergeFields(opened, latestDraft.current, agent)
     setDraft(merged)
-    if (conflicts.length > 0) setTheirs({ fields: conflicts, by: useAppStore.getState().changedBy[`agent:${agent.id}`] ?? 'Quelqu’un' })
+    // Le bandeau n'accuse un collègue que si c'est bien son enregistrement que j'affiche (pas le mien).
+    const note = useAppStore.getState().changedBy[`agent:${agent.id}`]
+    if (conflicts.length > 0 && note?.version === agent.version) setTheirs({ fields: conflicts, by: note.by })
   }, [agent])
   useEffect(() => {
     let cancelled = false
@@ -243,7 +247,7 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
               void run(async () => {
                 // On repart de la version actuelle : l'écrasement est alors un choix, plus un accident.
                 const latest = await api.agentGet(agent.id)
-                await api.agentUpdate({ ...draft, version: latest.version, updated_at: new Date().toISOString() })
+                await api.agentUpdate({ ...mergeFields(base.current, draft, latest).merged, updated_at: new Date().toISOString() })
                 onChanged()
               })
             }

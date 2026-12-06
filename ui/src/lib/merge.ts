@@ -19,3 +19,18 @@ export function mergeFields<T extends object>(base: T, mine: T, theirs: T): { me
   }
   return { merged, conflicts }
 }
+
+/**
+ * Relecture d'une liste : les éléments inchangés gardent leur objet d'avant (même identité), et si rien n'a bougé
+ * la liste elle-même est renvoyée telle quelle. Les composants qui réinitialisent leur saisie quand leur objet
+ * change ne s'en trouvent pas touchés par l'activité d'un collègue sur autre chose.
+ */
+export function keepSame<T>(prev: T, next: T): T {
+  if (!Array.isArray(prev) || !Array.isArray(next)) return next
+  const byId = new Map<unknown, unknown>(prev.map((p) => [(p as { id?: unknown })?.id, p]))
+  const kept = next.map((n) => {
+    const old = byId.get((n as { id?: unknown })?.id)
+    return old !== undefined && same(old, n) ? old : n
+  })
+  return (kept.length === prev.length && kept.every((k, i) => k === prev[i]) ? prev : kept) as T
+}

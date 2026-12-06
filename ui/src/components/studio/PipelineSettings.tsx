@@ -330,7 +330,9 @@ export function TriggerDialog({ pipeline, onSaved }: { pipeline: Pipeline; onSav
       .then(([slack, email]) => setStored({ slack, email }))
       .catch(() => setStored({ slack: false, email: false }))
     void api.triggerStatus(pipeline.id).then(setFailure).catch(() => setFailure(null))
-  }, [open, pipeline])
+    // Pipeline.id seulement : une relecture identique ne doit pas effacer le jeton ou le mot de passe en cours de saisie.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, pipeline.id])
 
   /** Enregistre le jeton ou le mot de passe saisi, s'il y en a un. */
   const storeSecrets = async () => {

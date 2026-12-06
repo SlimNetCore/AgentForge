@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 
 import { api } from '@/lib/api'
+import { keepSame } from '@/lib/merge'
 import type { Agent, Pipeline } from '@/lib/types'
 
 export type View = 'studio' | 'dashboard' | 'monitor' | 'knowledge' | 'assistant' | 'settings'
@@ -26,7 +27,7 @@ interface AppState {
   /** Espace d'équipe : compteur par famille de données (`agent`, `pipeline`, `setting`…), incrémenté quand un collègue en modifie une. */
   changeTick: Record<string, number>
   /** Dernier collègue à avoir modifié un élément, par `famille:identifiant`. */
-  changedBy: Record<string, string>
+  changedBy: Record<string, { by: string; version: number | null }>
   noteChanges: (entities: string[]) => void
   refreshAgents: () => Promise<void>
   refreshPipelines: () => Promise<void>
@@ -50,13 +51,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   changeTick: {},
   changedBy: {},
   noteChanges: (entities) => set((s) => ({ changeTick: { ...s.changeTick, ...Object.fromEntries(entities.map((e) => [e, (s.changeTick[e] ?? 0) + 1])) } })),
-  refreshAgents: async () => set({ agents: await api.agentList() }),
+  refreshAgents: async () => {
+    const agents = await api.agentList()
+    set((s) => ({ agents: keepSame(s.agents, agents) }))
+  },
   refreshPipelines: async () => {
     const pipelines = await api.pipelineList()
     const current = get().pipelineId
-    set({
-      pipelines,
+    set((s) => ({
+      pipelines: keepSame(s.pipelines, pipelines),
       pipelineId: pipelines.some((p) => p.id === current) ? current : (pipelines[0]?.id ?? null),
-    })
+    }))
   },
 }))

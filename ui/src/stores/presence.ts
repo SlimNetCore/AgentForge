@@ -68,6 +68,10 @@ function throttled<A extends unknown[]>(send: (...args: A) => void): (...args: A
   return (...args: A) => {
     const wait = 50 - (Date.now() - last)
     if (wait <= 0) {
+      // Un envoi immédiat remplace tout envoi différé, plus ancien.
+      window.clearTimeout(timer)
+      timer = undefined
+      pending = null
       last = Date.now()
       return send(...args)
     }
@@ -84,8 +88,17 @@ function throttled<A extends unknown[]>(send: (...args: A) => void): (...args: A
 export const sendCursor = throttled((x: number, y: number) => signal({ t: 'cursor', x: Math.round(x), y: Math.round(y) }))
 export const sendDrag = throttled((agent: string, x: number, y: number) => signal({ t: 'drag', agent, x: Math.round(x), y: Math.round(y) }))
 
+const DRAG_EXPIRY_MS = 600
+const dragTimers = new Map<string, number>()
+
 /** L'agent a été enregistré à sa nouvelle place : le glissement en cours n'a plus à être suivi. */
 export function clearDrag(agentId: string | null): void {
+  for (const [id, timer] of dragTimers) {
+    if (agentId === null || id === agentId) {
+      window.clearTimeout(timer)
+      dragTimers.delete(id)
+    }
+  }
   usePresence.setState((s) => {
     if (agentId === null) return Object.keys(s.drags).length ? { drags: {} } : s
     if (!(agentId in s.drags)) return s
@@ -106,7 +119,10 @@ export function startPresence(): () => void {
   return onSignal((raw) => {
     const m = raw as Incoming
     if (m.t === 'ready') sendMine()
-    else if (m.t === 'offline') usePresence.setState({ you: null, peers: [], cursors: {}, drags: {} })
+    else if (m.t === 'offline') {
+      clearDrag(null)
+      usePresence.setState({ you: null, peers: [], cursors: {}, drags: {} })
+    }
     else if (m.t === 'peers')
       usePresence.setState((s) => {
         // Un pointeur ne survit pas au départ de sa personne, ni à son changement de pipeline.
@@ -115,6 +131,11 @@ export function startPresence(): () => void {
         return { you: m.you, peers: m.peers, cursors }
       })
     else if (m.t === 'cursor') usePresence.setState((s) => ({ cursors: { ...s.cursors, [m.conn]: { x: m.x, y: m.y } } }))
-    else if (m.t === 'drag') usePresence.setState((s) => ({ drags: { ...s.drags, [m.agent]: { x: m.x, y: m.y } } }))
+    else if (m.t === 'drag') {
+      usePresence.setState((s) => ({ drags: { ...s.drags, [m.agent]: { x: m.x, y: m.y } } }))
+      // Un glissement qui n'est plus alimenté est terminé (lâché sur place, connexion perdue, échec) : il expire.
+      window.clearTimeout(dragTimers.get(m.agent))
+      dragTimers.set(m.agent, window.setTimeout(() => clearDrag(m.agent), DRAG_EXPIRY_MS))
+    }
   })
 }

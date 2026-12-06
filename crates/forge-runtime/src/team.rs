@@ -41,6 +41,33 @@ const MAX_PER_ADDRESS: usize = 50;
 /// Argon2 réserve une vingtaine de Mo par calcul : on en borne le nombre en parallèle.
 static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const SESSION_RECHECK: Duration = Duration::from_secs(60);
+/// Un lien coupé sans fermeture (veille, Wi-Fi perdu) ne se voit pas : on interroge régulièrement le client, et
+/// sans la moindre trame de sa part pendant `IDLE_LIMIT` il quitte la présence.
+const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(20) };
+const IDLE_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(60) };
+/// Messages de présence admis par seconde et par connexion : pointeur et glissement, annonces.
+const MAX_MOVES_PER_SEC: u32 = 40;
+const MAX_ANNOUNCES_PER_SEC: u32 = 8;
+
+/// Fenêtre d'une seconde : combien de messages une connexion peut encore envoyer.
+struct Window {
+    start: std::time::Instant,
+    count: u32,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self { start: std::time::Instant::now(), count: 0 }
+    }
+
+    fn allow(&mut self, now: std::time::Instant, max: u32) -> bool {
+        if now.duration_since(self.start) >= Duration::from_secs(1) {
+            *self = Self { start: now, count: 0 };
+        }
+        self.count += 1;
+        self.count <= max
+    }
+}
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
@@ -298,6 +325,10 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
     };
     let mut recheck = tokio::time::interval(SESSION_RECHECK);
     recheck.tick().await;
+    let mut beat = tokio::time::interval(PING_EVERY);
+    beat.tick().await;
+    let mut last_heard = std::time::Instant::now();
+    let (mut moves, mut announces) = (Window::new(), Window::new());
     loop {
         tokio::select! {
             event = bus.recv() => match event {
@@ -327,16 +358,25 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                 }
                 Err(RecvError::Closed) => break,
             },
+            _ = beat.tick() => {
+                if last_heard.elapsed() > IDLE_LIMIT { break }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break }
+            }
             _ = recheck.tick() => {
                 match authenticate(&s, &token).await {
                     Ok(c) => can_edit = c.allows(Permission::Edit),
                     Err(e) => return close(socket, close_code(&e)).await,
                 }
             }
-            incoming = socket.recv() => match incoming {
+            incoming = socket.recv() => {
+                last_heard = std::time::Instant::now();
+                match incoming {
                 Some(Ok(Message::Text(t))) => {
                     let message = serde_json::from_str::<ClientMessage>(&t);
                     match &message {
+                        // Au-delà du débit admis, le message est ignoré : la connexion reste ouverte.
+                        Ok(ClientMessage::Presence { .. }) if !announces.allow(last_heard, MAX_ANNOUNCES_PER_SEC) => {}
+                        Ok(ClientMessage::Cursor { .. } | ClientMessage::Drag { .. }) if !moves.allow(last_heard, MAX_MOVES_PER_SEC) => {}
                         Ok(ClientMessage::Presence { view, pipeline, selected }) => {
                             my_pipeline.clone_from(pipeline);
                             s.presence.update(me.1, view.clone(), pipeline.clone(), selected.clone());
@@ -366,7 +406,8 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
-            },
+                }
+            }
         }
     }
 }
@@ -596,6 +637,31 @@ mod tests {
         drop(a);
         let left = next_where(&mut b, &["peers"], count(1)).await;
         assert_eq!(left["peers"][0]["name"], "Amine");
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_link_went_silent_leaves_the_presence() {
+        let (base, rt, _dir) = start(None).await;
+        let sara = member_token(&base, &rt, "sara@exemple.dz", "Sara", "editor").await;
+        let amine = member_token(&base, &rt, "amine@exemple.dz", "Amine", "editor").await;
+        let count = |n: usize| move |v: &Value| v["peers"].as_array().is_some_and(|p| p.len() == n);
+        let mut a = open(&base, &sara).await;
+        let mut b = open(&base, &amine).await;
+        next_where(&mut b, &["peers"], count(2)).await;
+        // Sara ne lit plus rien : elle ne répond donc pas aux interrogations du serveur, sans pour autant fermer.
+        let _silent = &mut a;
+        let left = next_where(&mut b, &["peers"], count(1)).await;
+        assert_eq!(left["peers"][0]["name"], "Amine");
+    }
+
+    #[test]
+    fn a_flood_of_pointer_messages_is_cut_at_the_limit() {
+        let start = std::time::Instant::now();
+        let mut w = Window { start, count: 0 };
+        let allowed = (0..100).filter(|_| w.allow(start, 40)).count();
+        assert_eq!(allowed, 40);
+        // La seconde suivante repart à zéro.
+        assert!(w.allow(start + Duration::from_millis(1100), 40));
     }
 
     #[tokio::test]
