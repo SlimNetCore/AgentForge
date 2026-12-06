@@ -172,6 +172,15 @@ impl Db {
         row.map(|r| r.try_get("mode")).transpose().map_err(Into::into)
     }
 
+    /// Propriétaire de la conversation dont `task_id` est un tour (en cours ou terminé), s'il y en a une.
+    pub async fn assistant_owner_for_task(&self, task_id: &str) -> DbResult<Option<String>> {
+        let row = sqlx::query("SELECT s.owner FROM assistant_sessions s WHERE s.running_task = ?1 OR EXISTS (SELECT 1 FROM assistant_turns t WHERE t.session_id = s.id AND t.task_id = ?1)")
+            .bind(task_id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.map(|r| r.try_get("owner")).transpose().map_err(Into::into)
+    }
+
     /// Note qu'un tour a touché à un élément. Le premier « avant » et le dernier « après » sont conservés ; l'action
     /// (créé ou modifié) vient du premier contact.
     pub async fn assistant_journal_touch(&self, task_id: &str, entity_type: &str, entity_id: &str, label: &str, before: Option<&str>, after: &str) -> DbResult<()> {
@@ -351,6 +360,11 @@ mod tests {
         assert_eq!(db.assistant_session_mode_for_task("t1").await?, None);
         db.assistant_session_set_running(&s.id, Some("t1")).await?;
         assert_eq!(db.assistant_session_mode_for_task("t1").await?.as_deref(), Some("ask"));
+        let sara = db.assistant_session_create("sara", "ollama", "m", "ask").await?;
+        db.assistant_turn_append(&sara.id, "assistant", "fait", Some("t9"), false).await?;
+        assert_eq!(db.assistant_owner_for_task("t9").await?.as_deref(), Some("sara"));
+        assert_eq!(db.assistant_owner_for_task("t1").await?.as_deref(), Some(""));
+        assert_eq!(db.assistant_owner_for_task("inconnue").await?, None);
         Ok(())
     }
 

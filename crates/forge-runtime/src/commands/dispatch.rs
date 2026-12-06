@@ -90,11 +90,25 @@ async fn team_rules(rt: &Runtime, caller: &Caller, cmd: &str, args: &mut Value) 
             return Err(CommandError::Forbidden(format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())));
         }
         // Le propriétaire d'une session est celui qui appelle : il ne se choisit pas dans la requête.
-        _ if cmd.starts_with("assistant_session_") || cmd == "assistant_send" => {
+        _ if cmd.starts_with("assistant_session_") || cmd.starts_with("assistant_turn_") || cmd == "assistant_send" => {
             if !args.is_object() {
                 *args = serde_json::json!({});
             }
             args["owner"] = Value::String(caller.user_id.clone().unwrap_or_default());
+            // En équipe, l'Assistant demande avant de modifier, sauf choix contraire.
+            if cmd == "assistant_session_create" && args.get("mode").is_none_or(Value::is_null) {
+                args["mode"] = Value::String("ask".into());
+            }
+        }
+        // Seul le membre dont l'Assistant travaille répond à ses demandes d'accord.
+        "human_answer" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+            if let Some(request) = rt.human.pending().into_iter().find(|r| r.id == id)
+                && let Some(owner) = rt.db.assistant_owner_for_task(&request.task_id).await?
+                && owner != caller.user_id.clone().unwrap_or_default()
+            {
+                return Err(CommandError::Forbidden("cette demande appartient à la conversation d'un autre membre".into()));
+            }
         }
         "pipeline_create" => {
             if let Some(trigger) = args.get_mut("trigger") {

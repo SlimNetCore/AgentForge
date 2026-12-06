@@ -17,10 +17,33 @@ pub struct ImportedTurn {
     pub error: bool,
 }
 
+/// Un tour, avec le nombre de changements qu'il a faits à la plateforme (pour proposer de les annuler).
+#[derive(Serialize)]
+pub struct TurnView {
+    #[serde(flatten)]
+    pub turn: AssistantTurn,
+    pub changes: i64,
+}
+
 #[derive(Serialize)]
 pub struct SessionWithTurns {
     pub session: AssistantSession,
-    pub turns: Vec<AssistantTurn>,
+    pub turns: Vec<TurnView>,
+}
+
+/// Un changement fait par un tour, tel que montré avant de l'annuler.
+#[derive(Serialize)]
+pub struct ChangeView {
+    pub label: String,
+    pub action: String,
+    pub entity_type: String,
+}
+
+/// Résultat d'un retour en arrière : ce qui a été annulé, et ce qui a été laissé (avec la raison).
+#[derive(Serialize)]
+pub struct UndoReport {
+    pub undone: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 /// Les messages sont rendus au modèle sous forme de conversation : les 24 derniers tours qui ne sont pas des
@@ -87,6 +110,9 @@ pub async fn assistant_session_list(state: &Runtime, owner: Option<String>) -> C
 pub async fn assistant_session_get(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<SessionWithTurns> {
     let session = release_if_dead(state, state.db.assistant_session_get(&session_id, &owner_of(owner)).await?).await?;
     let turns = state.db.assistant_turns(&session.id).await?;
+    let tasks: Vec<String> = turns.iter().filter_map(|t| t.task_id.clone()).collect();
+    let counts = state.db.assistant_journal_counts(&tasks).await?;
+    let turns = turns.into_iter().map(|turn| TurnView { changes: turn.task_id.as_ref().and_then(|t| counts.get(t)).copied().unwrap_or(0), turn }).collect();
     Ok(SessionWithTurns { session, turns })
 }
 
@@ -110,6 +136,94 @@ pub async fn assistant_session_update(state: &Runtime, session_id: String, title
     let mode = mode.as_deref().map(valid_mode).transpose()?;
     state.db.assistant_session_update(&session_id, &owner, title.as_deref().map(str::trim), provider.as_deref(), model.as_deref().map(str::trim), mode).await?;
     Ok(state.db.assistant_session_get(&session_id, &owner).await?)
+}
+
+/// Le tour `turn_id` de la conversation (du propriétaire), avec l'identifiant de sa tâche.
+async fn turn_task(state: &Runtime, session_id: &str, turn_id: &str, owner: &str) -> CommandResult<(AssistantSession, AssistantTurn, String)> {
+    let session = state.db.assistant_session_get(session_id, owner).await?;
+    let turn = state.db.assistant_turns(&session.id).await?.into_iter().find(|t| t.id == turn_id).ok_or_else(|| CommandError::Invalid("tour introuvable".into()))?;
+    let task = turn.task_id.clone().ok_or_else(|| CommandError::Invalid("ce tour n'a rien modifié".into()))?;
+    Ok((session, turn, task))
+}
+
+pub async fn assistant_turn_changes(state: &Runtime, session_id: String, turn_id: String, owner: Option<String>) -> CommandResult<Vec<ChangeView>> {
+    let (_, _, task) = turn_task(state, &session_id, &turn_id, &owner_of(owner)).await?;
+    Ok(state.db.assistant_journal(&task).await?.into_iter().map(|c| ChangeView { label: c.label, action: c.action, entity_type: c.entity_type }).collect())
+}
+
+/// Remet la plateforme dans l'état d'avant le tour : supprime ce qu'il a créé, restaure ce qu'il a modifié. Rien de
+/// ce qu'un autre a changé depuis n'est écrasé : l'élément est laissé tel quel et signalé.
+pub async fn assistant_turn_undo(state: &Runtime, session_id: String, turn_id: String, owner: Option<String>) -> CommandResult<UndoReport> {
+    let (session, turn, task) = turn_task(state, &session_id, &turn_id, &owner_of(owner)).await?;
+    if turn.undone {
+        return Err(CommandError::Invalid("ce tour est déjà annulé".into()));
+    }
+    if session.running_task.as_deref() == Some(task.as_str()) {
+        return Err(CommandError::Invalid("l'Assistant travaille encore : attendez la fin du tour".into()));
+    }
+    let journal = state.db.assistant_journal(&task).await?;
+    let (mut undone, mut skipped) = (Vec::new(), Vec::new());
+    // Pipelines d'abord (ils contiennent les agents), puis agents, puis skills ; du plus récent au plus ancien.
+    for kind in ["pipeline", "agent", "skill"] {
+        for c in journal.iter().rev().filter(|c| c.entity_type == kind) {
+            match undo_one(state, c).await {
+                Ok(()) => undone.push(c.label.clone()),
+                Err(reason) => skipped.push(format!("{} : {reason}", c.label)),
+            }
+            state.bus.publish(forge_orchestrator::events::BusEvent::Changed { entity: kind.to_owned(), id: Some(c.entity_id.clone()), by: "Assistant".into(), client: None, version: None });
+        }
+    }
+    // Si rien n'a pu être annulé, le tour reste annulable (quand ce que les autres ont changé aura bougé).
+    if !undone.is_empty() || skipped.is_empty() {
+        state.db.assistant_turn_mark_undone(&session.id, &task).await?;
+    }
+    Ok(UndoReport { undone, skipped })
+}
+
+/// Annule un changement ; `Err(raison)` quand il faut le laisser.
+async fn undo_one(state: &Runtime, c: &forge_db::assistant::AssistantChange) -> Result<(), String> {
+    let db = &state.db;
+    let gone = || "déjà supprimé".to_owned();
+    let changed = || "modifié depuis par quelqu'un d'autre".to_owned();
+    let failed = |e: forge_db::DbError| e.to_string();
+    match (c.entity_type.as_str(), c.action.as_str()) {
+        ("pipeline", "created") => {
+            let now = db.pipeline_snapshot(&c.entity_id).await.map_err(|_| gone())?;
+            if serde_json::to_string(&now).map_err(|e| e.to_string())? != c.after {
+                return Err(changed());
+            }
+            db.delete_pipeline(&c.entity_id).await.map_err(failed)
+        }
+        ("pipeline", _) => {
+            let now = db.pipeline_snapshot(&c.entity_id).await.map_err(|_| gone())?;
+            if serde_json::to_string(&now).map_err(|e| e.to_string())? != c.after {
+                return Err(changed());
+            }
+            let before: forge_db::snapshots::PipelineSnapshot = serde_json::from_str(c.before.as_deref().unwrap_or_default()).map_err(|e| e.to_string())?;
+            db.restore_pipeline_snapshot(&c.entity_id, &before).await.map(|_| ()).map_err(failed)
+        }
+        ("agent", "created") => {
+            let agent = db.get_agent(&c.entity_id).await.map_err(|_| gone())?;
+            if agent.version.to_string() != c.after {
+                return Err(changed());
+            }
+            // Un collègue l'a mis dans un pipeline depuis : on ne le retire pas de son pipeline.
+            for p in db.list_pipelines().await.map_err(failed)? {
+                if db.list_pipeline_agents(&p.id).await.map_err(failed)?.contains(&c.entity_id) {
+                    return Err(format!("utilisé dans le pipeline « {} »", p.name));
+                }
+            }
+            db.delete_agent(&c.entity_id).await.map_err(failed)
+        }
+        ("skill", "created") => {
+            let skill = db.get_skill(&c.entity_id).await.map_err(|_| gone())?;
+            if serde_json::to_string(&skill).map_err(|e| e.to_string())? != c.after {
+                return Err(changed());
+            }
+            db.delete_skill(&c.entity_id).await.map_err(failed)
+        }
+        _ => Err("type de changement non pris en charge".into()),
+    }
 }
 
 pub async fn assistant_session_delete(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<()> {
@@ -376,6 +490,183 @@ mod tests {
         assert!(dispatch(&rt, &viewer, "assistant_session_list", Value::Null, None).await.is_ok());
         let r = dispatch(&rt, &viewer, "assistant_send", json!({ "sessionId": "x", "message": "m" }), None).await;
         assert!(matches!(r, Err(CommandError::Forbidden(_))));
+        Ok(())
+    }
+
+    // --- Modes, retour en arrière ---
+
+    async fn new_agent(rt: &Runtime, name: &str) -> anyhow::Result<forge_core::models::Agent> {
+        Ok(rt.db.create_agent(&forge_core::models::Agent { version: 1, id: String::new(), name: name.into(), role: "r".into(), system_prompt: "x".into(), provider: LlmProvider::Gemini, model: "m".into(), temperature: 0.2, max_iterations: 5, pos_x: 0.0, pos_y: 0.0, created_at: chrono::Utc::now(), updated_at: chrono::Utc::now() }).await?)
+    }
+
+    async fn new_pipeline(rt: &Runtime, name: &str) -> anyhow::Result<forge_core::models::Pipeline> {
+        Ok(rt.db.create_pipeline(&forge_core::models::Pipeline { version: 1, id: String::new(), name: name.into(), description: String::new(), enabled: true, trigger: json!({"type": "manual"}), created_at: chrono::Utc::now() }).await?)
+    }
+
+    async fn snap(rt: &Runtime, pipeline_id: &str) -> anyhow::Result<String> {
+        Ok(serde_json::to_string(&rt.db.pipeline_snapshot(pipeline_id).await?)?)
+    }
+
+    /// Un tour terminé de la conversation, lié à la tâche `task`.
+    async fn finished_turn(rt: &Runtime, session: &str, task: &str) -> anyhow::Result<String> {
+        Ok(rt.db.assistant_turn_append(session, "assistant", "fait", Some(task), false).await?.id)
+    }
+
+    #[tokio::test]
+    async fn the_mode_is_validated_and_defaults_by_where_you_are() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = member("sara", Role::Editor);
+        // En équipe : on demande avant de modifier, sauf choix contraire.
+        let s = dispatch(&rt, &sara, "assistant_session_create", json!({ "provider": "gemini", "model": "m" }), None).await?;
+        assert_eq!(s["mode"], "ask");
+        let s = dispatch(&rt, &sara, "assistant_session_create", json!({ "provider": "gemini", "model": "m", "mode": "plan" }), None).await?;
+        assert_eq!(s["mode"], "plan");
+        // En local : il agit seul.
+        let local = Caller::local();
+        let s = dispatch(&rt, &local, "assistant_session_create", json!({ "provider": "gemini", "model": "m" }), None).await?;
+        assert_eq!(s["mode"], "auto");
+        let r = dispatch(&rt, &local, "assistant_session_create", json!({ "provider": "gemini", "model": "m", "mode": "yolo" }), None).await;
+        assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+        let id = s["id"].as_str().unwrap_or_default();
+        let s = dispatch(&rt, &local, "assistant_session_update", json!({ "sessionId": id, "mode": "plan" }), None).await?;
+        assert_eq!(s["mode"], "plan");
+        let r = dispatch(&rt, &local, "assistant_session_update", json!({ "sessionId": id, "mode": "x" }), None).await;
+        assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undo_removes_what_the_turn_created() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (p, a) = (new_pipeline(&rt, "P").await?, new_agent(&rt, "A").await?);
+        rt.db.add_pipeline_agent(&p.id, &a.id).await?;
+        let k = rt.db.create_skill(&forge_core::models::Skill { id: String::new(), name: "K".into(), description: "d".into(), content: "c".into(), origin: forge_core::models::SkillOrigin::Static, status: forge_core::models::SkillStatus::Approved, agent_id: None, created_at: chrono::Utc::now() }).await?;
+        rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » créé", None, &snap(&rt, &p.id).await?).await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &rt.db.get_agent(&a.id).await?.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "skill", &k.id, "Skill « K » créé", None, &serde_json::to_string(&k)?).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+
+        let got = dispatch(&rt, &local, "assistant_session_get", json!({ "sessionId": sid }), None).await?;
+        assert_eq!((got["turns"][0]["changes"].as_i64(), got["turns"][0]["undone"].as_bool()), (Some(3), Some(false)));
+        let listed = dispatch(&rt, &local, "assistant_turn_changes", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!(listed.as_array().map(Vec::len), Some(3));
+
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!((report["undone"].as_array().map(Vec::len), report["skipped"].as_array().map(Vec::len)), (Some(3), Some(0)), "{report}");
+        assert!(rt.db.list_pipelines().await?.is_empty() && rt.db.list_agents().await?.is_empty() && rt.db.list_skills().await?.is_empty());
+        let got = dispatch(&rt, &local, "assistant_session_get", json!({ "sessionId": sid }), None).await?;
+        assert_eq!(got["turns"][0]["undone"].as_bool(), Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undoing_twice_is_refused() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let a = new_agent(&rt, "A").await?;
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        // Entre-temps quelqu'un recrée un agent de même nom : un second retour ne doit rien toucher.
+        let again = new_agent(&rt, "A").await?;
+        let r = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await;
+        assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+        assert!(rt.db.get_agent(&again.id).await.is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undo_restores_a_modified_pipeline() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (p, a) = (new_pipeline(&rt, "P").await?, new_agent(&rt, "A").await?);
+        let before = snap(&rt, &p.id).await?;
+        rt.db.add_pipeline_agent(&p.id, &a.id).await?;
+        rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » modifié", Some(&before), &snap(&rt, &p.id).await?).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!(report["undone"].as_array().map(Vec::len), Some(1), "{report}");
+        assert!(rt.db.list_pipeline_agents(&p.id).await?.is_empty(), "l'agent n'est plus dans le pipeline");
+        assert!(rt.db.get_agent(&a.id).await.is_ok(), "l'agent, qui existait avant, reste");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undo_skips_what_someone_changed_since() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        // Un agent créé par le tour, puis modifié par un collègue ; un pipeline créé, puis complété par un collègue.
+        let mut a = new_agent(&rt, "A").await?;
+        let (p, other) = (new_pipeline(&rt, "P").await?, new_agent(&rt, "Collègue").await?);
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        rt.db.assistant_journal_touch("t1", "pipeline", &p.id, "Pipeline « P » créé", None, &snap(&rt, &p.id).await?).await?;
+        a.role = "modifié par un collègue".into();
+        rt.db.update_agent(&a).await?;
+        rt.db.add_pipeline_agent(&p.id, &other.id).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!((report["undone"].as_array().map(Vec::len), report["skipped"].as_array().map(Vec::len)), (Some(0), Some(2)), "{report}");
+        assert_eq!(rt.db.get_agent(&a.id).await?.role, "modifié par un collègue");
+        assert_eq!(rt.db.list_pipeline_agents(&p.id).await?, vec![other.id.clone()]);
+        // Rien n'a pu être annulé : le tour reste annulable plus tard.
+        let got = dispatch(&rt, &local, "assistant_session_get", json!({ "sessionId": sid }), None).await?;
+        assert_eq!(got["turns"][0]["undone"].as_bool(), Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_created_agent_that_a_colleague_put_in_a_pipeline_is_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let local = Caller::local();
+        let sid = session_of(&rt, &local).await?;
+        let (a, theirs) = (new_agent(&rt, "A").await?, new_pipeline(&rt, "Le leur").await?);
+        rt.db.assistant_journal_touch("t1", "agent", &a.id, "Agent « A » créé", None, &a.version.to_string()).await?;
+        rt.db.add_pipeline_agent(&theirs.id, &a.id).await?;
+        let turn = finished_turn(&rt, &sid, "t1").await?;
+        let report = dispatch(&rt, &local, "assistant_turn_undo", json!({ "sessionId": sid, "turnId": turn }), None).await?;
+        assert_eq!(report["skipped"].as_array().map(Vec::len), Some(1), "{report}");
+        assert!(rt.db.get_agent(&a.id).await.is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_member_cannot_answer_or_undo_another_members_turn() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member("sara", Role::Editor), member("amine", Role::Editor));
+        let sid = session_of(&rt, &sara).await?;
+        rt.db.assistant_session_set_running(&sid, Some("t1")).await?;
+        // Une demande d'accord du tour de Sara est en attente.
+        let gate = rt.human.clone();
+        let asking = tokio::spawn(async move { gate.ask("t1", "platform-assistant", "confirmation", "L'Assistant veut : créer", "{}").await });
+        let id = loop {
+            if let Some(r) = rt.human.pending().first() {
+                break r.id.clone();
+            }
+            tokio::task::yield_now().await;
+        };
+        let r = dispatch(&rt, &amine, "human_answer", json!({ "id": id, "answer": "approve" }), None).await;
+        assert!(matches!(r, Err(CommandError::Forbidden(_))), "{r:?}");
+        assert_eq!(rt.human.pending().len(), 1, "la demande attend toujours");
+        assert_eq!(dispatch(&rt, &sara, "human_answer", json!({ "id": id, "answer": "approve" }), None).await?, json!(true));
+        assert_eq!(asking.await?, Ok("approve".to_owned()));
+        // Retour en arrière et liste des changements : propres au propriétaire.
+        let turn = finished_turn(&rt, &sid, "t2").await?;
+        for cmd in ["assistant_turn_undo", "assistant_turn_changes"] {
+            let r = dispatch(&rt, &amine, cmd, json!({ "sessionId": sid, "turnId": turn, "owner": "sara" }), None).await;
+            assert!(matches!(r, Err(CommandError::Db(forge_db::DbError::NotFound { .. }))), "{cmd}: {r:?}");
+        }
         Ok(())
     }
 }

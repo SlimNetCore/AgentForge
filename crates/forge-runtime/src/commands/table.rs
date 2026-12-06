@@ -123,6 +123,8 @@ commands! {
     Read state assistant::assistant_session_get(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_create(provider: forge_core::models::LlmProvider, model: String, mode: Option<String>, owner: Option<String>);
     Edit state assistant::assistant_session_update(session_id: String, title: Option<String>, provider: Option<forge_core::models::LlmProvider>, model: Option<String>, mode: Option<String>, owner: Option<String>);
+    Read state assistant::assistant_turn_changes(session_id: String, turn_id: String, owner: Option<String>);
+    Edit state assistant::assistant_turn_undo(session_id: String, turn_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_delete(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_import(provider: forge_core::models::LlmProvider, model: String, title: String, turns: Vec<assistant::ImportedTurn>, owner: Option<String>);
     Edit state assistant::assistant_send(session_id: String, message: String, owner: Option<String>);
