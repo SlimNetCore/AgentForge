@@ -182,7 +182,8 @@ fn changed_id(entity: &str, args: &Value) -> Option<String> {
 /// Exécute une commande pour `caller`. `sink` reçoit les événements des commandes en flux. Sur un espace d'équipe,
 /// une écriture réussie est annoncée aux autres membres (type, identifiant, auteur ; jamais le contenu).
 pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sink: Option<Sink>) -> CommandResult<Value> {
-    let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin));
+    // Les conversations de l'Assistant ne regardent pas les collègues : rien n'est annoncé pour elles.
+    let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin)) && !cmd.starts_with("assistant_");
     let entity = changed_entity(cmd);
     let known_id = if writes { changed_id(entity, &args) } else { None };
     let result = execute(rt, caller, cmd, args, sink).await?;

@@ -11,6 +11,7 @@ import { api, errorMessage, type AssistantSession, type AssistantTurn } from '@/
 import { PROVIDERS } from '@/lib/providers'
 import type { AgentStep, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
+import { useAssistantQueue } from '@/stores/assistantQueue'
 import { useLiveStore } from '@/stores/live'
 
 import { ActionCard } from './ActionCard'
@@ -110,7 +111,7 @@ export function AssistantView() {
   const [session, setSession] = useState<AssistantSession | null>(null)
   const [turns, setTurns] = useState<AssistantTurn[]>([])
   const [text, setText] = useState('')
-  const [queue, setQueue] = useState<string[]>([])
+  const queueStore = useAssistantQueue()
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
@@ -119,6 +120,7 @@ export function AssistantView() {
   const streams = useLiveStore((s) => s.streams)
   const bottom = useRef<HTMLDivElement>(null)
 
+  const queue = queueStore.queues[session?.id ?? ''] ?? []
   const runningTask = session?.running_task ?? null
   const busy = runningTask !== null
   const provider = session?.provider ?? prefs.provider
@@ -149,7 +151,6 @@ export function AssistantView() {
       const got = await api.assistantSessionGet(id)
       setSession(got.session)
       setTurns(got.turns)
-      setQueue([])
       setPrefs((cur) => {
         const next = { ...cur, active: id }
         savePrefs(next)
@@ -163,7 +164,8 @@ export function AssistantView() {
   useEffect(() => {
     void (async () => {
       try {
-        await importLegacyConversation()
+        // Un échec de l'import ne doit pas cacher les conversations déjà enregistrées.
+        await importLegacyConversation().catch((e) => setError(errorMessage(e)))
         const list = await api.assistantSessionList()
         setSessions(list)
         const wanted = list.find((s) => s.id === loadPrefs().active) ?? list[0]
@@ -240,7 +242,7 @@ export function AssistantView() {
     if (!message || !model) return
     if (override === undefined) setText('')
     // Un tour est en cours : le message attend son tour.
-    if (busy || sending) return setQueue((q) => [...q, message])
+    if (busy || sending) return queueStore.push(session?.id ?? '', message)
     setError(null)
     setSending(true)
     try {
@@ -257,7 +259,9 @@ export function AssistantView() {
       void refreshList()
     } catch (e) {
       setError(errorMessage(e))
-      if (override === undefined) setText(message)
+      // Le message n'est pas perdu : il revient dans la zone de saisie.
+      setText((t) => (t.trim() ? `${t}
+${message}` : message))
     } finally {
       setSending(false)
     }
@@ -266,11 +270,10 @@ export function AssistantView() {
   // Le tour est fini : on envoie le premier message mis en file.
   useEffect(() => {
     if (!ready || busy || sending || queue.length === 0) return
-    const [next, ...others] = queue
-    setQueue(others)
-    void send(next)
+    const next = queueStore.shift(session?.id ?? '')
+    if (next !== undefined) void send(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, busy, sending, queue])
+  }, [ready, busy, sending, queue.length, session?.id])
 
   const changeModel = async (patch: { provider?: LlmProvider; model?: string }) => {
     patchPrefs(patch)
@@ -285,7 +288,6 @@ export function AssistantView() {
   const startNew = () => {
     setSession(null)
     setTurns([])
-    setQueue([])
     setError(null)
     patchPrefs({ active: null })
   }
@@ -392,7 +394,7 @@ export function AssistantView() {
                     </div>
                   )}
                   <div>
-                    <Button size="xs" variant="destructive" onClick={() => runningTask && void api.taskCancel(runningTask)}>
+                    <Button size="xs" variant="destructive" onClick={() => runningTask && void api.taskCancel(runningTask).catch((e) => setError(errorMessage(e)))}>
                       <Square className="size-3" /> Arrêter
                     </Button>
                   </div>
@@ -406,7 +408,7 @@ export function AssistantView() {
                 </span>
                 <div className="min-w-0 flex-1 text-sm">
                   <div className="whitespace-pre-wrap">{q}</div>
-                  <button type="button" className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => setQueue((l) => l.filter((_, j) => j !== i))}>
+                  <button type="button" className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => queueStore.remove(session?.id ?? '', i)}>
                     <X className="size-3" /> En file d’attente — retirer
                   </button>
                 </div>

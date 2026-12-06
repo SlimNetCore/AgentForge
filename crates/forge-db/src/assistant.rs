@@ -121,25 +121,39 @@ impl Db {
         Ok(())
     }
 
+    /// Libère la session seulement si `task_id` est encore son tour en cours : la fin d'un ancien tour ne doit pas
+    /// effacer le suivant.
+    pub async fn assistant_session_clear_running(&self, id: &str, task_id: &str) -> DbResult<()> {
+        sqlx::query("UPDATE assistant_sessions SET running_task = NULL WHERE id = ? AND running_task = ?").bind(id).bind(task_id).execute(self.pool()).await?;
+        Ok(())
+    }
+
     /// Ajoute un tour à la suite des autres. Usage interne (le propriétaire a déjà été vérifié).
+    ///
+    /// Une seule instruction (le numéro est calculé dans l'insertion, sans lecture préalable qui pourrait se faire
+    /// dépasser par une autre écriture). Pour une réponse déjà enregistrée pour cette tâche, renvoie le tour existant.
     pub async fn assistant_turn_append(&self, session_id: &str, role: &str, content: &str, task_id: Option<&str>, error: bool) -> DbResult<AssistantTurn> {
         let (id, now) = (new_id(), Utc::now());
-        let mut tx = self.pool().begin().await?;
-        let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM assistant_turns WHERE session_id = ?").bind(session_id).fetch_one(&mut *tx).await?;
-        sqlx::query("INSERT INTO assistant_turns (id, session_id, seq, role, content, task_id, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(&id)
-            .bind(session_id)
-            .bind(seq)
-            .bind(role)
-            .bind(content)
-            .bind(task_id)
-            .bind(error)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE assistant_sessions SET updated_at = ? WHERE id = ?").bind(now).bind(session_id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        let row = sqlx::query("SELECT * FROM assistant_turns WHERE id = ?").bind(&id).fetch_one(self.pool()).await?;
+        sqlx::query(
+            "INSERT INTO assistant_turns (id, session_id, seq, role, content, task_id, error, created_at)
+             SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ? FROM assistant_turns WHERE session_id = ?
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&id)
+        .bind(session_id)
+        .bind(role)
+        .bind(content)
+        .bind(task_id)
+        .bind(error)
+        .bind(now)
+        .bind(session_id)
+        .execute(self.pool())
+        .await?;
+        sqlx::query("UPDATE assistant_sessions SET updated_at = ? WHERE id = ?").bind(now).bind(session_id).execute(self.pool()).await?;
+        let row = match task_id {
+            Some(task) => sqlx::query("SELECT * FROM assistant_turns WHERE task_id = ?").bind(task).fetch_one(self.pool()).await?,
+            None => sqlx::query("SELECT * FROM assistant_turns WHERE id = ?").bind(&id).fetch_one(self.pool()).await?,
+        };
         turn_row(&row)
     }
 
@@ -182,6 +196,51 @@ mod tests {
         assert!(db.assistant_session_get(&s.id, "").await?.updated_at >= s.updated_at);
         db.assistant_session_delete(&s.id, "").await?;
         assert!(db.assistant_turns(&s.id).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn appending_the_same_task_twice_keeps_one_turn() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let first = db.assistant_turn_append(&s.id, "assistant", "réponse", Some("t1"), false).await?;
+        let again = db.assistant_turn_append(&s.id, "assistant", "réponse bis", Some("t1"), true).await?;
+        assert_eq!(first.id, again.id, "le second ajout renvoie le tour déjà enregistré");
+        assert_eq!(db.assistant_turns(&s.id).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_appends_get_distinct_numbers() -> crate::DbResult<()> {
+        let path = std::env::temp_dir().join(format!("agentforge-assistant-{}.db", crate::new_id()));
+        let db = Db::open(&path).await?;
+        let s = db.assistant_session_create("", "ollama", "m").await?;
+        let handles: Vec<_> = (0..20)
+            .map(|i| {
+                let (db, id) = (db.clone(), s.id.clone());
+                tokio::spawn(async move { db.assistant_turn_append(&id, "user", &format!("m{i}"), None, false).await })
+            })
+            .collect();
+        for h in handles {
+            h.await.map_err(|e| DbError::NotFound { entity: "join", id: e.to_string() })??;
+        }
+        let mut seqs: Vec<i64> = db.assistant_turns(&s.id).await?.iter().map(|t| t.seq).collect();
+        seqs.sort_unstable();
+        assert_eq!(seqs, (1..=20).collect::<Vec<i64>>());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_finished_turn_does_not_release_a_newer_one() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("", "ollama", "m").await?;
+        db.assistant_session_set_running(&s.id, Some("nouveau")).await?;
+        db.assistant_session_clear_running(&s.id, "ancien").await?;
+        assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task.as_deref(), Some("nouveau"));
+        db.assistant_session_clear_running(&s.id, "nouveau").await?;
+        assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task, None);
         Ok(())
     }
 

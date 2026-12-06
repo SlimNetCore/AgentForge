@@ -22,4 +22,7 @@ CREATE TABLE assistant_turns (
     error      INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
-CREATE INDEX idx_assistant_turns_session ON assistant_turns(session_id, seq);
+-- Un numéro par tour dans une session, et une seule réponse par tâche (le serveur et une relecture qui répare
+-- une tâche interrompue peuvent toutes deux tenter de l'enregistrer).
+CREATE UNIQUE INDEX idx_assistant_turns_session ON assistant_turns(session_id, seq);
+CREATE UNIQUE INDEX idx_assistant_turns_task ON assistant_turns(task_id) WHERE task_id IS NOT NULL;

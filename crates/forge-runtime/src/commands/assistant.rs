@@ -60,12 +60,32 @@ fn owner_of(owner: Option<String>) -> String {
     owner.unwrap_or_default()
 }
 
+/// Une session dont le tour est « en cours » alors que sa tâche est finie (application fermée en plein tour,
+/// écriture ratée…) est réparée : la réponse (ou l'interruption) est enregistrée et la session libérée. Sans cela,
+/// la conversation resterait « en cours » indéfiniment.
+async fn release_if_dead(state: &Runtime, mut session: AssistantSession) -> CommandResult<AssistantSession> {
+    let Some(task_id) = session.running_task.clone() else { return Ok(session) };
+    let task = state.db.get_task(&task_id).await.ok();
+    if task.as_ref().is_some_and(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Running)) {
+        return Ok(session);
+    }
+    let (content, error) = task.as_ref().map_or_else(|| ("Interrompu.".to_owned(), true), task_answer);
+    state.db.assistant_turn_append(&session.id, "assistant", &content, Some(&task_id), error).await?;
+    state.db.assistant_session_clear_running(&session.id, &task_id).await?;
+    session.running_task = None;
+    Ok(session)
+}
+
 pub async fn assistant_session_list(state: &Runtime, owner: Option<String>) -> CommandResult<Vec<AssistantSession>> {
-    Ok(state.db.assistant_session_list(&owner_of(owner)).await?)
+    let mut sessions = Vec::new();
+    for s in state.db.assistant_session_list(&owner_of(owner)).await? {
+        sessions.push(release_if_dead(state, s).await?);
+    }
+    Ok(sessions)
 }
 
 pub async fn assistant_session_get(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<SessionWithTurns> {
-    let session = state.db.assistant_session_get(&session_id, &owner_of(owner)).await?;
+    let session = release_if_dead(state, state.db.assistant_session_get(&session_id, &owner_of(owner)).await?).await?;
     let turns = state.db.assistant_turns(&session.id).await?;
     Ok(SessionWithTurns { session, turns })
 }
@@ -82,7 +102,13 @@ pub async fn assistant_session_update(state: &Runtime, session_id: String, title
 }
 
 pub async fn assistant_session_delete(state: &Runtime, session_id: String, owner: Option<String>) -> CommandResult<()> {
-    Ok(state.db.assistant_session_delete(&session_id, &owner_of(owner)).await?)
+    let owner = owner_of(owner);
+    // Supprimer la conversation arrête l'Assistant : sinon il continuerait à modifier agents et pipelines sans
+    // que plus rien ne permette de l'arrêter.
+    if let Some(task) = state.db.assistant_session_get(&session_id, &owner).await?.running_task {
+        state.orchestrator.cancel(&task);
+    }
+    Ok(state.db.assistant_session_delete(&session_id, &owner).await?)
 }
 
 pub async fn assistant_session_import(state: &Runtime, provider: LlmProvider, model: String, title: String, turns: Vec<ImportedTurn>, owner: Option<String>) -> CommandResult<AssistantSession> {
@@ -148,10 +174,17 @@ pub async fn assistant_send(state: &Runtime, session_id: String, message: String
             Ok(t) => task_answer(&t),
             Err(_) => ("Échec.".to_owned(), true),
         };
-        if let Err(e) = db.assistant_turn_append(&session_id, "assistant", &content, Some(&to_run.id), error).await {
-            tracing::error!(task = %to_run.id, error = %e, "assistant answer not saved");
+        // Base momentanément occupée : on réessaie. Si tout échoue, la session sera réparée à sa prochaine lecture.
+        for attempt in 1..=3 {
+            match db.assistant_turn_append(&session_id, "assistant", &content, Some(&to_run.id), error).await {
+                Ok(_) => break,
+                Err(e) => {
+                    tracing::error!(task = %to_run.id, attempt, error = %e, "assistant answer not saved");
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+            }
         }
-        if let Err(e) = db.assistant_session_set_running(&session_id, None).await {
+        if let Err(e) = db.assistant_session_clear_running(&session_id, &to_run.id).await {
             tracing::error!(task = %to_run.id, error = %e, "assistant session not released");
         }
     });
@@ -283,6 +316,44 @@ mod tests {
         assert_eq!(got["turns"][2]["error"], true);
         let list = dispatch(&rt, &local, "assistant_session_list", Value::Null, None).await?;
         assert_eq!(list.as_array().map(Vec::len), Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_session_stuck_on_a_dead_task_is_released_with_an_error_turn() -> anyhow::Result<()> {
+        use forge_core::models::TaskStatus;
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let sara = member("sara", Role::Editor);
+        let id = session_of(&rt, &sara).await?;
+        // L'application s'est arrêtée en plein tour : la tâche a été marquée en échec au redémarrage.
+        let dead = rt.db.create_task(&forge_core::models::Task { id: String::new(), pipeline_id: None, agent_id: None, title: "Assistant".into(), external_ref: None, status: TaskStatus::Pending, input: json!({ "input": "x" }), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None }).await?;
+        rt.db.finish_task(&dead.id, TaskStatus::Failed, None, Some("Interrompue par l'arrêt de l'application.")).await?;
+        rt.db.assistant_session_set_running(&id, Some(&dead.id)).await?;
+        let list = dispatch(&rt, &sara, "assistant_session_list", Value::Null, None).await?;
+        assert_eq!(list[0]["running_task"], Value::Null, "la liste ne montre plus « en cours »");
+        let got = dispatch(&rt, &sara, "assistant_session_get", json!({ "sessionId": id }), None).await?;
+        assert_eq!(got["session"]["running_task"], Value::Null);
+        assert_eq!(got["turns"].as_array().map(Vec::len), Some(1));
+        assert_eq!((got["turns"][0]["role"].as_str(), got["turns"][0]["error"].as_bool(), got["turns"][0]["content"].as_str()), (Some("assistant"), Some(true), Some("Interrompue par l'arrêt de l'application.")));
+        // Relire ne duplique rien.
+        let again = dispatch(&rt, &sara, "assistant_session_get", json!({ "sessionId": id }), None).await?;
+        assert_eq!(again["turns"].as_array().map(Vec::len), Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assistant_writes_are_not_announced_to_everyone() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let mut events = rt.bus.subscribe();
+        let sara = member("sara", Role::Editor);
+        let id = session_of(&rt, &sara).await?;
+        dispatch(&rt, &sara, "assistant_session_update", json!({ "sessionId": id, "title": "Mon titre" }), None).await?;
+        // Le titre ou l'identifiant d'une conversation ne regarde pas les collègues.
+        while let Ok(e) = events.try_recv() {
+            assert!(!matches!(e, forge_orchestrator::events::BusEvent::Changed { .. }), "{e:?}");
+        }
         Ok(())
     }
 
