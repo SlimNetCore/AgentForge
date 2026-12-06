@@ -15,6 +15,7 @@ import { CompareRuns } from './CompareRuns'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
 import { Activity, Trash2 } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle'
 import { Button } from '@/components/ui/button'
 
 /** Monitoring : liste des exécutions à gauche, suivi détaillé de l'exécution choisie à droite. */
@@ -55,18 +56,19 @@ export function MonitorView() {
     return !q || t.title.toLowerCase().includes(q) || (t.external_ref ?? '').toLowerCase().includes(q) || (t.error ?? '').toLowerCase().includes(q)
   })
   const task = visible.find((t) => t.id === selected) ?? visible[0]
+  const list = useResizableWidth('agentforge.monitorList', 300, 180, 640)
   const pipelineName = (id: string | null) => pipelines.find((p) => p.id === id)?.name ?? '—'
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[220px_1fr] lg:grid-cols-[300px_1fr]">
-      <aside className="min-h-0 overflow-y-auto border-r p-3">
+    <div className="grid h-full min-h-0" style={{ gridTemplateColumns: `${list.width}px auto minmax(0, 1fr)` }}>
+      <aside className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto p-3" data-testid="monitor-list">
         <div className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
           Exécutions ({visible.length}
           {visible.length !== tasks.length && ` sur ${tasks.length}`})
         </div>
         <div className="mb-2 grid gap-1.5">
           <Input value={query} placeholder="Rechercher (titre, référence, erreur)…" onChange={(e) => setQuery(e.target.value)} />
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-1.5">
             <SimpleSelect
               value={statusFilter}
               onChange={setStatusFilter}
@@ -100,20 +102,22 @@ export function MonitorView() {
           </EmptyState>
         )}
         {tasks.length > 0 && visible.length === 0 && <p className="text-sm text-muted-foreground">Aucune exécution ne correspond aux filtres. Élargissez la recherche ou l’état choisi.</p>}
-        <ul className="grid gap-1.5">
+        <ul className="grid grid-cols-1 gap-1.5">
           {visible.map((t) => {
             const st = taskStatus[t.id] ?? t.status
             return (
-              <li key={t.id}>
+              <li key={t.id} className="min-w-0">
                 <button
                   type="button"
                   onClick={() => setSelected(t.id)}
-                  className={cn('w-full rounded-lg border p-2 text-left text-sm hover:bg-accent/50', task?.id === t.id && 'bg-accent')}
+                  title={t.title}
+                  className={cn('w-full min-w-0 rounded-lg border p-2 text-left text-sm hover:bg-accent/50', task?.id === t.id && 'bg-accent')}
                 >
-                  <div className="truncate font-medium">{t.title}</div>
+                  <div className="line-clamp-2 font-medium break-words">{t.title}</div>
                   {waiting.has(t.id) && <WaitingBadge className="mt-1" />}
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                    <span className="truncate">{pipelineName(t.pipeline_id)} · {timeAgo(t.created_at)}</span>
+                  {/* Sur un panneau étroit, l'état passe à la ligne au lieu d'être coupé. */}
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                    <span className="min-w-0 break-words">{pipelineName(t.pipeline_id)} · {timeAgo(t.created_at)}</span>
                     <TaskBadge status={st} />
                   </div>
                 </button>
@@ -122,6 +126,7 @@ export function MonitorView() {
           })}
         </ul>
       </aside>
+      <ResizeHandle {...list.handle} label="Largeur de la liste des exécutions" />
       <section className="flex min-h-0 min-w-0 flex-col p-4">
         {task ? (
           <>

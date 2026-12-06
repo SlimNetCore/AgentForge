@@ -55,3 +55,7 @@ Une couleur a la même signification sur le canevas, dans la console d'un agent,
 | **Gris** | en attente ou annulé | exécution pas encore démarrée, exécution annulée |
 
 L'état d'une exécution porte toujours une icône et un libellé en plus de la couleur. Les teintes s'adaptent au thème clair et au thème sombre.
+
+## Largeur de la liste des exécutions
+
+La liste de gauche se redimensionne : faites glisser le trait qui la sépare du détail (ou placez-y le focus et utilisez les flèches gauche et droite). Un double-clic rétablit la largeur d'origine. Sur un panneau étroit, le titre passe sur deux lignes et l'état passe sous le nom du pipeline, sans défilement horizontal.
