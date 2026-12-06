@@ -10,6 +10,8 @@ use forge_core::llm::ToolSpec;
 use forge_core::models::{Agent, EdgeKind, LlmProvider, Pipeline, PipelineEdge, Skill, SkillOrigin, SkillStatus};
 use forge_core::runtime::{Tool, ToolRegistry};
 use forge_db::Db;
+
+use crate::human::HumanGate;
 use serde_json::{json, Value};
 
 /// Identifiant fixe de l'agent virtuel de l'Assistant.
@@ -347,8 +349,150 @@ builder_tool!(
     }
 );
 
-/// Ajoute les outils de construction au registre de l'Assistant.
-pub fn register(tools: &mut ToolRegistry, db: Db, provider: LlmProvider, model: String, known_tools: Vec<String>) {
+/// Le tour de l'Assistant en cours : de quoi demander l'accord de son propriétaire et journaliser ce qu'il change.
+#[derive(Clone)]
+pub struct AssistantRun {
+    pub task_id: String,
+    pub agent_id: String,
+    pub gate: Arc<HumanGate>,
+}
+
+/// Outils qui modifient la plateforme (soumis au mode de la conversation).
+const WRITE_TOOLS: [&str; 7] = ["create_agent", "create_skill", "create_pipeline", "add_agent_to_pipeline", "link_agents", "set_pipeline_mode", OPEN_TOOL];
+
+/// Outils encore disponibles en mode plan : lecture seule.
+pub const PLAN_MODE_TOOLS: [&str; 8] = ["fs_read", "fs_list", "fs_find", "fs_search", "web_search", "web_fetch", "platform_overview", "describe_pipeline"];
+
+/// Phrase ajoutée aux instructions en mode plan.
+pub const PLAN_MODE_PROMPT: &str = "Mode plan : tu ne peux rien modifier ; décris précisément ce que tu ferais et attends l'accord de l'utilisateur.";
+
+/// Une phrase en français qui dit ce que fait l'appel (affichée à l'utilisateur dans la demande d'accord).
+pub fn describe_call(tool: &str, args: &Value) -> String {
+    let a = |k: &str| s(args, k).unwrap_or("?").to_owned();
+    match tool {
+        "create_agent" => format!("créer l'agent « {} » ({})", a("name"), a("role")),
+        "create_skill" => format!("créer le skill « {} »", a("name")),
+        "create_pipeline" => format!("créer le pipeline « {} »", a("name")),
+        "add_agent_to_pipeline" => format!("ajouter l'agent « {} » au pipeline « {} »", a("agent"), a("pipeline")),
+        "link_agents" => format!("relier « {} » à « {} » ({}) dans le pipeline « {} »", a("from"), a("to"), a("kind"), a("pipeline")),
+        "set_pipeline_mode" => format!("passer le pipeline « {} » en mode {}", a("pipeline"), a("mode")),
+        OPEN_TOOL => format!("afficher le pipeline « {} » dans le Studio", a("pipeline")),
+        other => format!("utiliser l'outil {other}"),
+    }
+}
+
+/// Enveloppe d'un outil qui modifie : applique le mode de la conversation (relu à chaque appel, donc un changement
+/// de mode en plein tour prend effet tout de suite) et journalise ce qui change, pour pouvoir l'annuler.
+struct Gated {
+    inner: Arc<dyn Tool>,
+    ctx: Ctx,
+    run: AssistantRun,
+}
+
+impl Gated {
+    async fn mode(&self) -> String {
+        self.ctx.db.assistant_session_mode_for_task(&self.run.task_id).await.ok().flatten().unwrap_or_else(|| "auto".into())
+    }
+
+    /// État sérialisé du pipeline désigné par l'argument `pipeline`, s'il existe.
+    async fn pipeline_state(&self, args: &Value) -> Option<(Pipeline, String)> {
+        let p = self.ctx.pipeline(s(args, "pipeline")?).await.ok()?;
+        let snap = self.ctx.db.pipeline_snapshot(&p.id).await.ok()?;
+        Some((p, serde_json::to_string(&snap).ok()?))
+    }
+
+    async fn touch(&self, kind: &str, id: &str, label: &str, before: Option<&str>, after: &str) {
+        if let Err(e) = self.ctx.db.assistant_journal_touch(&self.run.task_id, kind, id, label, before, after).await {
+            tracing::warn!(error = %e, "failed to journal an assistant change");
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for Gated {
+    fn spec(&self) -> ToolSpec {
+        self.inner.spec()
+    }
+
+    async fn call(&self, args: Value) -> Result<String, String> {
+        let name = self.inner.spec().name;
+        match self.mode().await.as_str() {
+            "plan" => return Err("Mode plan : tu ne peux rien modifier. Décris ce que tu ferais et attends l'accord de l'utilisateur.".into()),
+            "ask" if name != OPEN_TOOL => {
+                let detail = serde_json::to_string_pretty(&args).unwrap_or_else(|_| args.to_string());
+                let title = format!("L'Assistant veut : {}", describe_call(&name, &args));
+                let answer = self.run.gate.ask(&self.run.task_id, &self.run.agent_id, "confirmation", &title, &detail).await?;
+                if answer.trim() != crate::agent_tools::APPROVE {
+                    let reason = answer.trim().strip_prefix("deny:").unwrap_or(answer.trim()).trim();
+                    return Err(format!(
+                        "Action refusée par l'utilisateur{}. Rien n'a été modifié. Ne retente pas cette action telle quelle : propose une autre approche ou termine en expliquant ce qui n'a pas été fait.",
+                        if reason.is_empty() { String::new() } else { format!(" : {reason}") }
+                    ));
+                }
+                // Passé en plan pendant l'attente : l'accord ne vaut plus.
+                if self.mode().await == "plan" {
+                    return Err("Mode plan : la conversation est passée en lecture seule. Rien n'a été modifié.".into());
+                }
+            }
+            _ => {}
+        }
+        // État d'avant, pour le journal.
+        let skill_existed = match name.as_str() {
+            "create_skill" => self.ctx.db.list_skills().await.map(|all| all.iter().any(|k| s(&args, "name").is_some_and(|n| k.name.eq_ignore_ascii_case(n)))).unwrap_or(true),
+            _ => false,
+        };
+        let pipeline_existed = name == "create_pipeline" && self.pipeline_state(&json!({"pipeline": s(&args, "name")})).await.is_some();
+        let before = match name.as_str() {
+            "add_agent_to_pipeline" | "link_agents" | "set_pipeline_mode" => self.pipeline_state(&args).await,
+            _ => None,
+        };
+
+        let result = self.inner.call(args.clone()).await?;
+
+        match name.as_str() {
+            "create_agent" => {
+                if let Some(a) = s(&args, "name")
+                    && let Ok(agent) = self.ctx.agent(a).await
+                {
+                    self.touch("agent", &agent.id, &format!("Agent « {} » créé", agent.name), None, &agent.version.to_string()).await;
+                }
+            }
+            "create_skill" if !skill_existed => {
+                let found = self.ctx.db.list_skills().await.ok().and_then(|all| all.into_iter().find(|k| s(&args, "name").is_some_and(|n| k.name.eq_ignore_ascii_case(n))));
+                if let Some(k) = found {
+                    self.touch("skill", &k.id, &format!("Skill « {} » créé", k.name), None, &serde_json::to_string(&k).unwrap_or_default()).await;
+                }
+            }
+            "create_pipeline" if !pipeline_existed => {
+                if let Some((p, snap)) = self.pipeline_state(&json!({"pipeline": s(&args, "name")})).await {
+                    self.touch("pipeline", &p.id, &format!("Pipeline « {} » créé", p.name), None, &snap).await;
+                }
+            }
+            "add_agent_to_pipeline" | "link_agents" | "set_pipeline_mode" => {
+                if let (Some((p, old)), Some((_, new))) = (before, self.pipeline_state(&args).await)
+                    && old != new
+                {
+                    self.touch("pipeline", &p.id, &format!("Pipeline « {} » modifié", p.name), Some(&old), &new).await;
+                }
+            }
+            // La mise en page change la version des agents : on met à jour celle des agents créés pendant ce tour,
+            // pour que l'annulation reconnaisse encore ce qu'elle a créé.
+            OPEN_TOOL => {
+                for c in self.ctx.db.assistant_journal(&self.run.task_id).await.unwrap_or_default().into_iter().filter(|c| c.entity_type == "agent") {
+                    if let Ok(agent) = self.ctx.db.get_agent(&c.entity_id).await {
+                        self.touch("agent", &agent.id, &c.label, None, &agent.version.to_string()).await;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(result)
+    }
+}
+
+/// Ajoute les outils de construction au registre de l'Assistant. Avec `run`, ceux qui modifient la plateforme
+/// obéissent au mode de la conversation et sont journalisés ; sans, ils agissent librement.
+pub fn register(tools: &mut ToolRegistry, db: Db, provider: LlmProvider, model: String, known_tools: Vec<String>, run: Option<AssistantRun>) {
     let ctx = Ctx { db, provider, model, known_tools };
     tools.register(Arc::new(Overview(ctx.clone())));
     tools.register(Arc::new(CreateAgent(ctx.clone())));
@@ -358,7 +502,11 @@ pub fn register(tools: &mut ToolRegistry, db: Db, provider: LlmProvider, model: 
     tools.register(Arc::new(LinkAgents(ctx.clone())));
     tools.register(Arc::new(SetMode(ctx.clone())));
     tools.register(Arc::new(Describe(ctx.clone())));
-    tools.register(Arc::new(OpenStudio(ctx)));
+    tools.register(Arc::new(OpenStudio(ctx.clone())));
+    if let Some(run) = run {
+        let names: Vec<String> = WRITE_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+        tools.wrap(&names, |inner| Arc::new(Gated { inner, ctx: ctx.clone(), run: run.clone() }));
+    }
 }
 
 /// Instructions de l'Assistant.
@@ -384,6 +532,7 @@ Ne lance pas le pipeline toi-même sans demande explicite. N'invente jamais un n
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+    use crate::human::HumanRequest;
 
     async fn call(reg: &ToolRegistry, name: &str, args: Value) -> Result<String, String> {
         reg.get(name).expect("outil").call(args).await
@@ -393,7 +542,7 @@ mod tests {
     async fn the_assistant_builds_a_pipeline_with_a_loop_and_refuses_flow_cycles() {
         let db = Db::open_in_memory().await.unwrap();
         let mut reg = ToolRegistry::new();
-        register(&mut reg, db.clone(), LlmProvider::Gemini, "m".into(), vec!["fs_read".into(), "fs_write".into()]);
+        register(&mut reg, db.clone(), LlmProvider::Gemini, "m".into(), vec!["fs_read".into(), "fs_write".into()], None);
 
         call(&reg, "create_pipeline", json!({"name": "Dev testé"})).await.unwrap();
         call(&reg, "create_agent", json!({"name": "Dev", "role": "code", "system_prompt": "Tu codes.", "tools": ["fs_write", "inconnu"]})).await.unwrap();
@@ -421,5 +570,122 @@ mod tests {
 
         assert!(call(&reg, "open_in_studio", json!({"pipeline": "Dev testé"})).await.unwrap().contains("affiché"));
         assert!(call(&reg, "describe_pipeline", json!({"pipeline": "dev testé"})).await.unwrap().contains("loop"));
+    }
+
+    /// Une conversation dans le mode demandé, dont le tour `t1` est en cours, et le registre de l'Assistant relié.
+    async fn gated(mode: &str) -> (Db, ToolRegistry, Arc<HumanGate>, String) {
+        let db = Db::open_in_memory().await.unwrap();
+        let session = db.assistant_session_create("", "gemini", "m", mode).await.unwrap();
+        db.assistant_session_set_running(&session.id, Some("t1")).await.unwrap();
+        let gate = HumanGate::new(None);
+        let mut reg = ToolRegistry::new();
+        let run = AssistantRun { task_id: "t1".into(), agent_id: ASSISTANT_ID.into(), gate: gate.clone() };
+        register(&mut reg, db.clone(), LlmProvider::Gemini, "m".into(), vec!["fs_read".into()], Some(run));
+        (db, reg, gate, session.id)
+    }
+
+    /// Attend la prochaine demande d'accord et y répond.
+    async fn answer_next(gate: &Arc<HumanGate>, text: &str) -> HumanRequest {
+        let request = loop {
+            if let Some(r) = gate.pending().first() {
+                break r.clone();
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(gate.answer(&request.id, text.into()));
+        request
+    }
+
+    #[tokio::test]
+    async fn ask_mode_waits_and_a_refusal_changes_nothing() {
+        let (db, reg, gate, _) = gated("ask").await;
+        let reg = Arc::new(reg);
+        let r = reg.clone();
+        let call = tokio::spawn(async move { r.get("create_agent").expect("outil").call(json!({"name": "Dev", "role": "code", "system_prompt": "x"})).await });
+        let request = answer_next(&gate, "deny:trop tôt").await;
+        assert_eq!(request.kind, "confirmation");
+        assert!(request.title.contains("créer l'agent « Dev »"), "{}", request.title);
+        let err = call.await.unwrap().unwrap_err();
+        assert!(err.contains("refusée") && err.contains("trop tôt") && err.contains("Rien n'a été modifié"), "{err}");
+        assert!(db.list_agents().await.unwrap().is_empty(), "un refus ne crée rien");
+        assert!(db.assistant_journal("t1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ask_mode_approval_runs_the_tool_and_journals_it() {
+        let (db, reg, gate, _) = gated("ask").await;
+        let reg = Arc::new(reg);
+        let r = reg.clone();
+        let call = tokio::spawn(async move { r.get("create_pipeline").expect("outil").call(json!({"name": "P"})).await });
+        answer_next(&gate, "approve").await;
+        assert!(call.await.unwrap().unwrap().contains("créé"));
+        let j = db.assistant_journal("t1").await.unwrap();
+        assert_eq!((j.len(), j[0].entity_type.as_str(), j[0].action.as_str()), (1, "pipeline", "created"));
+        // La lecture, elle, ne demande rien.
+        assert!(call_tool(&reg, "platform_overview", json!({})).await.unwrap().contains("Pipelines (1)"));
+    }
+
+    async fn call_tool(reg: &ToolRegistry, name: &str, args: Value) -> Result<String, String> {
+        reg.get(name).expect("outil").call(args).await
+    }
+
+    #[tokio::test]
+    async fn switching_to_auto_stops_the_questions() {
+        let (db, reg, gate, session) = gated("ask").await;
+        db.assistant_session_update(&session, "", None, None, None, Some("auto")).await.unwrap();
+        // Aucune demande : l'outil s'exécute directement (sinon ce test attendrait pour toujours).
+        call_tool(&reg, "create_pipeline", json!({"name": "P"})).await.unwrap();
+        assert!(gate.pending().is_empty());
+        assert_eq!(db.list_pipelines().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gated_tool_called_in_plan_mode_after_the_switch_is_refused() {
+        let (db, reg, _, _) = gated("plan").await;
+        let err = call_tool(&reg, "create_agent", json!({"name": "Dev", "role": "code", "system_prompt": "x"})).await.unwrap_err();
+        assert!(err.contains("Mode plan"), "{err}");
+        assert!(db.list_agents().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn plan_mode_registry_has_no_writing_tool() {
+        let mut reg = ToolRegistry::new();
+        let db = futures_block(Db::open_in_memory());
+        register(&mut reg, db, LlmProvider::Gemini, "m".into(), vec![], None);
+        let allowed: Vec<String> = PLAN_MODE_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+        let names: Vec<String> = reg.restricted_to(&allowed).specs().into_iter().map(|s| s.name).collect();
+        for w in WRITE_TOOLS {
+            assert!(!names.contains(&w.to_owned()), "{w} reste disponible en mode plan");
+        }
+        assert!(names.contains(&"platform_overview".to_owned()) && names.contains(&"describe_pipeline".to_owned()));
+    }
+
+    fn futures_block<T>(f: impl std::future::Future<Output = Result<T, forge_db::DbError>>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_journal_records_a_created_agent_and_a_modified_pipeline() {
+        let (db, reg, _, _) = gated("auto").await;
+        // Un pipeline qui existait avant ce tour.
+        let before = db.create_pipeline(&Pipeline { version: 1, id: String::new(), name: "Ancien".into(), description: String::new(), enabled: true, trigger: json!({"type": "manual"}), created_at: Utc::now() }).await.unwrap();
+        call_tool(&reg, "create_agent", json!({"name": "Dev", "role": "code", "system_prompt": "x"})).await.unwrap();
+        call_tool(&reg, "add_agent_to_pipeline", json!({"pipeline": "Ancien", "agent": "Dev"})).await.unwrap();
+        call_tool(&reg, "open_in_studio", json!({"pipeline": "Ancien"})).await.unwrap();
+        let j = db.assistant_journal("t1").await.unwrap();
+        let agent = db.list_agents().await.unwrap().remove(0);
+        assert_eq!(j.len(), 2, "{j:?}");
+        assert_eq!((j[0].entity_type.as_str(), j[0].action.as_str(), j[0].before.as_deref()), ("agent", "created", None));
+        assert_eq!(j[0].after, agent.version.to_string(), "la mise en page a changé la version, le journal la suit");
+        assert_eq!((j[1].entity_type.as_str(), j[1].action.as_str(), j[1].entity_id.as_str()), ("pipeline", "modified", before.id.as_str()));
+        assert_ne!(j[1].before.as_deref(), Some(j[1].after.as_str()));
+        assert!(j[1].before.as_deref().is_some_and(|b| !b.contains(&agent.id)) && j[1].after.contains(&agent.id));
+    }
+
+    #[test]
+    fn describe_call_reads_the_arguments() {
+        assert_eq!(describe_call("create_agent", &json!({"name": "Dev", "role": "code"})), "créer l'agent « Dev » (code)");
+        assert_eq!(describe_call("link_agents", &json!({"pipeline": "P", "from": "A", "to": "B", "kind": "loop"})), "relier « A » à « B » (loop) dans le pipeline « P »");
+        assert_eq!(describe_call("inconnu", &json!({})), "utiliser l'outil inconnu");
     }
 }

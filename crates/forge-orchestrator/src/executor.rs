@@ -499,10 +499,18 @@ impl LlmAgentExecutor {
         let guard = std::sync::Arc::new(guard);
         tools = tools.without(&guard.blocked_tools);
         let audited: Vec<String> = tools.specs().into_iter().map(|s| s.name).collect();
+        let mut plan_mode = false;
         // Assistant de la plateforme : il peut construire des pipelines (agents, skills, liens, réglages).
         if agent.id == crate::builder_tools::ASSISTANT_ID {
             let known = tools.specs().into_iter().map(|s| s.name).collect();
-            crate::builder_tools::register(&mut tools, self.db.clone(), agent.provider, agent.model.clone(), known);
+            let run = self.human.as_ref().map(|gate| crate::builder_tools::AssistantRun { task_id: req.task_id.clone(), agent_id: agent.id.clone(), gate: gate.clone() });
+            crate::builder_tools::register(&mut tools, self.db.clone(), agent.provider, agent.model.clone(), known, run);
+            // Mode plan au départ : plus aucun outil qui modifie (fichiers, commandes, git compris).
+            if self.db.assistant_session_mode_for_task(&req.task_id).await.ok().flatten().as_deref() == Some("plan") {
+                let allowed: Vec<String> = crate::builder_tools::PLAN_MODE_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+                tools = tools.restricted_to(&allowed);
+                plan_mode = true;
+            }
         }
         // Les décisions autonomes sont toujours disponibles (sauf Ollama : tous ses modèles ne gèrent pas les outils).
         let can_decide = agent.provider != LlmProvider::Ollama;
@@ -579,6 +587,7 @@ impl LlmAgentExecutor {
             None => None,
         };
         let (instructions, _) = crate::prompt::render(&agent.system_prompt, &crate::prompt::PromptContext { agent, pipeline: pipeline_name.as_deref(), input: Some(&req.input) });
+        let instructions = if plan_mode { format!("{instructions}\n\n{}", crate::builder_tools::PLAN_MODE_PROMPT) } else { instructions };
         let pieces = crate::prompt::PromptPieces::new(agent, &instructions, platform_rules(can_decide, can_remember, can_share, delegating, asking), memory_block);
         // Trace détaillée : chaque étape est persistée (et diffusée) au fil de l'eau, même si l'agent échoue.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
