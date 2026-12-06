@@ -21,10 +21,21 @@ pub struct ServerState {
     pub runtime: Arc<Runtime>,
     /// Clé exigée sur toutes les routes sauf l'état de santé.
     pub api_key: Option<String>,
+    /// Jeton exigé pour créer le premier compte de l'espace d'équipe.
+    pub setup_token: Option<String>,
+    pub limiter: Arc<crate::auth::LoginLimiter>,
+    /// Dossier de l'interface compilée, servie au navigateur.
+    pub ui_dir: Option<std::path::PathBuf>,
+}
+
+impl ServerState {
+    pub fn new(runtime: Arc<Runtime>, api_key: Option<String>) -> Self {
+        Self { runtime, api_key, setup_token: None, limiter: Arc::default(), ui_dir: None }
+    }
 }
 
 /// Erreur renvoyée en JSON : `{"error": "…"}`.
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -232,7 +243,15 @@ pub fn router(state: ServerState) -> Router {
         .route("/api/approvals/{task_id}/{from_agent_id}", post(decide))
         .route("/api/questions/{id}", post(answer))
         .layer(middleware::from_fn_with_state(state.clone(), require_key));
-    Router::new().route("/api/health", get(health)).route("/api/hooks/{id}", post(hook)).merge(protected).with_state(state)
+    let app = Router::new().route("/api/health", get(health)).route("/api/hooks/{id}", post(hook)).merge(protected).merge(crate::team::routes());
+    // L'application de bureau appelle le serveur depuis une autre origine. Aucun cookie n'est utilisé : seul un
+    // jeton passé explicitement en en-tête ouvre l'accès, donc toute origine peut être admise.
+    let cors = tower_http::cors::CorsLayer::new().allow_origin(tower_http::cors::Any).allow_methods(tower_http::cors::Any).allow_headers(tower_http::cors::Any);
+    let app = match &state.ui_dir {
+        Some(dir) => app.fallback_service(tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(dir.join("index.html")))),
+        None => app,
+    };
+    app.layer(cors).with_state(state)
 }
 
 /// L'adresse d'écoute est-elle limitée à cette machine ?
@@ -251,7 +270,7 @@ mod tests {
         let runtime = Arc::new(Runtime::init(dir.path()).await.unwrap());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(ServerState { runtime, api_key: api_key.map(str::to_owned) });
+        let app = router(ServerState::new(runtime, api_key.map(str::to_owned)));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, dir)
     }
@@ -310,7 +329,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(ServerState { runtime, api_key: None });
+        let app = router(ServerState::new(runtime, None));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = reqwest::Client::new();
 

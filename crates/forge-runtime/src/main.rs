@@ -50,7 +50,7 @@ async fn run() -> anyhow::Result<()> {
     }
     println!("  API          : http://{host}:{port}/api/health");
     println!("  API protégée : {}", if api_key.is_some() { "oui (AGENTFORGE_API_KEY)" } else { "non — accessible uniquement depuis cette machine" });
-    axum::serve(listener, router(ServerState { runtime, api_key }))
+    axum::serve(listener, router(ServerState { setup_token: env("AGENTFORGE_SETUP_TOKEN"), ui_dir: env("AGENTFORGE_UI").map(PathBuf::from).filter(|d| d.join("index.html").is_file()), ..ServerState::new(runtime, api_key.clone()) }))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

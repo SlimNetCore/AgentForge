@@ -1,0 +1,387 @@
+//! Espace d'équipe : connexion par compte, appel des commandes de l'application par HTTP, événements en direct
+//! par WebSocket, et service de l'interface au navigateur.
+//!
+//! - `POST /api/rpc/{commande}` : mêmes noms et mêmes arguments JSON que l'application de bureau.
+//! - `GET /api/live` (WebSocket) : le premier message authentifie (`{"t":"auth","token":…}`), puis le serveur
+//!   diffuse les événements du moteur (`{"t":"event","e":…}`). Une commande en flux se lance par
+//!   `{"t":"stream","id","cmd","args"}` ; ses événements reviennent en `{"t":"chunk","id","e"}`, puis
+//!   `{"t":"done","id","result"}` ou `{"t":"done","id","error"}`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use forge_db::users::User;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+
+use crate::auth;
+use crate::commands::error::CommandError;
+use crate::commands::{dispatch, Caller, Role, Sink};
+use crate::server::{ApiError, ServerState};
+
+/// Code de fermeture du WebSocket quand la session n'est pas (ou plus) valide.
+pub const CLOSE_UNAUTHORIZED: u16 = 4401;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION_RECHECK: Duration = Duration::from_secs(60);
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+fn unauthorized() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, "connexion requise".into())
+}
+
+impl From<CommandError> for ApiError {
+    fn from(e: CommandError) -> Self {
+        let status = match &e {
+            CommandError::Invalid(_) | CommandError::Unknown(_) => StatusCode::BAD_REQUEST,
+            CommandError::Forbidden(_) => StatusCode::FORBIDDEN,
+            CommandError::Conflict(_) => StatusCode::CONFLICT,
+            CommandError::Unavailable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            CommandError::Db(forge_db::DbError::NotFound { .. }) => StatusCode::NOT_FOUND,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, e.to_string())
+    }
+}
+
+fn caller_of(user: &User) -> Caller {
+    Caller { user_id: Some(user.id.clone()), name: user.name.clone(), role: Role::parse(&user.role).unwrap_or(Role::Viewer), team: true }
+}
+
+/// L'appelant d'un jeton : une session de compte, ou la clé d'API du serveur (rôle opérateur).
+async fn authenticate(s: &ServerState, token: &str) -> Result<Caller, ApiError> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(unauthorized());
+    }
+    if s.api_key.as_deref().is_some_and(|k| auth::same(k, token)) {
+        return Ok(Caller { user_id: None, name: "API".into(), role: Role::Operator, team: true });
+    }
+    match s.runtime.db.session_user(&auth::token_hash(token)).await? {
+        Some(user) => Ok(caller_of(&user)),
+        None => Err(unauthorized()),
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> &str {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    value("authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).or_else(|| value("x-api-key")).unwrap_or_default()
+}
+
+async fn info(State(s): State<ServerState>) -> ApiResult<Value> {
+    let users = s.runtime.db.user_count().await?;
+    Ok(Json(json!({ "team": true, "needs_setup": users == 0, "version": env!("CARGO_PKG_VERSION") })))
+}
+
+fn user_json(u: &User) -> Value {
+    json!({ "id": u.id, "email": u.email, "name": u.name, "role": u.role })
+}
+
+async fn open_session(s: &ServerState, user: &User) -> Result<Json<Value>, ApiError> {
+    let (token, hash) = auth::new_token();
+    s.runtime.db.session_create(&user.id, &hash, Utc::now() + chrono::Duration::days(auth::SESSION_DAYS)).await?;
+    Ok(Json(json!({ "token": token, "user": user_json(user) })))
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    token: String,
+    email: String,
+    name: String,
+    password: String,
+}
+
+fn valid_identity(email: &str, name: &str) -> Result<(), ApiError> {
+    let email = email.trim();
+    if !email.contains('@') || email.len() < 3 || email.contains(char::is_whitespace) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "adresse e-mail invalide".into()));
+    }
+    if name.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "le nom est obligatoire".into()));
+    }
+    Ok(())
+}
+
+/// Crée le premier compte (administrateur). Exige le jeton d'installation du serveur : un espace joignable
+/// depuis Internet ne doit pas appartenir au premier venu.
+async fn setup(State(s): State<ServerState>, Json(b): Json<Setup>) -> ApiResult<Value> {
+    let Some(expected) = s.setup_token.as_deref() else {
+        return Err(ApiError(StatusCode::FORBIDDEN, "création du premier compte fermée : démarrez le serveur avec AGENTFORGE_SETUP_TOKEN".into()));
+    };
+    if !s.limiter.check("setup") {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "trop de tentatives, réessayez dans un quart d'heure".into()));
+    }
+    if !auth::same(expected, b.token.trim()) {
+        s.limiter.failed("setup");
+        return Err(ApiError(StatusCode::FORBIDDEN, "jeton d'installation incorrect".into()));
+    }
+    // Vérifié après le jeton : sans lui, on n'apprend pas si l'espace est déjà installé.
+    if s.runtime.db.user_count().await? > 0 {
+        return Err(ApiError(StatusCode::CONFLICT, "l'espace a déjà un compte : connectez-vous".into()));
+    }
+    valid_identity(&b.email, &b.name)?;
+    auth::check_password(&b.password).map_err(|m| ApiError(StatusCode::BAD_REQUEST, m))?;
+    let hash = hash_blocking(b.password).await?;
+    let user = s.runtime.db.user_create(&b.email, &b.name, Role::Admin.as_str(), &hash).await?;
+    open_session(&s, &user).await
+}
+
+/// Argon2 coûte volontairement du temps : hors du fil des requêtes.
+pub(crate) async fn hash_blocking(password: String) -> Result<String, ApiError> {
+    let internal = |m: String| ApiError(StatusCode::INTERNAL_SERVER_ERROR, m);
+    tokio::task::spawn_blocking(move || auth::hash_password(&password)).await.map_err(|e| internal(e.to_string()))?.map_err(|e| internal(e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    email: String,
+    password: String,
+}
+
+async fn login(State(s): State<ServerState>, headers: HeaderMap, Json(b): Json<Login>) -> ApiResult<Value> {
+    let email_key = format!("email:{}", b.email.trim().to_lowercase());
+    // Derrière le proxy fourni (Caddy), l'adresse du client est dans X-Forwarded-For.
+    let ip_key = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).map(|ip| format!("ip:{}", ip.trim()));
+    let keys: Vec<&str> = std::iter::once(email_key.as_str()).chain(ip_key.as_deref()).collect();
+    if keys.iter().any(|k| !s.limiter.check(k)) {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "trop de tentatives, réessayez dans un quart d'heure".into()));
+    }
+    let found = s.runtime.db.user_by_email(&b.email).await?;
+    // Même sans compte, on vérifie une empreinte : le temps de réponse ne dit pas si l'adresse existe.
+    let hash = found.as_ref().map_or_else(dummy_hash, |(_, h)| h.clone());
+    let password = b.password;
+    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &hash)).await.unwrap_or(false);
+    match found {
+        Some((user, _)) if ok && !user.disabled => {
+            keys.iter().for_each(|k| s.limiter.succeeded(k));
+            open_session(&s, &user).await
+        }
+        _ => {
+            keys.iter().for_each(|k| s.limiter.failed(k));
+            Err(ApiError(StatusCode::UNAUTHORIZED, "adresse ou mot de passe incorrect".into()))
+        }
+    }
+}
+
+/// Empreinte d'un mot de passe que personne ne connaît, pour les adresses sans compte.
+fn dummy_hash() -> String {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| auth::hash_password(&uuid::Uuid::new_v4().to_string()).unwrap_or_default()).clone()
+}
+
+async fn logout(State(s): State<ServerState>, headers: HeaderMap) -> ApiResult<Value> {
+    s.runtime.db.session_delete(&auth::token_hash(bearer(&headers))).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn me(State(s): State<ServerState>, headers: HeaderMap) -> ApiResult<Value> {
+    let caller = authenticate(&s, bearer(&headers)).await?;
+    Ok(Json(json!({ "id": caller.user_id, "name": caller.name, "role": caller.role.as_str() })))
+}
+
+async fn rpc(State(s): State<ServerState>, UrlPath(cmd): UrlPath<String>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Value> {
+    let caller = authenticate(&s, bearer(&headers)).await?;
+    let args = if body.iter().all(u8::is_ascii_whitespace) { Value::Null } else { serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("corps JSON invalide : {e}")))? };
+    Ok(Json(dispatch(&s.runtime, &caller, &cmd, args, None).await?))
+}
+
+async fn live(State(s): State<ServerState>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| live_loop(socket, s))
+}
+
+fn text(v: &Value) -> Message {
+    Message::Text(v.to_string().into())
+}
+
+async fn close(mut socket: WebSocket, code: u16) {
+    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))).await;
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum ClientMessage {
+    Auth { token: String },
+    Stream { id: String, cmd: String, #[serde(default)] args: Value },
+}
+
+async fn live_loop(mut socket: WebSocket, s: ServerState) {
+    // 1. Authentification : le navigateur ne peut pas poser d'en-tête sur un WebSocket, et un jeton n'a pas sa place dans une URL.
+    let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let token = match first {
+        Ok(Some(Ok(Message::Text(t)))) => match serde_json::from_str::<ClientMessage>(&t) {
+            Ok(ClientMessage::Auth { token }) => token,
+            _ => return close(socket, CLOSE_UNAUTHORIZED).await,
+        },
+        _ => return close(socket, CLOSE_UNAUTHORIZED).await,
+    };
+    let Ok(caller) = authenticate(&s, &token).await else { return close(socket, CLOSE_UNAUTHORIZED).await };
+    // Abonné avant de confirmer : aucun événement n'est perdu entre « prêt » et le rattrapage du client.
+    let mut bus = s.runtime.bus.subscribe();
+    if socket.send(text(&json!({ "t": "ready", "user": { "id": caller.user_id, "name": caller.name, "role": caller.role.as_str() } }))).await.is_err() {
+        return;
+    }
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let mut recheck = tokio::time::interval(SESSION_RECHECK);
+    recheck.tick().await;
+    loop {
+        tokio::select! {
+            event = bus.recv() => match event {
+                Ok(e) => {
+                    let Ok(e) = serde_json::to_value(&e) else { continue };
+                    if socket.send(text(&json!({ "t": "event", "e": e }))).await.is_err() { break }
+                }
+                // Client trop lent : il doit relire l'état, des événements lui ont échappé.
+                Err(RecvError::Lagged(_)) => {
+                    if socket.send(text(&json!({ "t": "resync" }))).await.is_err() { break }
+                }
+                Err(RecvError::Closed) => break,
+            },
+            Some(v) = out_rx.recv() => {
+                if socket.send(text(&v)).await.is_err() { break }
+            }
+            _ = recheck.tick() => {
+                if authenticate(&s, &token).await.is_err() {
+                    return close(socket, CLOSE_UNAUTHORIZED).await;
+                }
+            }
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(t))) => {
+                    if let Ok(ClientMessage::Stream { id, cmd, args }) = serde_json::from_str::<ClientMessage>(&t) {
+                        // Le rôle a pu changer depuis l'ouverture : on relit la session à chaque commande.
+                        let Ok(caller) = authenticate(&s, &token).await else { return close(socket, CLOSE_UNAUTHORIZED).await };
+                        let (rt, tx) = (s.runtime.clone(), out_tx.clone());
+                        tokio::spawn(async move {
+                            let (chunks, chunk_id) = (tx.clone(), id.clone());
+                            let sink: Sink = Arc::new(move |e| chunks.send(json!({ "t": "chunk", "id": chunk_id, "e": e })).is_ok());
+                            let done = match dispatch(&rt, &caller, &cmd, args, Some(sink)).await {
+                                Ok(result) => json!({ "t": "done", "id": id, "result": result }),
+                                Err(e) => json!({ "t": "done", "id": id, "error": e.to_string() }),
+                            };
+                            let _ = tx.send(done);
+                        });
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+pub fn routes() -> Router<ServerState> {
+    Router::new()
+        .route("/api/team/info", get(info))
+        .route("/api/team/setup", post(setup))
+        .route("/api/team/login", post(login))
+        .route("/api/team/logout", post(logout))
+        .route("/api/team/me", get(me))
+        .route("/api/rpc/{cmd}", post(rpc))
+        .route("/api/live", get(live))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::server::router;
+    use crate::Runtime;
+
+    async fn start(api_key: Option<&str>) -> (String, Arc<Runtime>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(Runtime::init(dir.path()).await.unwrap());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let state = ServerState { setup_token: Some("jeton-installation".into()), ..ServerState::new(runtime.clone(), api_key.map(str::to_owned)) };
+        tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        (base, runtime, dir)
+    }
+
+    fn owner(token: &str) -> Value {
+        json!({ "token": token, "email": "sara@exemple.dz", "name": "Sara", "password": "mot de passe long" })
+    }
+
+    #[tokio::test]
+    async fn the_first_account_needs_the_setup_token_and_is_created_once() {
+        let (base, _rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        let info: Value = http.get(format!("{base}/api/team/info")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((info["team"].as_bool(), info["needs_setup"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(http.post(format!("{base}/api/team/setup")).json(&owner("faux")).send().await.unwrap().status(), 403);
+        let short = json!({ "token": "jeton-installation", "email": "sara@exemple.dz", "name": "Sara", "password": "court" });
+        assert_eq!(http.post(format!("{base}/api/team/setup")).json(&short).send().await.unwrap().status(), 400);
+        let created = http.post(format!("{base}/api/team/setup")).json(&owner("jeton-installation")).send().await.unwrap();
+        assert_eq!(created.status(), 200);
+        let created: Value = created.json().await.unwrap();
+        assert_eq!(created["user"]["role"], "admin");
+        assert!(created["token"].as_str().is_some_and(|t| t.len() == 64));
+        assert_eq!(http.post(format!("{base}/api/team/setup")).json(&owner("jeton-installation")).send().await.unwrap().status(), 409);
+        let info: Value = http.get(format!("{base}/api/team/info")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(info["needs_setup"], false);
+    }
+
+    #[tokio::test]
+    async fn commands_need_a_session_and_follow_the_role() {
+        let (base, rt, _dir) = start(Some("cle-api")).await;
+        let http = reqwest::Client::new();
+        let rpc = |cmd: &str| http.post(format!("{base}/api/rpc/{cmd}"));
+        assert_eq!(rpc("agent_list").send().await.unwrap().status(), 401);
+        assert_eq!(rpc("agent_list").bearer_auth("jeton-invente").send().await.unwrap().status(), 401);
+
+        let created: Value = http.post(format!("{base}/api/team/setup")).json(&owner("jeton-installation")).send().await.unwrap().json().await.unwrap();
+        let admin = created["token"].as_str().unwrap().to_owned();
+        let list = rpc("agent_list").bearer_auth(&admin).send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        assert_eq!(list.json::<Value>().await.unwrap(), json!([]));
+        // Sans corps, avec des arguments mal formés, avec une commande inconnue.
+        assert_eq!(rpc("agent_get").bearer_auth(&admin).send().await.unwrap().status(), 400);
+        assert_eq!(rpc("task_list").bearer_auth(&admin).json(&json!({ "limit": "dix" })).send().await.unwrap().status(), 400);
+        assert_eq!(rpc("agent_get").bearer_auth(&admin).body("{pas du json").send().await.unwrap().status(), 400);
+        assert_eq!(rpc("commande_inconnue").bearer_auth(&admin).send().await.unwrap().status(), 400);
+        assert_eq!(rpc("agent_get").bearer_auth(&admin).json(&json!({ "id": "absent" })).send().await.unwrap().status(), 404);
+
+        // Un lecteur lit mais ne modifie pas ; la clé d'API agit comme un opérateur.
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        rt.db.user_create("lecteur@exemple.dz", "Lecteur", "viewer", &hash).await.unwrap();
+        let viewer: Value = http.post(format!("{base}/api/team/login")).json(&json!({ "email": "LECTEUR@exemple.dz", "password": "mot de passe long" })).send().await.unwrap().json().await.unwrap();
+        let viewer = viewer["token"].as_str().unwrap().to_owned();
+        assert_eq!(rpc("agent_list").bearer_auth(&viewer).send().await.unwrap().status(), 200);
+        assert_eq!(rpc("agent_delete").bearer_auth(&viewer).json(&json!({ "id": "x" })).send().await.unwrap().status(), 403);
+        assert_eq!(rpc("agent_list").bearer_auth("cle-api").send().await.unwrap().status(), 200);
+        assert_eq!(rpc("agent_delete").bearer_auth("cle-api").json(&json!({ "id": "x" })).send().await.unwrap().status(), 403);
+
+        // Déconnexion : le jeton ne vaut plus rien.
+        let me: Value = http.get(format!("{base}/api/team/me")).bearer_auth(&viewer).send().await.unwrap().json().await.unwrap();
+        assert_eq!((me["name"].as_str(), me["role"].as_str()), (Some("Lecteur"), Some("viewer")));
+        assert_eq!(http.post(format!("{base}/api/team/logout")).bearer_auth(&viewer).send().await.unwrap().status(), 200);
+        assert_eq!(rpc("agent_list").bearer_auth(&viewer).send().await.unwrap().status(), 401);
+    }
+
+    #[tokio::test]
+    async fn wrong_passwords_are_refused_then_rate_limited() {
+        let (base, rt, _dir) = start(None).await;
+        let http = reqwest::Client::new();
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        let user = rt.db.user_create("amine@exemple.dz", "Amine", "editor", &hash).await.unwrap();
+        let login = |email: &str, pw: &str| http.post(format!("{base}/api/team/login")).json(&json!({ "email": email, "password": pw })).send();
+        assert_eq!(login("inconnu@exemple.dz", "mot de passe long").await.unwrap().status(), 401);
+        // Un compte désactivé ne se connecte plus.
+        rt.db.user_update(&user.id, "Amine", "editor", true).await.unwrap();
+        assert_eq!(login("amine@exemple.dz", "mot de passe long").await.unwrap().status(), 401);
+        rt.db.user_update(&user.id, "Amine", "editor", false).await.unwrap();
+        for _ in 0..4 {
+            assert_eq!(login("amine@exemple.dz", "faux").await.unwrap().status(), 401);
+        }
+        // Cinq échecs (dont celui du compte désactivé) : même le bon mot de passe attend.
+        assert_eq!(login("amine@exemple.dz", "mot de passe long").await.unwrap().status(), 429);
+    }
+}

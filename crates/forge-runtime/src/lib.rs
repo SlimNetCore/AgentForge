@@ -6,6 +6,7 @@ pub mod commands;
 pub mod email;
 pub mod server;
 pub mod slack;
+pub mod team;
 pub mod telemetry;
 pub mod triggers;
 
