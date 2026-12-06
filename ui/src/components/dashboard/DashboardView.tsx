@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { MessageList } from '@/components/canvas/ConversationInspector'
 import { TaskDetail } from './TaskDetail'
 import { ActivityCharts } from './ActivityCharts'
+import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -124,7 +125,17 @@ export function DashboardView() {
             </CardHeader>
             <CardContent>
               {tasks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Aucune tâche pour l’instant. Lancez un pipeline depuis le Studio.</p>
+                <EmptyState
+                  icon={Workflow}
+                  title="Aucune tâche pour l’instant"
+                  action={
+                    <Button size="sm" onClick={() => useAppStore.getState().setView('studio')}>
+                      Ouvrir le Studio
+                    </Button>
+                  }
+                >
+                  Les dernières exécutions s’affichent ici avec leur état et leur durée. Lancez un pipeline depuis le Studio pour remplir ce tableau.
+                </EmptyState>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
@@ -170,7 +181,9 @@ export function DashboardView() {
             </CardHeader>
             <CardContent className="overflow-x-auto">
               {agentStats.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Aucune exécution enregistrée pour l’instant.</p>
+                <EmptyState icon={Activity} title="Pas encore de statistiques">
+                  Après la première exécution, vous verrez ici pour chaque agent ses passages, son taux de réussite, ses jetons et son coût.
+                </EmptyState>
               ) : (
                 <table className="w-full text-sm">
                   <thead className="text-left text-xs text-muted-foreground">
@@ -212,7 +225,9 @@ export function DashboardView() {
             </CardHeader>
             <CardContent className="min-h-0 flex-1 overflow-y-auto">
               {decisions.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Aucune décision consignée pour l’instant.</p>
+                <EmptyState icon={Brain} title="Aucune décision consignée">
+                  Quand un agent tranche seul un point important (choix technique, hypothèse, contournement), il le note ici pour que vous puissiez le relire.
+                </EmptyState>
               ) : (
                 <ul className="grid gap-2">
                   {decisions.map((d) => (

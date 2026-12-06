@@ -1,5 +1,5 @@
 import { LayoutTemplate } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
@@ -16,9 +16,16 @@ import { ModelPicker } from './ModelPicker'
 
 
 /** Bibliothèque de pipelines prêts à l'emploi : crée les agents, leurs permissions d'outils et les liens. */
-export function TemplatesDialog({ onCreated }: { onCreated: (pipelineId: string) => void }) {
+export function TemplatesDialog({ onCreated, primary = false }: { onCreated: (pipelineId: string) => void; /** Répond aux demandes d'ouverture venues d'ailleurs. */ primary?: boolean }) {
   const { refreshAgents, refreshPipelines } = useAppStore()
+  const requested = useAppStore((s) => s.templatesRequested)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (!primary || !requested) return
+    useAppStore.getState().requestTemplates(false)
+    setOpen(true)
+  }, [primary, requested])
   const [provider, setProvider] = useState<LlmProvider>('anthropic')
   const [model, setModel] = useState('claude-sonnet-5-5')
   const [busy, setBusy] = useState<string | null>(null)

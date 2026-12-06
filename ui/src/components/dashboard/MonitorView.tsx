@@ -13,7 +13,9 @@ import { useLiveStore } from '@/stores/live'
 import { TaskDetail } from './TaskDetail'
 import { CompareRuns } from './CompareRuns'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
-import { Trash2 } from 'lucide-react'
+import { Activity, Trash2 } from 'lucide-react'
+import { EmptyState } from '@/components/EmptyState'
+import { Button } from '@/components/ui/button'
 
 /** Monitoring : liste des exécutions à gauche, suivi détaillé de l'exécution choisie à droite. */
 export function MonitorView() {
@@ -84,7 +86,20 @@ export function MonitorView() {
             />
           </div>
         </div>
-        {tasks.length === 0 && <p className="text-sm text-muted-foreground">Aucune exécution. Lancez un pipeline depuis le Studio.</p>}
+        {tasks.length === 0 && (
+          <EmptyState
+            icon={Activity}
+            title="Aucune exécution pour l’instant"
+            action={
+              <Button size="sm" onClick={() => useAppStore.getState().setView('studio')}>
+                Ouvrir le Studio
+              </Button>
+            }
+          >
+            Chaque lancement de pipeline apparaît ici, avec ce que chaque agent a reçu, répondu et coûté. Lancez un pipeline depuis le Studio pour voir la première.
+          </EmptyState>
+        )}
+        {tasks.length > 0 && visible.length === 0 && <p className="text-sm text-muted-foreground">Aucune exécution ne correspond aux filtres. Élargissez la recherche ou l’état choisi.</p>}
         <ul className="grid gap-1.5">
           {visible.map((t) => {
             const st = taskStatus[t.id] ?? t.status

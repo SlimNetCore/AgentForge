@@ -8,6 +8,7 @@ import { DashboardView } from '@/components/dashboard/DashboardView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { StudioView } from '@/components/studio/StudioView'
 import { CommandPalette } from '@/components/CommandPalette'
+import { FirstRunGuide } from '@/components/FirstRunGuide'
 import { SystemBanner } from '@/components/SystemBanner'
 import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
@@ -108,6 +109,7 @@ export default function App() {
       <Toaster />
       <main className="flex min-w-0 flex-1 flex-col">
         <SystemBanner />
+        <FirstRunGuide />
         {error && <p className="border-b bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
         <div className="min-h-0 flex-1">
           {view === 'studio' && <StudioView />}

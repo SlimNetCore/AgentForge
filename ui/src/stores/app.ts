@@ -17,6 +17,9 @@ interface AppState {
   /** Agent à ouvrir dans le Studio (demandé depuis la palette de commandes). */
   focusAgentId: string | null
   focusAgent: (id: string | null) => void
+  /** Demande d'ouvrir les modèles de pipeline du Studio (guide de premier lancement). */
+  templatesRequested: boolean
+  requestTemplates: (on: boolean) => void
   refreshAgents: () => Promise<void>
   refreshPipelines: () => Promise<void>
 }
@@ -32,6 +35,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setPipelineId: (pipelineId) => set({ pipelineId }),
   focusAgentId: null,
   focusAgent: (id) => set(id ? { focusAgentId: id, view: 'studio' } : { focusAgentId: null }),
+  templatesRequested: false,
+  requestTemplates: (on) => set(on ? { templatesRequested: true, view: 'studio' } : { templatesRequested: false }),
   refreshAgents: async () => set({ agents: await api.agentList() }),
   refreshPipelines: async () => {
     const pipelines = await api.pipelineList()

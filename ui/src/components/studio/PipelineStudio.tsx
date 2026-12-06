@@ -460,7 +460,7 @@ export function PipelineStudio() {
           <FolderInput className="size-3.5" /> Importer
         </Button>
         <LibraryDialog pipelines={pipelines} current={pipelineId} />
-        <TemplatesDialog onCreated={setPipelineId} />
+        <TemplatesDialog primary onCreated={setPipelineId} />
         {pipeline && (
           <>
             <label className="flex items-center gap-2 text-sm">
