@@ -60,7 +60,7 @@ commands! {
     Read state cleanup::workspace_usage();
     Admin state cleanup::workspace_clean(request: CleanRequest);
     Edit state cleanup::task_delete(task_id: String);
-    Admin state deploy::app_export(name: String, description: String, agent_ids: Vec<String>, dest: String, port: u16);
+    Admin state deploy::app_export(name: String, description: String, agent_ids: Vec<String>, dest: String, port: u16, widget: Option<deploy::WidgetOptions>);
     Admin free deploy::app_export_start(dir: String);
     Read state knowledge::kb_list();
     Read state knowledge::kb_list_for_agent(agent_id: String);

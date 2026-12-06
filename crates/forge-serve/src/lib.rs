@@ -5,6 +5,9 @@
 //! en dehors des appels au modèle de langage et au modèle d'embedding.
 
 mod openapi;
+mod widget;
+
+pub use widget::WidgetConfig;
 
 use std::convert::Infallible;
 use std::path::Path;
@@ -28,6 +31,8 @@ use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;
 
 const CHAT_HTML: &str = include_str!("../assets/chat.html");
+const CHAT_JS: &str = include_str!("../assets/chat.js");
+const CHAT_CSS: &str = include_str!("../assets/chat.css");
 const DOCS_HTML: &str = include_str!("../assets/docs.html");
 const SWAGGER_JS: &[u8] = include_bytes!("../assets/swagger-ui-bundle.js");
 const SWAGGER_CSS: &[u8] = include_bytes!("../assets/swagger-ui.css");
@@ -46,6 +51,9 @@ pub struct AppConfig {
     pub default_agent: Option<String>,
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Intégration dans d'autres applications (clé, origines, apparence).
+    #[serde(default)]
+    pub widget: WidgetConfig,
 }
 
 fn default_port() -> u16 {
@@ -54,7 +62,7 @@ fn default_port() -> u16 {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { name: "AgentForge".into(), description: String::new(), default_agent: None, port: default_port() }
+        Self { name: "AgentForge".into(), description: String::new(), default_agent: None, port: default_port(), widget: WidgetConfig::default() }
     }
 }
 
@@ -82,16 +90,18 @@ struct Inner {
 pub struct ServeState(Arc<Inner>);
 
 impl ServeState {
-    pub fn new(db: Db, config: AppConfig, api_key: Option<String>, cors_origin: Option<String>) -> Self {
+    pub fn new(db: Db, mut config: AppConfig, api_key: Option<String>, cors_origin: Option<String>) -> Self {
         let secrets = SecretStore::new();
         let rag = RagEngine::new(db.clone(), secrets.clone());
+        config.widget = config.widget.normalized();
         let clean = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         Self(Arc::new(Inner { db, secrets, rag, config, api_key: clean(api_key), cors_origin: clean(cors_origin), llm: None }))
     }
 
     /// Même état, avec un modèle de langage imposé à la place de celui du fournisseur.
     #[cfg(test)]
-    fn with_llm(db: Db, config: AppConfig, llm: Arc<dyn LlmClient>) -> Self {
+    fn with_llm(db: Db, mut config: AppConfig, llm: Arc<dyn LlmClient>) -> Self {
+        config.widget = config.widget.normalized();
         let secrets = SecretStore::new();
         let rag = RagEngine::new(db.clone(), secrets.clone());
         Self(Arc::new(Inner { db, secrets, rag, config, api_key: None, cors_origin: None, llm: Some(llm) }))
@@ -191,6 +201,18 @@ struct ChatBody {
     question: String,
     #[serde(default)]
     history: Vec<Turn>,
+    /// Fichiers (chemins exacts) auxquels limiter la recherche ; vide : tous.
+    #[serde(default)]
+    files: Vec<String>,
+    /// Bases à interroger parmi celles de l'agent ; vide : toutes. Jamais plus larges que l'accès de l'agent.
+    #[serde(default)]
+    kbs: Vec<String>,
+    /// Plus d'extraits pour cette question.
+    #[serde(default)]
+    wide: bool,
+    /// Re-classe les extraits avec le modèle (une requête de plus).
+    #[serde(default)]
+    rerank: bool,
 }
 
 #[derive(Serialize)]
@@ -218,6 +240,12 @@ struct SearchHit {
     /// Distance entre vecteurs normalisés : plus petit = plus proche.
     distance: f64,
     knowledge_base_id: String,
+}
+
+impl ChatBody {
+    fn scope(&self) -> forge_rag::ChatScope<'_> {
+        forge_rag::ChatScope { files: &self.files, wide: self.wide, kbs: &self.kbs, rerank: self.rerank }
+    }
 }
 
 fn history(turns: Vec<Turn>) -> Vec<ChatMessage> {
@@ -249,6 +277,7 @@ async fn info(State(s): State<ServeState>) -> ApiResult<serde_json::Value> {
         "description": s.0.config.description,
         "default_agent": default,
         "version": env!("CARGO_PKG_VERSION"),
+        "widget": s.0.config.widget.public(),
     })))
 }
 
@@ -277,6 +306,13 @@ async fn agents(State(s): State<ServeState>) -> ApiResult<Vec<AgentInfo>> {
     Ok(Json(out))
 }
 
+/// Fichiers indexés que l'agent peut interroger (pour le filtre du chat).
+async fn agent_files(State(s): State<ServeState>, UrlPath(id): UrlPath<String>) -> ApiResult<Vec<String>> {
+    let agent = s.agent(Some(&id)).await?;
+    let kb_ids: Vec<String> = s.0.db.knowledge_bases_for_agent(&agent.id).await?.into_iter().map(|k| k.id).collect();
+    Ok(Json(s.0.rag.list_files(&kb_ids).await?))
+}
+
 async fn knowledge(State(s): State<ServeState>) -> ApiResult<Vec<KbInfo>> {
     let kbs = s.0.db.list_knowledge_bases().await?;
     Ok(Json(kb_infos(&s, kbs).await?))
@@ -303,12 +339,12 @@ async fn search(State(s): State<ServeState>, Json(body): Json<SearchBody>) -> Ap
     ))
 }
 
-async fn chat(State(s): State<ServeState>, Json(body): Json<ChatBody>) -> ApiResult<ChatReply> {
+async fn chat(State(s): State<ServeState>, Json(mut body): Json<ChatBody>) -> ApiResult<ChatReply> {
     let q = question(&body.question)?;
     let agent = s.agent(body.agent.as_deref()).await?;
     let llm = s.llm(&agent).await?;
     let (tx, mut rx) = unbounded_channel::<ChatEvent>();
-    let answer = s.0.rag.chat_stream(&agent, llm.as_ref(), history(body.history), &q, Default::default(), &tx).await?;
+    let answer = s.0.rag.chat_stream(&agent, llm.as_ref(), history(std::mem::take(&mut body.history)), &q, body.scope(), &tx).await?;
     drop(tx);
     let mut citations = Vec::new();
     while let Some(event) = rx.recv().await {
@@ -331,16 +367,16 @@ fn sse_event(event: &ChatEvent) -> Event {
 }
 
 /// Même échange que `/api/chat`, en flux : `sources`, puis des `delta`, puis `done` (ou `error`).
-async fn chat_stream(State(s): State<ServeState>, Json(body): Json<ChatBody>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+async fn chat_stream(State(s): State<ServeState>, Json(mut body): Json<ChatBody>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let q = question(&body.question)?;
     let agent = s.agent(body.agent.as_deref()).await?;
     // Clé absente ou fournisseur inconnu : l'erreur part en réponse HTTP, avant l'ouverture du flux.
     let llm = s.llm(&agent).await?;
     let (tx, rx) = unbounded_channel::<ChatEvent>();
-    let turns = history(body.history);
+    let turns = history(std::mem::take(&mut body.history));
     tokio::spawn(async move {
         // L'erreur éventuelle est déjà envoyée dans le flux par `chat_stream`.
-        let _ = s.0.rag.chat_stream(&agent, llm.as_ref(), turns, &q, Default::default(), &tx).await;
+        let _ = s.0.rag.chat_stream(&agent, llm.as_ref(), turns, &q, body.scope(), &tx).await;
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (Ok(sse_event(&event)), rx)) });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
@@ -366,27 +402,45 @@ async fn require_key(State(s): State<ServeState>, req: Request, next: Next) -> R
     if req.method() == Method::OPTIONS {
         return next.run(req).await;
     }
-    let allowed = {
-        let header_value = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
-        let given = header_value("x-api-key").or_else(|| header_value("authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))));
-        given.is_some_and(|g| same(g, expected))
-    };
-    if allowed {
-        next.run(req).await
-    } else {
-        ApiError(StatusCode::UNAUTHORIZED, "clé d'API absente ou invalide (en-tête X-API-Key ou Authorization: Bearer)".into()).into_response()
+    let headers = req.headers();
+    let given = widget::header(headers, "x-api-key").or_else(|| widget::header(headers, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))));
+    if given.is_some_and(|g| same(g, expected)) {
+        return next.run(req).await;
     }
+    // Clé de widget : le chat seulement, depuis le serveur lui-même ou une origine déclarée.
+    let widget_key = s.0.config.widget.key.as_deref();
+    let widget_ok = matches!((widget_key, widget::header(headers, "x-widget-key")), (Some(wk), Some(sent)) if same(sent, wk));
+    if widget_ok {
+        if !widget::widget_path(req.uri().path()) {
+            return ApiError(StatusCode::FORBIDDEN, "la clé de widget n'ouvre que le chat".into()).into_response();
+        }
+        let origin_ok = widget::header(headers, "origin").is_none_or(|o| widget::origin_allowed(o, widget::header(headers, "host"), &s.0.config.widget.origins));
+        if !origin_ok {
+            return ApiError(StatusCode::FORBIDDEN, "origine non autorisée pour ce widget".into()).into_response();
+        }
+        return next.run(req).await;
+    }
+    ApiError(StatusCode::UNAUTHORIZED, "clé d'API absente ou invalide (en-tête X-API-Key ou Authorization: Bearer)".into()).into_response()
 }
 
 async fn cors(State(s): State<ServeState>, req: Request, next: Next) -> Response {
-    let Some(origin) = s.0.cors_origin.as_deref().and_then(|o| HeaderValue::from_str(o).ok()) else { return next.run(req).await };
+    // Origine renvoyée : celle de la requête si elle est déclarée pour le widget, sinon le réglage global.
+    let request_origin = widget::header(req.headers(), "origin").map(str::to_owned);
+    let declared = request_origin.as_deref().filter(|o| s.0.config.widget.origins.iter().any(|a| a.eq_ignore_ascii_case(o.trim_end_matches('/'))));
+    let allow = declared.map(str::to_owned).or_else(|| s.0.cors_origin.clone());
+    let Some(origin) = allow.as_deref().and_then(|o| HeaderValue::from_str(o).ok()) else { return next.run(req).await };
     let preflight = req.method() == Method::OPTIONS;
     let mut res = if preflight { StatusCode::NO_CONTENT.into_response() } else { next.run(req).await };
     let headers = res.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, authorization, x-api-key"));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, authorization, x-api-key, x-widget-key"));
     res
+}
+
+fn page(html: &'static str, frame: HeaderValue) -> Response {
+    ([(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")), (header::CONTENT_SECURITY_POLICY, frame)], html).into_response()
 }
 
 /// Routes de l'application : page de chat, API et documentation.
@@ -394,6 +448,7 @@ pub fn router(state: ServeState) -> Router {
     let protected = Router::new()
         .route("/api/info", get(info))
         .route("/api/agents", get(agents))
+        .route("/api/agents/{id}/files", get(agent_files))
         .route("/api/knowledge", get(knowledge))
         .route("/api/knowledge/{id}/index", post(reindex))
         .route("/api/search", post(search))
@@ -401,8 +456,15 @@ pub fn router(state: ServeState) -> Router {
         .route("/api/chat/stream", post(chat_stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_key));
 
+    let embed_policy = widget::frame_policy(&state.0.config.widget.origins);
+    let public_config = widget::script(&state.0.config.widget.public());
+    let own_policy = HeaderValue::from_static("frame-ancestors 'self'");
     Router::new()
-        .route("/", get(|| async { Html(CHAT_HTML) }))
+        .route("/", get(move || { let p = own_policy.clone(); async move { page(CHAT_HTML, p) } }))
+        .route("/embed", get(move || { let p = embed_policy.clone(); async move { page(CHAT_HTML, p) } }))
+        .route("/widget.js", get(move || { let js = public_config.clone(); async move { ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], js) } }))
+        .route("/assets/chat.js", get(|| async { ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], CHAT_JS) }))
+        .route("/assets/chat.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], CHAT_CSS) }))
         .route("/docs", get(|| async { Html(DOCS_HTML) }))
         .route("/docs/swagger-ui-bundle.js", get(|| async { asset("application/javascript; charset=utf-8", SWAGGER_JS) }))
         .route("/docs/swagger-ui.css", get(|| async { asset("text/css; charset=utf-8", SWAGGER_CSS) }))

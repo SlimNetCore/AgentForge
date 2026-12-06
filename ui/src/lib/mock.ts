@@ -635,7 +635,7 @@ Tâche : $ARGUMENTS
     case 'kb_index': return simulateIndex(a.onProgress as Channel<IndexProgress> | undefined)
     case 'kb_index_cancel': return null
     case 'kb_stats_all': return Object.fromEntries(db.kbs.map((k) => [k.id, [12, 87]]))
-    case 'app_export': return { dir: `${a.dest as string}\\${(a.name as string).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, agents: (a.agentIds as string[]).length, knowledge_bases: 1, files: 12, chunks: 87, port: a.port as number, requirements: ['Variable d\'environnement ANTHROPIC_API_KEY (clé Anthropic)', 'Ollama en marche, avec le modèle d\'embedding « nomic-embed-text »'] }
+    case 'app_export': return { dir: `${a.dest as string}\\${(a.name as string).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, agents: (a.agentIds as string[]).length, knowledge_bases: 1, files: 12, chunks: 87, port: a.port as number, requirements: ['Variable d\'environnement ANTHROPIC_API_KEY (clé Anthropic)', 'Ollama en marche, avec le modèle d\'embedding « nomic-embed-text »'], widget_key: 'k'.repeat(64), widget_origins: (a.widget as { origins: string[] }).origins, script_snippet: `<script src="http://localhost:${a.port as number}/widget.js" data-key="${'k'.repeat(64)}" defer></script>`, iframe_snippet: `<iframe src="http://localhost:${a.port as number}/embed#k=${'k'.repeat(64)}" title="Assistant"></iframe>` }
     case 'app_export_start': return null
     case 'kb_open_source': return null
     case 'chat_files': return ['docs/deploiement.md', 'docs/securite.md', 'src/auth/jwt.rs']

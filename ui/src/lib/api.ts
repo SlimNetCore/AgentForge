@@ -438,7 +438,7 @@ export const api = {
   kbIndexCancel: (kbId: string) => invoke<void>('kb_index_cancel', { kbId }),
   /** Par base : [fichiers, extraits] indexés. */
   kbStatsAll: () => invoke<Record<string, [number, number]>>('kb_stats_all'),
-  appExport: (p: { name: string; description: string; agentIds: string[]; dest: string; port: number }) => invoke<AppExport>('app_export', p),
+  appExport: (p: { name: string; description: string; agentIds: string[]; dest: string; port: number; widget: { origins: string[]; title: string; accent: string } }) => invoke<AppExport>('app_export', p),
   appExportStart: (dir: string) => invoke<void>('app_export_start', { dir }),
   kbDelete: (kbId: string) => invoke<void>('kb_delete', { kbId }),
   kbAgentsAll: () => invoke<Record<string, string[]>>('kb_agents_all'),
@@ -492,4 +492,11 @@ export interface AppExport {
   chunks: number
   port: number
   requirements: string[]
+  /** Clé publique du widget : n'ouvre que le chat. */
+  widget_key: string
+  widget_origins: string[]
+  /** Balise `<script>` (bulle de chat) à coller dans une application existante. */
+  script_snippet: string
+  /** Iframe équivalente. */
+  iframe_snippet: string
 }

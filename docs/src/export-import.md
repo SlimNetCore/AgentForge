@@ -7,7 +7,7 @@ Un **paquet** contient tout ce qu'il faut pour reproduire une équipe sur une au
 - **Exporter** : bouton *Exporter* du Studio → choisir *Paquet AgentForge* et les éléments à inclure (liste de sélection).
 - **Importer** : bouton *Importer* → choisir le fichier ; un aperçu liste ce qui sera créé ou remplacé avant validation.
 
-D'autres formats d'export existent : définitions de workflow lisibles (les relations de boucle et de dialogue y sont décrites en clair), et **application autonome** (le pipeline empaqueté dans un exécutable/serveur).
+D'autres formats d'export existent : définitions de workflow lisibles (les relations de boucle et de dialogue y sont décrites en clair), et **application autonome** (le pipeline empaqueté dans un exécutable/serveur) ; elle se livre en chat autonome, en iframe ou en bulle de chat intégrable : voir [Application exportée](application-exportee.md).
 
 ## Sauvegardes
 

@@ -1,4 +1,4 @@
-import { Check, Rocket } from 'lucide-react'
+import { Check, Copy, Rocket } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { FolderInput } from '@/components/FolderInput'
@@ -30,6 +30,9 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
   const [selected, setSelected] = useState<string[]>([agentId])
   const [dest, setDest] = useState('')
   const [port, setPort] = useState('8787')
+  const [origins, setOrigins] = useState('')
+  const [widgetTitle, setWidgetTitle] = useState('')
+  const [accent, setAccent] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<AppExport | null>(null)
@@ -53,7 +56,16 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
     setBusy(true)
     setError(null)
     try {
-      setDone(await api.appExport({ name: name.trim(), description, agentIds: selected, dest: dest.trim(), port: portNumber }))
+      setDone(
+        await api.appExport({
+          name: name.trim(),
+          description,
+          agentIds: selected,
+          dest: dest.trim(),
+          port: portNumber,
+          widget: { origins: origins.split(/[\s,;]+/).filter(Boolean), title: widgetTitle.trim(), accent: accent.trim() },
+        }),
+      )
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -100,6 +112,14 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
               )}
               <p className="mt-2 text-xs text-muted-foreground">
                 Les clés ne sont pas copiées dans le dossier. Sur ce poste, celles enregistrées dans AgentForge sont réutilisées. Le fichier LISEZMOI.md du dossier explique comment protéger et exposer l’API.
+              </p>
+            </div>
+            <div className="grid gap-2" data-testid="deploy-integration">
+              <div className="text-xs font-medium">Intégrer le chat dans une application existante</div>
+              <Snippet label="Bulle de chat (script)" code={done.script_snippet} />
+              <Snippet label="Page ou intranet (iframe)" code={done.iframe_snippet} />
+              <p className="text-xs text-muted-foreground">
+                Remplacez http://localhost:{done.port} par l’adresse publique du serveur. Origines autorisées : {done.widget_origins.length ? done.widget_origins.join(', ') : 'aucune (à déclarer dans agentforge-app.json)'}. La clé du widget n’ouvre que le chat ; le fichier integration.html du dossier reprend ces extraits.
               </p>
             </div>
             {started && <p className="text-xs text-state-success">Serveur lancé dans une fenêtre à part ; le chat s’ouvre dans votre navigateur.</p>}
@@ -156,6 +176,24 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
               </div>
             </div>
             {!validPort && <p className="text-xs text-destructive">Le port doit être un nombre entre 1024 et 65535.</p>}
+            <div className="grid gap-3 rounded-md border p-3">
+              <div className="text-xs font-medium">Intégration dans d’autres applications (facultatif)</div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="deploy-origins">Origines autorisées</Label>
+                <Textarea id="deploy-origins" rows={2} value={origins} onChange={(e) => setOrigins(e.target.value)} placeholder="https://intranet.exemple.fr, https://crm.exemple.fr" />
+                <p className="text-xs text-muted-foreground">Seules ces pages pourront afficher le chat (bulle ou iframe). Une origine = https://hôte[:port], sans chemin.</p>
+              </div>
+              <div className="grid grid-cols-[1fr_9rem] gap-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="deploy-wtitle">Titre de la bulle</Label>
+                  <Input id="deploy-wtitle" value={widgetTitle} onChange={(e) => setWidgetTitle(e.target.value)} placeholder={name || 'Assistant'} />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="deploy-accent">Couleur</Label>
+                  <Input id="deploy-accent" value={accent} onChange={(e) => setAccent(e.target.value)} placeholder="#2f5fd0" />
+                </div>
+              </div>
+            </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
             <DialogFooter>
               <Button disabled={!valid || busy} onClick={() => void run()}>
@@ -166,5 +204,30 @@ export function DeployDialog({ open, onOpenChange, agentId, kbs, links }: Props)
         )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Extrait de code à copier. */
+function Snippet({ label, code }: { label: string; code: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+        <span>{label}</span>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 hover:text-foreground"
+          onClick={() => {
+            void navigator.clipboard?.writeText(code).then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1200)
+            })
+          }}
+        >
+          <Copy className="size-3" /> {copied ? 'Copié' : 'Copier'}
+        </button>
+      </div>
+      <pre className="overflow-x-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px] break-all whitespace-pre-wrap">{code}</pre>
+    </div>
   )
 }

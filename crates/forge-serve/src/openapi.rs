@@ -66,6 +66,12 @@ pub fn spec(config: &AppConfig, protected: bool) -> Value {
                 "tags": ["Application"], "summary": "Agents de l'application et leurs bases de connaissance", "operationId": "listAgents",
                 "responses": responses(json_ok("Liste des agents.", json!({ "type": "array", "items": reference("Agent") })), &auth)
             }},
+            "/api/agents/{id}/files": { "get": {
+                "tags": ["Connaissance"], "summary": "Fichiers indexés qu'un agent peut interroger", "operationId": "agentFiles",
+                "description": "Chemins exacts, utilisables dans le champ `files` de `/api/chat` pour limiter la recherche.",
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Identifiant ou nom de l'agent." }],
+                "responses": responses(json_ok("Chemins des fichiers.", json!({ "type": "array", "items": { "type": "string" } })), &[("401", "Clé d'API ou de widget absente ou invalide."), ("404", "Agent inconnu.")])
+            }},
             "/api/chat": { "post": {
                 "tags": ["Chat"], "summary": "Poser une question (réponse complète)", "operationId": "chat",
                 "description": "Recherche les extraits pertinents dans les bases de l'agent, puis fait répondre le modèle en citant ses sources `[n]`.",
@@ -130,7 +136,11 @@ pub fn spec(config: &AppConfig, protected: bool) -> Value {
                 "ChatRequest": { "type": "object", "required": ["question"], "properties": {
                     "agent": { "type": "string", "description": "Identifiant ou nom de l'agent. Absent : agent par défaut." },
                     "question": { "type": "string", "example": "Quelles sont les conditions de résiliation ?" },
-                    "history": { "type": "array", "items": reference("Turn"), "description": "Échanges précédents, du plus ancien au plus récent." }
+                    "history": { "type": "array", "items": reference("Turn"), "description": "Échanges précédents, du plus ancien au plus récent." },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Limiter la recherche à ces fichiers (chemins exacts, voir `/api/agents/{id}/files`). Vide : tous." },
+                    "kbs": { "type": "array", "items": { "type": "string" }, "description": "Limiter la recherche à ces bases parmi celles de l'agent. Vide : toutes. Une base hors accès de l'agent est ignorée." },
+                    "wide": { "type": "boolean", "description": "Davantage d'extraits pour cette question." },
+                    "rerank": { "type": "boolean", "description": "Re-classer les extraits avec le modèle (plus précis, une requête de plus)." }
                 }},
                 "Citation": { "type": "object", "properties": {
                     "index": { "type": "integer", "description": "Numéro [n] utilisé dans la réponse." },
