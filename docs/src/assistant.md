@@ -40,7 +40,19 @@ Ce que quelqu'un d'autre a changé depuis n'est **jamais écrasé** : l'élémen
 
 **Ce que l'annulation ne couvre pas** : les fichiers écrits et les commandes lancées par l'Assistant, l'attribution d'un skill à un agent qui existait déjà, la disposition des nœuds dans le Studio, et un pipeline que l'Assistant a **lancé**.
 
-> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions, la file d'attente, les modes de permission et le retour en arrière. Les mentions `@` et commandes `/`, l'aperçu en direct, la barre d'état (coût, contexte, résumé automatique) et le partage de conversation arrivent ensuite.
+## Joindre du contexte : `@` et `/`
+
+- **`@`** dans la zone de saisie ouvre la liste des agents, des pipelines et des bases de connaissance (flèches, Entrée ou Tab pour choisir). L'élément choisi devient une pastille sous le message ; l'Assistant reçoit son contenu en tête de sa consigne : pour un agent, son rôle, son modèle, ses outils et ses instructions ; pour un pipeline, ses agents et ses liens ; pour une base, les cinq extraits les plus proches de votre question. Un élément supprimé entre-temps est signalé à l'Assistant sans faire échouer l'envoi. Jamais de clé ni de secret dans ce qui est joint.
+- **`/`** en tout début de message propose des commandes : `/nouveau` (créer un pipeline : `/nouveau trier mes e-mails`), `/expliquer` et `/optimiser` (avec un `@pipeline` ou `@agent`), `/auditer` (coût et robustesse d'un pipeline joint, ou de tous). Ce sont des modèles de message : la commande est remplacée par la demande complète avant l'envoi.
+- Un message mis en file d'attente pendant que l'Assistant travaille part sans ses éléments joints.
+
+## Barre d'état et résumé automatique
+
+La barre sous la zone de saisie montre le modèle, le mode, les **jetons** et le **coût** de la conversation, et le **remplissage du contexte**. Le coût vient des tarifs réglés dans les paramètres : sans tarif pour le modèle, il affiche « — » (jamais 0). La taille du contexte est une estimation (un jeton pour quatre caractères) et la fenêtre du modèle est estimée par famille (Claude 200 000, Gemini 1 000 000, GPT 128 000, autres 32 000).
+
+Quand le contexte est plein à **70 %** et que la conversation compte plus de huit tours en attente, l'Assistant **résume les anciens messages** avec le modèle de la conversation (une fois par envoi), garde les six derniers tels quels et enregistre le résumé dans la conversation. Si le résumé échoue, la conversation continue avec l'historique tronqué comme avant.
+
+> **Où en est-on ?** Cette version apporte les conversations, le texte en direct, les cartes d'actions, la file d'attente, les modes de permission, le retour en arrière, les mentions `@`, les commandes `/`, la barre d'état et le résumé automatique. L'aperçu en direct du pipeline en construction et le partage de conversation en lecture arrivent ensuite.
 
 ## Ce que l'assistant sait construire
 
