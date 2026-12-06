@@ -78,6 +78,11 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
   const msgsRef = useRef<Msg[]>([])
   msgsRef.current = msgs
   const requestRef = useRef<string | null>(null)
+  // Agent affiché maintenant : une réponse ou une sauvegarde qui revient après un changement d'agent est ignorée.
+  const agentRef = useRef(agentId)
+  agentRef.current = agentId
+  // Les sauvegardes passent l'une après l'autre : pas de doublon, pas d'écrasement.
+  const saveQueue = useRef<Promise<void>>(Promise.resolve())
   const stoppedRef = useRef(false)
   const current = convs.find((c) => c.id === currentId)
 
@@ -150,19 +155,28 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
       setNotice(errorMessage(e))
     }
   }
-  const saveCurrent = async () => {
+  const saveNow = async () => {
+    const agent = agentRef.current
+    const startId = currentRef.current
     const list = msgsRef.current.filter((m) => m.content || m.error)
     const firstQuestion = list.find((m) => m.role === 'user')
     if (!firstQuestion) return
     const stored = list.map((m) => (m.citations ? { ...m, citations: m.citations.map((c) => ({ ...c, snippet: c.snippet.slice(0, 600) })) } : m))
+    const title = firstQuestion.content.slice(0, 70)
     try {
-      const saved = await api.kbConvSave(agentId, currentRef.current, firstQuestion.content.slice(0, 70), { msgs: stored })
+      // Conversation supprimée ailleurs ou sortie de l'historique : on en recrée une au lieu de bloquer.
+      const saved = await api.kbConvSave(agent, startId, title, { msgs: stored }).catch(() => (startId ? api.kbConvSave(agent, null, title, { msgs: stored }) : Promise.reject(new Error('enregistrement impossible'))))
+      if (agentRef.current !== agent || currentRef.current !== startId) return // l'utilisateur est passé à autre chose
       currentRef.current = saved.id
       setCurrentId(saved.id)
       setConvs((prev) => keepRecent([toConversation(saved), ...prev.filter((x) => x.id !== saved.id)], MAX_CONVERSATIONS))
     } catch (e) {
-      setNotice(`Conversation non enregistrée : ${errorMessage(e)}`)
+      if (agentRef.current === agent) setNotice(`Conversation non enregistrée : ${errorMessage(e)}`)
     }
+  }
+  const saveCurrent = () => {
+    saveQueue.current = saveQueue.current.then(saveNow, saveNow)
+    return saveQueue.current
   }
   const deleteCurrent = async () => {
     if (currentId) {
@@ -210,6 +224,7 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
     setSelected([])
     setPickerOpen(false)
     setKbPickerOpen(false)
+    setBusy(false)
     setKbs([])
     setKbChoice(remembered<string[]>(`chat_kbs:${agentId}`, []))
     setRerank(remembered<boolean>(`chat_rerank:${agentId}`, false))
@@ -218,6 +233,9 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
     void api.kbListForAgent(agentId).then((k) => !cancelled && setKbs(k)).catch(() => !cancelled && setKbs([]))
     return () => {
       cancelled = true
+      // Changer d'agent (ou quitter) pendant une réponse l'arrête : pas de jetons dépensés pour rien.
+      if (requestRef.current) void api.chatCancel(requestRef.current).catch(() => undefined)
+      requestRef.current = null
     }
   }, [agentId])
   useEffect(() => {
@@ -288,27 +306,33 @@ export function ChatPanel({ agentId, agentName }: { agentId: string; agentName: 
 
   const ask = async (question: string, before: Msg[], wide: boolean) => {
     const history = before.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }))
+    const agent = agentId
     const requestId = crypto.randomUUID()
     requestRef.current = requestId
     stoppedRef.current = false
     setBusy(true)
     setNotice(null)
     setMsgs([...before, { role: 'user', content: question }, { role: 'assistant', content: '' }])
+    const live = () => agentRef.current === agent
     try {
       await api.chatSend(agentId, history, question, (e) => {
+        if (!live()) return
         if (e.type === 'rewritten') patchLast((m) => ({ ...m, rewritten: e.query }))
         else if (e.type === 'sources') patchLast((m) => ({ ...m, citations: e.citations }))
         else if (e.type === 'delta') patchLast((m) => ({ ...m, content: m.content + e.text }))
         else if (e.type === 'error') patchLast((m) => ({ ...m, error: e.message }))
       }, { files: selected, wide, kbs: activeKbs, rerank, requestId })
-      if (stoppedRef.current) patchLast((m) => (m.content ? m : { ...m, error: 'Réponse arrêtée.' }))
+      if (live() && stoppedRef.current) patchLast((m) => (m.content ? m : { ...m, error: 'Réponse arrêtée.' }))
     } catch (e) {
-      patchLast((m) => ({ ...m, error: errorMessage(e) }))
+      if (live()) patchLast((m) => ({ ...m, error: errorMessage(e) }))
     } finally {
-      requestRef.current = null
-      setBusy(false)
-      // L'état n'est à jour qu'après le rendu : on enregistre au tour suivant.
-      setTimeout(() => void saveCurrent(), 0)
+      // Si l'agent a changé entre-temps, l'écran appartient à un autre agent : on n'y touche plus.
+      if (agentRef.current === agent) {
+        requestRef.current = null
+        setBusy(false)
+        // L'état n'est à jour qu'après le rendu : on enregistre au tour suivant.
+        setTimeout(() => void saveCurrent(), 0)
+      }
     }
   }
 

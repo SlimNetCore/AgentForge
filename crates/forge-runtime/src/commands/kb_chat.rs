@@ -78,15 +78,19 @@ pub async fn kb_conv_import_legacy(state: &Runtime, agent_id: String, owner: Opt
     let key = format!("chat_history:{agent_id}");
     let Some(old) = state.db.get_setting(&key).await? else { return Ok(0) };
     let items = old.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    // La clé est vidée AVANT l'insertion : deux appels simultanés ne reprennent pas deux fois les mêmes conversations.
+    state.db.set_setting(&key, &json!({ "items": [] })).await?;
     let mut imported = 0;
     // Du plus ancien au plus récent : l'ordre d'origine se retrouve à la lecture.
     for conv in items.iter().rev() {
         let title = conv.get("title").and_then(Value::as_str).unwrap_or_default();
         let msgs = conv.get("msgs").cloned().unwrap_or_else(|| json!([]));
-        kb_conv_save(state, agent_id.clone(), None, title.to_owned(), json!({ "msgs": msgs }), None).await?;
-        imported += 1;
+        // Une conversation refusée (trop volumineuse) est ignorée : elle ne bloque pas les autres.
+        match kb_conv_save(state, agent_id.clone(), None, title.to_owned(), json!({ "msgs": msgs }), None).await {
+            Ok(_) => imported += 1,
+            Err(e) => tracing::warn!(error = %e, title, "legacy conversation skipped"),
+        }
     }
-    state.db.set_setting(&key, &json!({ "items": [] })).await?;
     Ok(imported)
 }
 
@@ -179,6 +183,34 @@ mod tests {
         let big = "x".repeat(super::MAX_BYTES + 1);
         let r = dispatch(&rt, &sara, "kb_conv_save", json!({ "agentId": "a1", "title": "t", "data": { "msgs": big } }), None).await;
         assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_operator_can_keep_and_share_their_own_conversations() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let op = member("op", Role::Operator);
+        let id = save(&rt, &op, "Ma question").await?;
+        dispatch(&rt, &op, "kb_conv_share", json!({ "id": id, "shared": true }), None).await?;
+        dispatch(&rt, &op, "kb_conv_delete", json!({ "id": id }), None).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_legacy_conversation_over_the_limit_is_skipped_and_the_old_key_is_emptied_first() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let big = "x".repeat(2_100_000);
+        rt.db.set_setting("chat_history:a1", &json!({ "items": [
+            { "id": "1", "title": "ok", "updated": 1, "msgs": [{ "role": "user", "content": "q" }] },
+            { "id": "2", "title": "trop gros", "updated": 2, "msgs": [{ "role": "user", "content": big }] },
+        ] })).await?;
+        let local = Caller::local();
+        assert_eq!(dispatch(&rt, &local, "kb_conv_import_legacy", json!({ "agentId": "a1" }), None).await?, 1, "la trop grosse est ignorée, l'autre reprise");
+        assert_eq!(dispatch(&rt, &local, "kb_conv_import_legacy", json!({ "agentId": "a1" }), None).await?, 0, "pas de ré-import en double");
+        let list = dispatch(&rt, &local, "kb_conv_list", json!({ "agentId": "a1" }), None).await?;
+        assert_eq!(list.as_array().map(Vec::len), Some(1));
         Ok(())
     }
 

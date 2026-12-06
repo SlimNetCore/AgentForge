@@ -49,22 +49,17 @@ pub fn effective_kbs(accessible: &[String], wanted: &[String]) -> Vec<String> {
     accessible.iter().filter(|id| wanted.contains(id)).cloned().collect()
 }
 
-/// Deux extraits de la même base et du même fichier dont les lignes se touchent ou se chevauchent.
+/// Deux extraits de la même base et du même fichier dont les lignes se suivent sans trou ni partage.
 fn touches(a: &Hit, b: &Hit) -> bool {
-    a.kb_id == b.kb_id && a.path == b.path && a.start_line <= b.end_line + 1 && b.start_line <= a.end_line + 1
+    a.kb_id == b.kb_id && a.path == b.path && (a.end_line + 1 == b.start_line || b.end_line + 1 == a.start_line)
 }
 
 /// Un seul extrait continu à partir de deux qui se touchent : les lignes communes ne sont pas répétées.
 fn join(a: &Hit, b: &Hit) -> Hit {
-    let (first, second) = if a.start_line <= b.start_line { (a, b) } else { (b, a) };
-    let skip = usize::try_from((first.end_line - second.start_line + 1).max(0)).unwrap_or(0);
-    let mut content = first.content.clone();
-    let tail: Vec<&str> = second.content.lines().skip(skip).collect();
-    if !tail.is_empty() {
-        content.push('\n');
-        content.push_str(&tail.join("\n"));
-    }
-    Hit { kb_id: a.kb_id.clone(), path: a.path.clone(), start_line: first.start_line.min(second.start_line), end_line: first.end_line.max(second.end_line), content, distance: a.distance.min(b.distance) }
+    let (first, second) = if a.start_line < b.start_line { (a, b) } else { (b, a) };
+    let content = format!("{}
+{}", first.content, second.content);
+    Hit { kb_id: a.kb_id.clone(), path: a.path.clone(), start_line: first.start_line, end_line: second.end_line, content, distance: a.distance.min(b.distance) }
 }
 
 /// Fusionne les extraits d'un même fichier (et d'une même base) dont les lignes se touchent ou se chevauchent : le
@@ -385,14 +380,21 @@ mod tests {
 
     #[test]
     fn adjacent_hits_of_one_file_are_merged_and_keep_their_line_range() {
-        let merged = merge_hits(vec![hit("k", "a.rs", 1, 10, 0.2), hit("k", "a.rs", 8, 15, 0.4), hit("k", "a.rs", 16, 20, 0.5)]);
+        let merged = merge_hits(vec![hit("k", "a.rs", 1, 10, 0.2), hit("k", "a.rs", 11, 15, 0.4), hit("k", "a.rs", 16, 20, 0.5)]);
         assert_eq!(merged.len(), 1);
         let m = &merged[0];
-        assert_eq!((m.start_line, m.end_line), (1, 20), "chevauchement (8-10) et contiguïté (15|16) fusionnés");
+        assert_eq!((m.start_line, m.end_line), (1, 20), "contiguïté stricte (10|11 et 15|16) fusionnée");
         assert_eq!(m.content.lines().count(), 20, "les lignes communes ne sont pas répétées");
         assert!((m.distance - 0.2).abs() < f64::EPSILON, "la meilleure distance est gardée");
         assert!(m.content.starts_with("l1
 ") && m.content.ends_with("l20"));
+    }
+
+    #[test]
+    fn hits_sharing_a_line_are_kept_apart_so_no_text_is_lost() {
+        // Deux morceaux d'une même ligne très longue : (5,5) et (5,5), ou une frontière en milieu de ligne.
+        let merged = merge_hits(vec![hit("k", "a.rs", 5, 5, 0.2), hit("k", "a.rs", 5, 5, 0.3), hit("k", "a.rs", 1, 5, 0.4)]);
+        assert_eq!(merged.len(), 3, "une ligne partagée n'est jamais fusionnée : rien n'est jeté");
     }
 
     #[test]
@@ -403,7 +405,7 @@ mod tests {
 
     #[test]
     fn merging_keeps_the_relevance_order() {
-        let merged = merge_hits(vec![hit("k", "b.rs", 1, 5, 0.1), hit("k", "a.rs", 1, 10, 0.2), hit("k", "c.rs", 1, 5, 0.3), hit("k", "a.rs", 9, 12, 0.35)]);
+        let merged = merge_hits(vec![hit("k", "b.rs", 1, 5, 0.1), hit("k", "a.rs", 1, 10, 0.2), hit("k", "c.rs", 1, 5, 0.3), hit("k", "a.rs", 11, 12, 0.35)]);
         let order: Vec<&str> = merged.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(order, ["b.rs", "a.rs", "c.rs"], "a.rs garde la place de son meilleur extrait");
     }
