@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { analyzePipeline, mcpEntries, tokensOf, type Advice, type AdviceAction, type AdviceCategory, type AdvisorInput, type AdvisorReport, type McpServer, type RewriteTarget } from '@/lib/advisor'
+import { analyzePipeline, CONDENSED_KEY, condensedKey, mcpEntries, textSignature, tokensOf, type Advice, type AdviceAction, type AdviceCategory, type AdvisorInput, type AdvisorReport, type McpServer, type RewriteTarget } from '@/lib/advisor'
 import { api, errorMessage } from '@/lib/api'
 import { parseSkill, serializeSkill } from '@/lib/skill'
 import type { Agent, PipelineDetail } from '@/lib/types'
@@ -41,7 +41,12 @@ export async function gather(agents: Agent[], detail: PipelineDetail, withModels
       return { id: a.id, skills, policy, shown, names: (policy ? catalog.filter((t) => policy.includes(t.name)) : catalog).map((t) => t.name), connections, options }
     }),
   )
-  const [stats, mcp, toolUsage] = await Promise.all([api.agentStats(), api.settingsGet<{ servers?: McpServer[] }>('mcp_servers'), api.agentToolUsage()])
+  const [stats, mcp, toolUsage, condensed] = await Promise.all([
+    api.agentStats(),
+    api.settingsGet<{ servers?: McpServer[] }>('mcp_servers'),
+    api.agentToolUsage(),
+    api.settingsGet<Record<string, string>>(CONDENSED_KEY).catch(() => null),
+  ])
   // Sert à proposer un modèle plus léger qui existe vraiment ; un fournisseur injoignable donne une liste vide.
   const providers = [...new Set(members.map((a) => a.provider))]
   const models = Object.fromEntries(withModels ? await Promise.all(providers.map(async (p) => [p, await api.llmModels(p).catch(() => [] as string[])] as const)) : [])
@@ -50,6 +55,7 @@ export async function gather(agents: Agent[], detail: PipelineDetail, withModels
     agents: members,
     edges: detail.edges,
     skills: map((x) => x.skills),
+    condensed: condensed ?? {},
     toolPolicy: map((x) => x.policy),
     toolCount: map((x) => x.shown),
     toolNames: map((x) => x.names),
@@ -60,6 +66,14 @@ export async function gather(agents: Agent[], detail: PipelineDetail, withModels
     mcpServers: mcp?.servers ?? [],
     models,
   }
+}
+
+/** Note des textes comme déjà raccourcis ou déjà denses : le conseiller ne les reproposera que s'ils changent. */
+async function markCondensed(entries: { kind: 'skill' | 'prompt'; id: string; text: string }[]) {
+  if (entries.length === 0) return
+  const current = (await api.settingsGet<Record<string, string>>(CONDENSED_KEY).catch(() => null)) ?? {}
+  for (const e of entries) current[condensedKey(e.kind, e.id)] = textSignature(e.text)
+  await api.settingsSet(CONDENSED_KEY, current)
 }
 
 /** Remplace la sélection de serveurs MCP d'un agent, sans toucher à ses autres connexions. */
@@ -242,6 +256,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
     setMode('rewrite')
     setBusy('rewrite')
     setError(null)
+    const dense: { kind: 'skill' | 'prompt'; id: string; text: string }[] = []
     try {
       const [list, skills] = await Promise.all([api.agentList(), api.skillList()])
       for (const t of wanted) {
@@ -267,7 +282,9 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
             after = await api.textCondense(agent.provider, agent.model, 'prompt', before)
           }
           // Moins de 10 % de gain : le texte était déjà dense, le remplacer ne vaut pas le risque.
-          update({ before, after, status: tokensOf(after) <= tokensOf(before) * 0.9 ? 'ready' : 'same' })
+          const worth = tokensOf(after) <= tokensOf(before) * 0.9
+          if (!worth) dense.push({ kind: t.kind, id: t.id, text: before })
+          update({ before, after, status: worth ? 'ready' : 'same' })
         } catch (e) {
           update({ status: 'failed', note: errorMessage(e) })
         }
@@ -275,6 +292,12 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
     } catch (e) {
       setError(errorMessage(e))
     } finally {
+      // Un texte jugé dense n'est plus proposé tant qu'il ne change pas : le conseil disparaît de la liste et du canevas.
+      if (dense.length > 0) {
+        await markCondensed(dense).catch(() => undefined)
+        await Promise.resolve(onChanged()).catch(() => undefined)
+        await analyze()
+      }
       if (runId.current === id) setBusy(null)
     }
   }
@@ -296,6 +319,8 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
             if (!agent) throw new Error('agent introuvable')
             await api.agentUpdate({ ...agent, system_prompt: p.after })
           }
+          // La version courte ne sera pas reproposée au raccourcissement tant qu'elle ne change pas.
+          await markCondensed([{ kind: p.target.kind, id: p.target.id, text: p.after }]).catch(() => undefined)
           results.push({ title, status: 'done' })
         } catch (e) {
           results.push({ title: p.target.name, status: 'failed', note: errorMessage(e) })
@@ -674,7 +699,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                               {nf(was)} → {nf(now)} jetons (−{Math.round((1 - now / Math.max(1, was)) * 100)} %)
                             </span>
                           )}
-                          {p.status === 'same' && <span className="text-xs text-muted-foreground">Déjà dense : la proposition ne gagne presque rien ({nf(was)} → {nf(now)} jetons). Texte laissé tel quel.</span>}
+                          {p.status === 'same' && <span className="text-xs text-muted-foreground">Déjà dense : la proposition ne gagne presque rien ({nf(was)} → {nf(now)} jetons). Texte laissé tel quel ; il ne sera plus proposé tant qu’il ne change pas.</span>}
                           {p.status === 'failed' && <span className="text-xs text-state-error">Échec : {p.note}</span>}
                         </span>
                       </label>
@@ -709,7 +734,7 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
                     setMode(outcomes.length > 0 ? 'result' : 'browse')
                   }}
                 >
-                  {busy === 'rewrite' ? 'Arrêter' : 'Ne rien remplacer'}
+                  {busy === 'rewrite' ? 'Arrêter' : ready.length === 0 ? 'Fermer' : 'Ne rien remplacer'}
                 </Button>
                 <Button disabled={busy !== null || keep.size === 0} onClick={() => void saveRewrites()}>
                   <Scissors className="size-3.5" /> {busy === 'save' ? 'Enregistrement…' : `Remplacer par les versions courtes (${keep.size})`}

@@ -62,6 +62,8 @@ export interface AdvisorInput {
   agents: Agent[]
   edges: PipelineEdge[]
   skills: Record<string, Skill[]>
+  /** Textes déjà raccourcis ou jugés denses (clé `skill:<id>` ou `prompt:<id>` → empreinte du texte). */
+  condensed?: Record<string, string>
   /** Outils autorisés par agent ; `null` = tous. */
   toolPolicy: Record<string, string[] | null>
   /** Nombre d'outils réellement présentés à l'agent. */
@@ -93,6 +95,17 @@ const MCP = 'mcp:'
 const MCP_NONE = 'mcp:-'
 /** Estimation courante : un jeton pour quatre caractères. */
 export const tokensOf = (text: string): number => Math.round(text.length / 4)
+
+/** Réglage où sont notés les textes déjà raccourcis, ou jugés déjà denses. */
+export const CONDENSED_KEY = 'advisor:condensed'
+export const condensedKey = (kind: 'skill' | 'prompt', id: string) => `${kind}:${id}`
+
+/** Empreinte d'un texte : dès qu'il change, il peut de nouveau être proposé au raccourcissement. */
+export function textSignature(text: string): string {
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
+  return `${text.length}:${h >>> 0}`
+}
 /** Coût approximatif de la définition d'un outil, envoyée à chaque appel du modèle. */
 const TOOL_TOKENS = 150
 /** Limite d'étapes proposée : assez haute pour un agent qui écrit du code, assez basse pour borner un dérapage. */
@@ -239,7 +252,11 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
     const fixed = prompt + skillTokens + tools
     fixedTokens += fixed
 
-    if (skillTokens > 3000) {
+    const settled = (kind: 'skill' | 'prompt', id: string, text: string) => input.condensed?.[condensedKey(kind, id)] === textSignature(text)
+    const heavy = skills.filter((s) => tokensOf(s.content) >= 400)
+    const shortenable = heavy.filter((s) => !settled('skill', s.id, s.content))
+    // Si tous les skills lourds ont déjà été raccourcis ou jugés denses, il n'y a plus rien à proposer ici.
+    if (skillTokens > 3000 && (heavy.length === 0 || shortenable.length > 0)) {
       const biggest = [...skills].sort((x, y) => y.content.length - x.content.length).slice(0, 3)
       advice.push({
         id: `skills-${a.id}`,
@@ -249,7 +266,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         title: `${a.name} : ${skills.length} skill${skills.length > 1 ? 's' : ''}, environ ${nf(skillTokens)} jetons à chaque appel`,
         detail: `Tous les skills attribués sont recopiés en entier dans les instructions, à chaque appel du modèle. Les plus lourds : ${biggest.map((s) => `${s.name} (${nf(tokensOf(s.content))})`).join(', ')}. La plateforme peut rédiger une version plus courte de chacun, sans retirer de règle : vous comparez l’avant et l’après, puis vous validez.`,
         gain: `souvent 30 à 50 % de ${nf(skillTokens)} jetons par appel, pour tous les agents qui utilisent ces skills`,
-        rewrite: [...skills].filter((s) => tokensOf(s.content) >= 400).sort((x, y) => y.content.length - x.content.length).map((s) => ({ kind: 'skill' as const, id: s.id, name: s.name, agentId: a.id, tokens: tokensOf(s.content) })),
+        rewrite: [...shortenable].sort((x, y) => y.content.length - x.content.length).map((s) => ({ kind: 'skill' as const, id: s.id, name: s.name, agentId: a.id, tokens: tokensOf(s.content) })),
       })
     }
     const learned = skills.filter((s) => s.origin === 'learned')
@@ -270,7 +287,7 @@ export function analyzePipeline(input: AdvisorInput): AdvisorReport {
         },
       })
     }
-    if (prompt > 2500) {
+    if (prompt > 2500 && !settled('prompt', a.id, a.system_prompt)) {
       advice.push({
         id: `prompt-${a.id}`,
         category: 'tokens',
