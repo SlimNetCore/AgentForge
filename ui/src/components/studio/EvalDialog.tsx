@@ -1,5 +1,5 @@
-import { ClipboardCheck, Play, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ClipboardCheck, Play, Trash2, TrendingDown, TrendingUp } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
+import { compareRuns, versionTag, type CaseResult, type EvalRun, type Trend } from '@/lib/evalRuns'
 import { PROVIDERS } from '@/lib/providers'
 import type { LlmProvider, Pipeline, Task } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -23,21 +24,11 @@ interface EvalCase {
   /** Critères rédigés, notés par le modèle juge. */
   criteria?: string
 }
-interface CaseResult {
-  case: string
-  status: 'succeeded' | 'failed' | 'cancelled' | 'timeout'
-  /** Note sur 10 ; `null` si rien ne permettait de noter. */
-  score: number | null
-  detail: string
-}
-interface EvalRun {
-  at: string
-  average: number | null
-  results: CaseResult[]
-}
 interface EvalConfig {
   cases: EvalCase[]
   judge: { provider: LlmProvider; model: string }
+  /** Moyenne minimale (sur 10) pour que la campagne soit déclarée conforme. */
+  threshold?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -63,7 +54,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
   const runsKey = `eval_runs:${pipeline.id}`
   useEffect(() => {
     if (!open) return
-    void api.settingsGet<EvalConfig>(cfgKey).then((v) => v && setCfg({ cases: v.cases ?? [], judge: v.judge ?? { provider: 'anthropic', model: 'claude-sonnet-5-5' } }))
+    void api.settingsGet<EvalConfig>(cfgKey).then((v) => v && setCfg({ cases: v.cases ?? [], judge: v.judge ?? { provider: 'anthropic', model: 'claude-sonnet-5-5' }, threshold: v.threshold }))
     void api.settingsGet<{ runs?: EvalRun[] }>(runsKey).then((v) => setRuns(v?.runs ?? []))
   }, [open, cfgKey, runsKey])
 
@@ -72,6 +63,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
 
   const runCase = async (c: EvalCase): Promise<CaseResult> => {
     const task = await api.pipelineRun(pipeline.id, `Éval · ${c.name || 'cas'}`, c.input)
+    const base = { case_id: c.id, case: c.name, task_id: task.id }
     // Attente de la fin (30 min au plus), en relisant l'état de la tâche.
     let done: Task | undefined
     for (let i = 0; i < 900 && !stop.current; i++) {
@@ -84,9 +76,9 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
     }
     if (!done) {
       await api.taskCancel(task.id).catch(() => undefined)
-      return { case: c.name, status: 'timeout', score: 0, detail: stop.current ? 'Évaluation interrompue.' : 'Délai dépassé (validation humaine en attente ?).' }
+      return { ...base, status: 'timeout', score: 0, detail: stop.current ? 'Évaluation interrompue.' : 'Délai dépassé (validation humaine en attente ?).' }
     }
-    if (done.status !== 'succeeded') return { case: c.name, status: done.status as CaseResult['status'], score: 0, detail: done.error ?? 'Exécution non réussie.' }
+    if (done.status !== 'succeeded') return { ...base, status: done.status as CaseResult['status'], score: 0, detail: done.error ?? 'Exécution non réussie.' }
 
     const output = outputOf(done)
     const notes: string[] = []
@@ -108,7 +100,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
       }
     }
     if (score === null) notes.push('Aucun critère : seule la réussite de l’exécution est vérifiée.')
-    return { case: c.name, status: 'succeeded', score, detail: notes.join(' · ') }
+    return { ...base, status: 'succeeded', score, detail: notes.join(' · ') }
   }
 
   const runAll = async () => {
@@ -126,7 +118,11 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
       }
       const scored = results.filter((r) => r.score !== null)
       const average = scored.length ? scored.reduce((s, r) => s + (r.score ?? 0), 0) / scored.length : null
-      const next = [{ at: new Date().toISOString(), average, results }, ...runs].slice(0, 20)
+      // Version du pipeline évaluée : celle notée par la première exécution de la campagne.
+      const first = results.find((x) => x.task_id)?.task_id
+      const v = first ? await api.taskVersion(first).catch(() => null) : null
+      const version = v ? { id: v.version_id, number: v.number, label: v.label } : undefined
+      const next: EvalRun[] = [{ at: new Date().toISOString(), average, results, version }, ...runs].slice(0, 30)
       setRuns(next)
       await api.settingsSet(runsKey, { runs: next })
     } catch (e) {
@@ -136,9 +132,20 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
     }
   }
 
-  const shown = progress ? live : (runs[0]?.results ?? [])
-  const previous = runs[1]?.average ?? null
-  const latest = runs[0]?.average ?? null
+  const latestRun = runs[0]
+  const latest = latestRun?.average ?? null
+  const threshold = cfg.threshold ?? 7
+  // Référence de la comparaison : par défaut la dernière campagne d'une AUTRE version, sinon la précédente.
+  const [baselineAt, setBaselineAt] = useState<string | null>(null)
+  const baseline = useMemo(() => {
+    const others = runs.slice(1)
+    return others.find((r) => r.at === baselineAt) ?? others.find((r) => r.version?.id !== latestRun?.version?.id) ?? others[0]
+  }, [runs, baselineAt, latestRun])
+  const compared = useMemo(() => (latestRun ? compareRuns(latestRun, baseline) : []), [latestRun, baseline])
+  const regressions = compared.filter((c) => c.trend === 'regression').length
+  const improvements = compared.filter((c) => c.trend === 'improvement').length
+  const shown: { result: CaseResult; trend?: Trend; delta?: number; before?: CaseResult }[] = progress ? live.map((result) => ({ result })) : compared
+  const previous = baseline?.average ?? null
 
   return (
     <>
@@ -164,6 +171,12 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
               <ModelPicker provider={cfg.judge.provider} value={cfg.judge.model} onChange={(model) => setCfg({ ...cfg, judge: { ...cfg.judge, model } })} />
             </div>
           </div>
+
+          <label className="flex flex-wrap items-center gap-2 text-sm">
+            Seuil de conformité
+            <Input type="number" min={0} max={10} step={0.5} className="h-8 w-20" aria-label="Seuil de conformité" value={threshold} onChange={(e) => setCfg({ ...cfg, threshold: Math.min(10, Math.max(0, Number(e.target.value) || 0)) })} />
+            <span className="text-xs text-muted-foreground">/10 — chaque campagne est rattachée à la version du pipeline qu’elle évalue et comparée à la dernière campagne d’une autre version : un cas qui perd {1} point ou plus, ou qui échoue, est une régression.</span>
+          </label>
 
           <div className="grid gap-2">
             {cfg.cases.length === 0 && <p className="text-sm text-muted-foreground">Aucun cas. Ajoutez des consignes représentatives de l’usage réel.</p>}
@@ -209,11 +222,34 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
             <div className="grid gap-3">
               {!progress && latest !== null && (
                 <div className="text-sm">
+                  <span className="mr-2 rounded bg-muted px-1.5 py-0.5 text-xs">{versionTag(latestRun)}</span>
                   Moyenne : <b className={scoreColor(latest)}>{fmt(latest)}/10</b>
-                  {previous !== null && (
+                  {previous !== null && baseline && (
                     <span className={cn('ml-2', latest >= previous ? 'text-emerald-400' : 'text-red-400')}>
-                      {latest >= previous ? '▲' : '▼'} {Math.abs(latest - previous).toFixed(1)} par rapport à l’évaluation précédente
+                      {latest >= previous ? '▲' : '▼'} {Math.abs(latest - previous).toFixed(1)} par rapport à {versionTag(baseline)}
                     </span>
+                  )}
+                </div>
+              )}
+              {!progress && latestRun && (
+                <div
+                  data-testid="eval-verdict"
+                  className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-2 text-sm', regressions > 0 || (latest !== null && latest < threshold) ? 'border-red-500/50 bg-red-500/5' : 'border-emerald-500/40 bg-emerald-500/5')}
+                >
+                  <b>{regressions > 0 ? `${regressions} régression${regressions > 1 ? 's' : ''}` : latest !== null && latest < threshold ? 'Sous le seuil' : baseline ? 'Aucune régression' : 'Première campagne'}</b>
+                  {improvements > 0 && <span className="text-emerald-300">{improvements} amélioration{improvements > 1 ? 's' : ''}</span>}
+                  {latest !== null && <span className="text-xs text-muted-foreground">Seuil {threshold}/10 : {latest >= threshold ? 'atteint' : 'non atteint'}</span>}
+                  {runs.length > 2 && (
+                    <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+                      Comparer à
+                      <select className="h-7 rounded-md border bg-background px-1.5 text-xs text-foreground" aria-label="Campagne de référence" value={baseline?.at ?? ''} onChange={(e) => setBaselineAt(e.target.value)}>
+                        {runs.slice(1).map((r) => (
+                          <option key={r.at} value={r.at}>
+                            {versionTag(r)} — {new Date(r.at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} — {fmt(r.average)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                 </div>
               )}
@@ -222,14 +258,29 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
                   <tr>
                     <th className="pb-1 font-medium">Cas</th>
                     <th className="pb-1 font-medium">Note</th>
+                    <th className="pb-1 font-medium">Évolution</th>
                     <th className="pb-1 font-medium">Détail</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((r, i) => (
-                    <tr key={i} className="border-t align-top">
+                  {shown.map(({ result: r, trend, delta, before }, i) => (
+                    <tr key={i} className={cn('border-t align-top', trend === 'regression' && 'bg-red-500/5')}>
                       <td className="py-1.5 pr-3">{r.case || 'sans nom'}</td>
                       <td className={cn('py-1.5 pr-3 font-medium whitespace-nowrap', scoreColor(r.score))}>{fmt(r.score)}{r.score !== null && '/10'}</td>
+                      <td className="py-1.5 pr-3 text-xs whitespace-nowrap">
+                        {trend === 'regression' && (
+                          <span className="flex items-center gap-1 text-red-400" title={`Avant : ${fmt(before?.score ?? null)}`}>
+                            <TrendingDown className="size-3.5" /> {delta ? delta.toFixed(1) : 'échec'}
+                          </span>
+                        )}
+                        {trend === 'improvement' && (
+                          <span className="flex items-center gap-1 text-emerald-400" title={`Avant : ${fmt(before?.score ?? null)}`}>
+                            <TrendingUp className="size-3.5" /> {delta ? `+${delta.toFixed(1)}` : 'réparé'}
+                          </span>
+                        )}
+                        {trend === 'same' && <span className="text-muted-foreground">stable</span>}
+                        {trend === 'new' && <span className="text-muted-foreground">nouveau</span>}
+                      </td>
                       <td className="py-1.5 text-xs text-muted-foreground">{r.detail}</td>
                     </tr>
                   ))}
@@ -240,6 +291,7 @@ export function EvalDialog({ pipeline }: { pipeline: Pipeline }) {
                   Historique :{' '}
                   {runs.map((r) => (
                     <span key={r.at} className="mr-3 inline-block">
+                      {r.version && <span className="mr-1 rounded bg-muted px-1">{versionTag(r)}</span>}
                       {new Date(r.at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} → <b className={scoreColor(r.average)}>{fmt(r.average)}</b>
                     </span>
                   ))}

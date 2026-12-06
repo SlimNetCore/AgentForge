@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { api, errorMessage, type VersionRuns } from '@/lib/api'
+import { latestByVersion, type EvalRun } from '@/lib/evalRuns'
 import type { Agent, Version } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -39,6 +40,7 @@ export function VersionHistory({ entityType, entityId, currentText, toText, onRe
   const [versions, setVersions] = useState<Version[]>([])
   const [runs, setRuns] = useState<Record<string, VersionRuns>>({})
   const [selected, setSelected] = useState<string | null>(null)
+  const [evals, setEvals] = useState<Record<string, EvalRun>>({})
   const [against, setAgainst] = useState<string>(CURRENT)
   const [currentContent, setCurrentContent] = useState<string | null>(null)
   const [label, setLabel] = useState('')
@@ -54,6 +56,8 @@ export function VersionHistory({ entityType, entityId, currentText, toText, onRe
     if (isPipeline) {
       const r = await api.versionRuns(entityId).catch(() => [])
       setRuns(Object.fromEntries(r.map((x) => [x.version_id, x])))
+      const ev = await api.settingsGet<{ runs?: EvalRun[] }>(`eval_runs:${entityId}`).catch(() => null)
+      setEvals(latestByVersion(ev?.runs ?? []))
     }
     if (loadCurrent) setCurrentContent(await loadCurrent())
   }, [entityType, entityId, isPipeline, loadCurrent])
@@ -146,6 +150,11 @@ export function VersionHistory({ entityType, entityId, currentText, toText, onRe
                           {r.runs} exécution{r.runs > 1 ? 's' : ''}
                           {r.succeeded > 0 && <span className="text-emerald-300"> · {r.succeeded} réussie{r.succeeded > 1 ? 's' : ''}</span>}
                           {r.failed > 0 && <span className="text-red-300"> · {r.failed} en échec</span>}
+                        </div>
+                      )}
+                      {evals[v.id] && evals[v.id].average !== null && (
+                        <div className="text-muted-foreground" title="Dernière campagne du jeu de tests sur cette version">
+                          Jeu de tests : <span className={(evals[v.id].average ?? 0) >= 7 ? 'text-emerald-300' : (evals[v.id].average ?? 0) >= 4 ? 'text-amber-300' : 'text-red-300'}>{(evals[v.id].average ?? 0).toFixed(1)}/10</span>
                         </div>
                       )}
                     </button>

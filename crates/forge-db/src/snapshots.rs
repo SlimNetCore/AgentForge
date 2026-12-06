@@ -9,8 +9,8 @@ use sqlx::Row;
 use crate::{Db, DbResult};
 
 /// Réglages du pipeline enregistrés dans une version : (nom dans la version, préfixe de la clé de réglage).
-pub const PIPELINE_SETTINGS: [(&str, &str); 5] =
-    [("params", "pipeline_params"), ("goal", "pipeline_goal"), ("mode", "pipeline_mode"), ("eval", "eval"), ("guardrails", "guardrails")];
+/// Le jeu de tests (`eval`) n'en fait pas partie : il sert à comparer les versions, pas à les définir.
+pub const PIPELINE_SETTINGS: [(&str, &str); 4] = [("params", "pipeline_params"), ("goal", "pipeline_goal"), ("mode", "pipeline_mode"), ("guardrails", "guardrails")];
 
 /// Configuration d'un agent telle qu'elle était dans la version.
 #[derive(Debug, Clone, Serialize, Deserialize)]

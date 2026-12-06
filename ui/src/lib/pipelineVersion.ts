@@ -10,7 +10,7 @@ export interface PipelineSnapshot {
   settings?: Record<string, unknown>
 }
 
-const SETTING_LABELS: Record<string, string> = { params: 'Paramètres', goal: 'Objectif', mode: 'Mode et budget', eval: 'Jeux de tests', guardrails: 'Garde-fous' }
+const SETTING_LABELS: Record<string, string> = { params: 'Paramètres', goal: 'Objectif', mode: 'Mode et budget', guardrails: 'Garde-fous' }
 
 /** Valeurs par défaut masquées : seules les options réellement réglées apparaissent dans la comparaison. */
 const isSet = (v: unknown) => !(v === null || v === undefined || v === false || v === 0 || v === '' || (Array.isArray(v) && v.length === 0))
