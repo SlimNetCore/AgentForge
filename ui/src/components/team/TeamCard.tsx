@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
+import { GroupsPanel } from './GroupsPanel'
+import { INVITE_KEY, parseInvite } from './invite'
+import { InvitePanel } from './InvitePanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -27,10 +30,13 @@ function JoinCard() {
     e.preventDefault()
     setBusy(true)
     setError(null)
-    const address = /^https?:\/\//.test(url.trim()) ? url.trim() : `https://${url.trim()}`
+    // Un lien d'invitation collé tel quel : l'adresse sert à rejoindre, le jeton attend l'écran d'arrivée.
+    const pasted = parseInvite(url)
+    const address = pasted ? pasted.address : /^https?:\/\//.test(url.trim()) ? url.trim() : `https://${url.trim()}`
     try {
       const info = await teamRequest<{ team?: boolean }>(address, '/api/team/info')
       if (!info?.team) throw 'Cette adresse ne répond pas comme un espace d’équipe AgentForge.'
+      if (pasted) sessionStorage.setItem(INVITE_KEY, pasted.token)
       join(address)
     } catch (err) {
       setError(errorMessage(err))
@@ -47,7 +53,7 @@ function JoinCard() {
       </CardHeader>
       <CardContent>
         <form onSubmit={(e) => void submit(e)} className="grid gap-2">
-          <Label htmlFor="team-url">Adresse de l’espace</Label>
+          <Label htmlFor="team-url">Adresse de l’espace ou lien d’invitation</Label>
           <div className="flex gap-2">
             <Input id="team-url" placeholder="https://agentforge.monequipe.fr" required value={url} onChange={(e) => setUrl(e.target.value)} />
             <Button type="submit" disabled={busy}>
@@ -76,6 +82,8 @@ function TeamSpace({ serverUrl }: { serverUrl: string }) {
       <CardContent className="grid gap-5">
         <PasswordForm />
         {admin && <MembersPanel selfId={user?.id ?? null} />}
+        {admin && <InvitePanel />}
+        {admin && <GroupsPanel />}
         {canLeave() && (
           <div>
             <Button variant="outline" onClick={leave}>

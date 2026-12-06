@@ -1,6 +1,7 @@
 // Appels typés vers le moteur (application de bureau ou serveur d'équipe, voir `transport.ts`). Les noms d'arguments sont en camelCase
 // (conversion automatique vers les paramètres snake_case des commandes Rust).
 import type { ActivityEntry } from '@/components/team/activity'
+import type { InvitationInfo } from '@/components/team/invite'
 import { isTeam } from '@/stores/session'
 import { call as invoke, stream } from './transport'
 
@@ -228,7 +229,29 @@ export interface TeamMember {
   created_at: string
 }
 
+/** Groupe de membres, avec les identifiants de ses membres. */
+export interface TeamGroup {
+  id: string
+  name: string
+  members: string[]
+}
+
+/** À qui un pipeline restreint est ouvert : un membre ou un groupe. */
+export interface AccessSubject {
+  type: 'user' | 'group'
+  id: string
+}
+
 export const api = {
+  invitationCreate: (role: string, hours: number) => invoke<{ id: string; token: string; role: string; expires_at: string }>('invitation_create', { role, hours }),
+  invitationList: () => invoke<InvitationInfo[]>('invitation_list'),
+  invitationRevoke: (id: string) => invoke<void>('invitation_revoke', { id }),
+  groupList: () => invoke<TeamGroup[]>('group_list'),
+  groupCreate: (name: string) => invoke<TeamGroup>('group_create', { name }),
+  groupDelete: (id: string) => invoke<void>('group_delete', { id }),
+  groupSetMembers: (id: string, userIds: string[]) => invoke<void>('group_set_members', { id, userIds }),
+  pipelineAccessGet: (pipelineId: string) => invoke<AccessSubject[]>('pipeline_access_get', { pipelineId }),
+  pipelineAccessSet: (pipelineId: string, subjects: AccessSubject[]) => invoke<void>('pipeline_access_set', { pipelineId, subjects }),
   userList: () => invoke<TeamMember[]>('user_list'),
   userCreate: (email: string, name: string, role: string, password: string) => invoke<TeamMember>('user_create', { email, name, role, password }),
   userUpdate: (id: string, name: string, role: string, disabled: boolean) => invoke<TeamMember>('user_update', { id, name, role, disabled }),

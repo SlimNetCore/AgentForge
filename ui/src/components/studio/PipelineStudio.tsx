@@ -32,6 +32,8 @@ import { usePrefs } from '@/stores/prefs'
 import { AgentEditor } from './AgentEditor'
 import { ActivityFeed } from './ActivityFeed'
 import { GuardrailsDialog } from './GuardrailsDialog'
+import { useCan, useSession } from '@/stores/session'
+import { AccessDialog } from './AccessDialog'
 import { SharedMemoryDialog } from './SharedMemoryDialog'
 import { ReplayBar } from './ReplayBar'
 import { ExportDialog } from './ExportDialog'
@@ -86,6 +88,10 @@ function PanelRail({ side, label, onExpand }: { side: 'left' | 'right'; label: s
 }
 
 export function PipelineStudio() {
+  // Réserver un pipeline à certains membres : administrateurs d'un espace d'équipe.
+  const team = useSession((s) => s.serverUrl !== null)
+  const isAdmin = useCan('admin')
+  const adminTeam = team && isAdmin
   const leftCollapsed = usePrefs((p) => p.collapsed.studioLeft)
   const rightCollapsed = usePrefs((p) => p.collapsed.studioRight)
   const togglePanel = usePrefs((p) => p.togglePanel)
@@ -516,6 +522,7 @@ export function PipelineStudio() {
               <ModeDialog pipeline={pipeline} agents={agents.filter((x) => detail?.agent_ids.includes(x.id))} />
               <GuardrailsDialog pipeline={pipeline} />
               <SharedMemoryDialog pipeline={pipeline} />
+              {adminTeam && <AccessDialog pipeline={pipeline} />}
               <TriggerDialog pipeline={pipeline} onSaved={() => void Promise.all([refreshPipelines(), reload()])} />
               <VersionHistory
                 entityType="pipeline"
