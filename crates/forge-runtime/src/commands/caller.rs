@@ -53,12 +53,14 @@ pub struct Caller {
     pub role: Role,
     /// Espace d'équipe : les secrets ne sortent pas, les fonctions propres à un poste sont fermées.
     pub team: bool,
+    /// Page (onglet, fenêtre) d'où vient l'appel, quand elle s'identifie.
+    pub client: Option<String>,
 }
 
 impl Caller {
     /// L'utilisateur de l'application de bureau : seul sur ses données, tous les droits.
     pub fn local() -> Self {
-        Self { user_id: None, name: "local".into(), role: Role::Admin, team: false }
+        Self { user_id: None, name: "local".into(), role: Role::Admin, team: false, client: None }
     }
 
     pub fn allows(&self, p: Permission) -> bool {

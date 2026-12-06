@@ -29,11 +29,13 @@ pub struct ServerState {
     pub ui_dir: Option<std::path::PathBuf>,
     /// Interdire les commandes sur la machine hôte dès que l'espace a des comptes (voir `forge_core::policy`).
     pub lock_host_commands: bool,
+    /// Qui est connecté à l'espace, et où (en mémoire).
+    pub presence: Arc<crate::presence::PresenceHub>,
 }
 
 impl ServerState {
     pub fn new(runtime: Arc<Runtime>, api_key: Option<String>) -> Self {
-        Self { runtime, api_key, setup_token: None, limiter: Arc::default(), ui_dir: None, lock_host_commands: false }
+        Self { runtime, api_key, setup_token: None, limiter: Arc::default(), ui_dir: None, lock_host_commands: false, presence: Arc::default() }
     }
 }
 

@@ -23,6 +23,17 @@ pub enum BusEvent {
     NodeStarted { task_id: String, agent_id: String },
     NodeFinished { task_id: String, agent_id: String, success: bool },
     TaskFinished { task_id: String, status: TaskStatus },
+    /// Espace d'équipe : un membre vient de modifier une donnée (`agent`, `pipeline`, `skill`, `knowledge`,
+    /// `setting`, `member`, `other`). Jamais de contenu : les autres relisent l'élément selon leurs droits.
+    Changed {
+        entity: String,
+        id: Option<String>,
+        /// Nom du membre.
+        by: String,
+        /// Page d'où vient la modification, pour qu'elle ignore son propre écho.
+        client: Option<String>,
+        version: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone)]

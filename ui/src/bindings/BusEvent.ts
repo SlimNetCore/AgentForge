@@ -3,4 +3,12 @@ import type { AgentMessage } from "./AgentMessage";
 import type { AgentStep } from "./AgentStep";
 import type { TaskStatus } from "./TaskStatus";
 
-export type BusEvent = { "type": "message", message: AgentMessage, } | { "type": "step", step: AgentStep, } | { "type": "approval", task_id: string, from_agent_id: string, to_agent_id: string, pending: boolean, } | { "type": "delta", task_id: string, agent_id: string, text: string, } | { "type": "human", task_id: string, agent_id: string, pending: boolean, } | { "type": "node_started", task_id: string, agent_id: string, } | { "type": "node_finished", task_id: string, agent_id: string, success: boolean, } | { "type": "task_finished", task_id: string, status: TaskStatus, };
+export type BusEvent = { "type": "message", message: AgentMessage, } | { "type": "step", step: AgentStep, } | { "type": "approval", task_id: string, from_agent_id: string, to_agent_id: string, pending: boolean, } | { "type": "delta", task_id: string, agent_id: string, text: string, } | { "type": "human", task_id: string, agent_id: string, pending: boolean, } | { "type": "node_started", task_id: string, agent_id: string, } | { "type": "node_finished", task_id: string, agent_id: string, success: boolean, } | { "type": "task_finished", task_id: string, status: TaskStatus, } | { "type": "changed", entity: string, id: string | null, 
+/**
+ * Nom du membre.
+ */
+by: string, 
+/**
+ * Page d'où vient la modification, pour qu'elle ignore son propre écho.
+ */
+client: string | null, version: number | null, };

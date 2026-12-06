@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod commands;
 pub mod email;
+pub mod presence;
 pub mod server;
 pub mod slack;
 pub mod team;

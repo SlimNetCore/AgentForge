@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::auth;
 use crate::commands::error::CommandError;
-use crate::commands::{dispatch, Caller, Role, Sink};
+use crate::commands::{dispatch, Caller, Permission, Role, Sink};
 use crate::server::{ApiError, ServerState};
 
 /// Code de fermeture du WebSocket quand la session n'est pas (ou plus) valide.
@@ -63,7 +63,7 @@ impl From<CommandError> for ApiError {
 }
 
 fn caller_of(user: &User) -> Caller {
-    Caller { user_id: Some(user.id.clone()), name: user.name.clone(), role: Role::parse(&user.role).unwrap_or(Role::Viewer), team: true }
+    Caller { user_id: Some(user.id.clone()), name: user.name.clone(), role: Role::parse(&user.role).unwrap_or(Role::Viewer), team: true, client: None }
 }
 
 /// L'appelant d'un jeton : une session de compte, ou la clé d'API du serveur (rôle opérateur).
@@ -73,7 +73,7 @@ pub(crate) async fn authenticate(s: &ServerState, token: &str) -> Result<Caller,
         return Err(unauthorized());
     }
     if s.api_key.as_deref().is_some_and(|k| auth::same(k, token)) {
-        return Ok(Caller { user_id: None, name: "API".into(), role: Role::Operator, team: true });
+        return Ok(Caller { user_id: None, name: "API".into(), role: Role::Operator, team: true, client: None });
     }
     match s.runtime.db.session_user(&auth::token_hash(token)).await? {
         Some(user) => Ok(caller_of(&user)),
@@ -220,6 +220,9 @@ async fn me(State(s): State<ServerState>, headers: HeaderMap) -> ApiResult<Value
 async fn rpc(State(s): State<ServerState>, UrlPath(cmd): UrlPath<String>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Value> {
     let caller = authenticate(&s, bearer(&headers)).await?;
     let args = if body.iter().all(u8::is_ascii_whitespace) { Value::Null } else { serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("corps JSON invalide : {e}")))? };
+    // La page s'identifie pour reconnaître, dans les annonces de modification, celles qui viennent d'elle.
+    let client = headers.get("x-client-id").and_then(|v| v.to_str().ok()).map(|v| v.chars().take(64).collect::<String>()).filter(|v| !v.is_empty());
+    let caller = Caller { client, ..caller };
     Ok(Json(dispatch(&s.runtime, &caller, &cmd, args, None).await?))
 }
 
@@ -240,6 +243,21 @@ async fn close(mut socket: WebSocket, code: u16) {
 enum ClientMessage {
     Auth { token: String },
     Stream { id: String, cmd: String, #[serde(default)] args: Value },
+    /// Vue affichée, pipeline ouvert, élément sélectionné.
+    Presence { #[serde(default)] view: String, #[serde(default)] pipeline: Option<String>, #[serde(default)] selected: Option<String> },
+    /// Pointeur sur le canevas.
+    Cursor { x: f64, y: f64 },
+    /// Agent en cours de glissement.
+    Drag { agent: String, x: f64, y: f64 },
+}
+
+/// Retire la personne de la présence quand sa connexion se termine, quelle qu'en soit la raison.
+struct Present(Arc<crate::presence::PresenceHub>, u64);
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        self.0.leave(self.1);
+    }
 }
 
 /// Code de fermeture pour un échec d'authentification : seul un vrai refus déconnecte le client ; une panne
@@ -269,6 +287,15 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
         return;
     }
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    // Présence : abonné avant de s'annoncer, pour recevoir sa propre arrivée dans la liste.
+    let mut signals = s.presence.subscribe();
+    let me = Present(s.presence.clone(), s.presence.join(caller.user_id.clone(), caller.name.clone()));
+    let mut my_pipeline: Option<String> = None;
+    let mut can_edit = caller.allows(Permission::Edit);
+    let with_me = |mut peers: Value| {
+        peers["you"] = json!(me.1);
+        peers
+    };
     let mut recheck = tokio::time::interval(SESSION_RECHECK);
     recheck.tick().await;
     loop {
@@ -287,14 +314,39 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
             Some(v) = out_rx.recv() => {
                 if socket.send(text(&v)).await.is_err() { break }
             }
+            signal = signals.recv() => match signal {
+                Ok(sig) => {
+                    let elsewhere = sig.pipeline.is_some() && sig.pipeline != my_pipeline;
+                    if sig.from == me.1 || elsewhere { continue }
+                    let message = if sig.message["t"] == "peers" { with_me(sig.message) } else { sig.message };
+                    if socket.send(text(&message)).await.is_err() { break }
+                }
+                // Des annonces ont échappé à ce client : il reçoit la liste à jour.
+                Err(RecvError::Lagged(_)) => {
+                    if socket.send(text(&with_me(s.presence.peers()))).await.is_err() { break }
+                }
+                Err(RecvError::Closed) => break,
+            },
             _ = recheck.tick() => {
-                if let Err(e) = authenticate(&s, &token).await {
-                    return close(socket, close_code(&e)).await;
+                match authenticate(&s, &token).await {
+                    Ok(c) => can_edit = c.allows(Permission::Edit),
+                    Err(e) => return close(socket, close_code(&e)).await,
                 }
             }
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(ClientMessage::Stream { id, cmd, args }) = serde_json::from_str::<ClientMessage>(&t) {
+                    let message = serde_json::from_str::<ClientMessage>(&t);
+                    match &message {
+                        Ok(ClientMessage::Presence { view, pipeline, selected }) => {
+                            my_pipeline.clone_from(pipeline);
+                            s.presence.update(me.1, view.clone(), pipeline.clone(), selected.clone());
+                        }
+                        Ok(ClientMessage::Cursor { x, y }) => s.presence.cursor(me.1, *x, *y),
+                        // Déplacer un agent demande le droit de modifier.
+                        Ok(ClientMessage::Drag { agent, x, y }) if can_edit => s.presence.drag(me.1, agent.clone(), *x, *y),
+                        _ => {}
+                    }
+                    if let Ok(ClientMessage::Stream { id, cmd, args }) = message {
                         // Le rôle a pu changer depuis l'ouverture : on relit la session à chaque commande.
                         let caller = match authenticate(&s, &token).await {
                             Ok(c) => c,
@@ -473,5 +525,88 @@ mod tests {
         }
         assert_eq!(login("203.0.113.9", "mot de passe long").await.unwrap().status(), 429);
         assert_eq!(login("198.51.100.7", "mot de passe long").await.unwrap().status(), 200);
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+    async fn open(base: &str, token: &str) -> Ws {
+        use futures_util::SinkExt;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}/api/live", base.replace("http://", "ws://"))).await.unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::text(json!({ "t": "auth", "token": token }).to_string())).await.unwrap();
+        ws
+    }
+
+    async fn say(ws: &mut Ws, message: Value) {
+        use futures_util::SinkExt;
+        ws.send(tokio_tungstenite::tungstenite::Message::text(message.to_string())).await.unwrap();
+    }
+
+    /// Prochain message dont le type est dans `kinds` et qui satisfait `wanted` (cinq secondes au plus).
+    async fn next_where(ws: &mut Ws, kinds: &[&str], wanted: impl Fn(&Value) -> bool) -> Value {
+        use futures_util::StreamExt;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let msg = ws.next().await.expect("connexion fermée").unwrap();
+                let Ok(text) = msg.to_text() else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(text) else { continue };
+                if kinds.contains(&v["t"].as_str().unwrap_or_default()) && wanted(&v) {
+                    return v;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("aucun message {kinds:?} attendu n'est arrivé"))
+    }
+
+    async fn member_token(base: &str, rt: &Runtime, email: &str, name: &str, role: &str) -> String {
+        let hash = auth::hash_password("mot de passe long").unwrap();
+        rt.db.user_create(email, name, role, &hash).await.unwrap();
+        let opened: Value = reqwest::Client::new().post(format!("{base}/api/team/login")).json(&json!({ "email": email, "password": "mot de passe long" })).send().await.unwrap().json().await.unwrap();
+        opened["token"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn two_members_see_each_other_and_a_closed_tab_disappears() {
+        let (base, rt, _dir) = start(None).await;
+        let sara = member_token(&base, &rt, "sara@exemple.dz", "Sara", "editor").await;
+        let amine = member_token(&base, &rt, "amine@exemple.dz", "Amine", "viewer").await;
+        let count = |n: usize| move |v: &Value| v["peers"].as_array().is_some_and(|p| p.len() == n);
+        let mut a = open(&base, &sara).await;
+        let alone = next_where(&mut a, &["peers"], count(1)).await;
+        assert_eq!(alone["peers"][0]["name"], "Sara");
+        assert_eq!(alone["you"], alone["peers"][0]["conn"]);
+        let mut b = open(&base, &amine).await;
+        next_where(&mut a, &["peers"], count(2)).await;
+        next_where(&mut b, &["peers"], count(2)).await;
+        // Ce qu'Amine a ouvert arrive chez Sara.
+        say(&mut b, json!({ "t": "presence", "view": "studio", "pipeline": "p1", "selected": "agent:a1" })).await;
+        let seen = next_where(&mut a, &["peers"], |v| v["peers"].as_array().is_some_and(|p| p.iter().any(|x| x["name"] == "Amine" && x["pipeline"] == "p1" && x["selected"] == "agent:a1"))).await;
+        assert_eq!(seen["peers"].as_array().map(Vec::len), Some(2));
+        say(&mut a, json!({ "t": "presence", "view": "studio", "pipeline": "p1", "selected": null })).await;
+        next_where(&mut b, &["peers"], |v| v["peers"].as_array().is_some_and(|p| p.iter().any(|x| x["name"] == "Sara" && x["pipeline"] == "p1"))).await;
+        // Un lecteur ne déplace rien : son glissement est ignoré, son pointeur passe.
+        say(&mut b, json!({ "t": "drag", "agent": "a1", "x": 1, "y": 2 })).await;
+        say(&mut b, json!({ "t": "cursor", "x": 5, "y": 6 })).await;
+        let first = next_where(&mut a, &["drag", "cursor"], |_| true).await;
+        assert_eq!((first["t"].as_str(), first["x"].as_f64(), first["y"].as_f64()), (Some("cursor"), Some(5.0), Some(6.0)));
+        say(&mut a, json!({ "t": "drag", "agent": "a1", "x": 30, "y": 40 })).await;
+        let drag = next_where(&mut b, &["drag", "cursor"], |_| true).await;
+        assert_eq!((drag["t"].as_str(), drag["agent"].as_str(), drag["x"].as_f64()), (Some("drag"), Some("a1"), Some(30.0)));
+        // Onglet fermé : la personne disparaît chez les autres.
+        drop(a);
+        let left = next_where(&mut b, &["peers"], count(1)).await;
+        assert_eq!(left["peers"][0]["name"], "Amine");
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_closes_with_4401() {
+        use futures_util::StreamExt;
+        let (base, _rt, _dir) = start(None).await;
+        let mut ws = open(&base, "jeton-inconnu").await;
+        let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+        match closed {
+            tokio_tungstenite::tungstenite::Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), CLOSE_UNAUTHORIZED),
+            other => panic!("fermeture attendue, reçu {other:?}"),
+        }
     }
 }

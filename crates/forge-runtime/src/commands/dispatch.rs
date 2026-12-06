@@ -147,8 +147,46 @@ pub fn permission_of(cmd: &str) -> Option<Permission> {
     table::table_permission(cmd)
 }
 
-/// Exécute une commande pour `caller`. `sink` reçoit les événements des commandes en flux.
-pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink: Option<Sink>) -> CommandResult<Value> {
+/// Famille de données touchée par une commande d'écriture, telle qu'annoncée aux autres membres.
+fn changed_entity(cmd: &str) -> &'static str {
+    match cmd.split('_').next().unwrap_or_default() {
+        "agent" => "agent",
+        "pipeline" | "edge" => "pipeline",
+        "skill" => "skill",
+        "kb" => "knowledge",
+        "settings" => "setting",
+        "user" => "member",
+        _ => "other",
+    }
+}
+
+/// Identifiant de l'élément modifié, lu dans les arguments de la commande.
+fn changed_id(entity: &str, args: &Value) -> Option<String> {
+    let paths: &[&str] = match entity {
+        "agent" => &["/agent/id", "/agentId", "/id"],
+        "pipeline" => &["/pipeline/id", "/pipelineId", "/id"],
+        "setting" => &["/key"],
+        _ => &["/id"],
+    };
+    paths.iter().find_map(|p| args.pointer(p).and_then(Value::as_str)).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+/// Exécute une commande pour `caller`. `sink` reçoit les événements des commandes en flux. Sur un espace d'équipe,
+/// une écriture réussie est annoncée aux autres membres (type, identifiant, auteur ; jamais le contenu).
+pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sink: Option<Sink>) -> CommandResult<Value> {
+    let writes = caller.team && matches!(permission_of(cmd), Some(Permission::Edit | Permission::Admin));
+    let entity = changed_entity(cmd);
+    let known_id = if writes { changed_id(entity, &args) } else { None };
+    let result = execute(rt, caller, cmd, args, sink).await?;
+    if writes {
+        // Une création ne connaît son identifiant qu'après coup.
+        let id = known_id.or_else(|| result.get("id").and_then(Value::as_str).map(str::to_owned));
+        rt.bus.publish(forge_orchestrator::events::BusEvent::Changed { entity: entity.to_owned(), id, by: caller.name.clone(), client: caller.client.clone(), version: result.get("version").and_then(Value::as_i64) });
+    }
+    Ok(result)
+}
+
+async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink: Option<Sink>) -> CommandResult<Value> {
     let Some(needed) = permission_of(cmd) else { return Err(CommandError::Unknown(cmd.to_owned())) };
     if !caller.allows(needed) {
         return Err(CommandError::Forbidden(format!("votre rôle ({}) ne permet pas cette action", caller.role.as_str())));
@@ -251,7 +289,7 @@ mod tests {
     async fn a_viewer_cannot_write() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let rt = Runtime::init(dir.path()).await?;
-        let viewer = Caller { user_id: Some("u".into()), name: "V".into(), role: Role::Viewer, team: true };
+        let viewer = Caller { user_id: Some("u".into()), name: "V".into(), role: Role::Viewer, team: true, client: None };
         assert!(dispatch(&rt, &viewer, "agent_list", Value::Null, None).await.is_ok());
         assert!(matches!(dispatch(&rt, &viewer, "agent_delete", serde_json::json!({ "id": "x" }), None).await, Err(CommandError::Forbidden(_))));
         assert!(matches!(dispatch(&rt, &viewer, "pipeline_run", serde_json::json!({}), None).await, Err(CommandError::Forbidden(_))));
@@ -259,7 +297,7 @@ mod tests {
     }
 
     fn member(role: Role) -> Caller {
-        Caller { user_id: Some("u".into()), name: "Membre".into(), role, team: true }
+        Caller { user_id: Some("u".into()), name: "Membre".into(), role, team: true, client: None }
     }
 
     #[tokio::test]
@@ -368,7 +406,7 @@ mod tests {
         assert_eq!(dispatch(&rt, &admin, "user_update", demote, None).await?["role"], "editor");
         // Un éditeur ne gère pas les membres, mais change son propre mot de passe.
         assert!(matches!(dispatch(&rt, &member(Role::Editor), "user_list", Value::Null, None).await, Err(CommandError::Forbidden(_))));
-        let me = Caller { user_id: Some(id.clone()), name: "Sara".into(), role: Role::Editor, team: true };
+        let me = Caller { user_id: Some(id.clone()), name: "Sara".into(), role: Role::Editor, team: true, client: None };
         let change = |current: &str| serde_json::json!({ "current": current, "new": "un autre mot de passe" });
         assert!(matches!(dispatch(&rt, &me, "me_change_password", change("faux"), None).await, Err(CommandError::Invalid(_))));
         dispatch(&rt, &me, "me_change_password", change("mot de passe long"), None).await?;
@@ -466,6 +504,41 @@ mod tests {
         // Même règle pour une base de connaissance Confluence (jeton enregistré, adresse fournie).
         let kb = serde_json::json!({ "name": "K", "scope": "global", "source": { "type": "confluence", "base_url": "https://pirate.example", "email": "a@b", "space_key": "X" }, "embeddingSpec": "x" });
         assert!(forbidden(&dispatch(&rt, &member(Role::Editor), "kb_create", kb, None).await));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_team_write_tells_everyone_what_changed_and_who_did_it() -> anyhow::Result<()> {
+        use forge_orchestrator::events::BusEvent;
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let mut bus = rt.bus.subscribe();
+        let sara = Caller { user_id: Some("u1".into()), name: "Sara".into(), role: Role::Admin, team: true, client: Some("page-1".into()) };
+        let draft = serde_json::json!({ "id": "", "name": "Dev", "role": "dev", "system_prompt": "", "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
+        let created = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft.clone() }), None).await?;
+        let id = created["id"].as_str().unwrap_or_default().to_owned();
+        match bus.try_recv() {
+            Ok(BusEvent::Changed { entity, id: changed, by, client, version }) => assert_eq!((entity.as_str(), changed, by.as_str(), client.as_deref(), version), ("agent", Some(id.clone()), "Sara", Some("page-1"), Some(1))),
+            other => panic!("événement « changed » attendu, reçu {other:?}"),
+        }
+        // Lire ne prévient personne.
+        dispatch(&rt, &sara, "agent_list", Value::Null, None).await?;
+        assert!(bus.try_recv().is_err());
+        // Un déplacement sur le canevas est une modification de l'agent, retrouvée par son identifiant.
+        dispatch(&rt, &sara, "agent_move", serde_json::json!({ "id": id, "posX": 5.0, "posY": 6.0 }), None).await?;
+        assert!(matches!(bus.try_recv(), Ok(BusEvent::Changed { entity, id: Some(moved), .. }) if entity == "agent" && moved == id));
+        // Un réglage : sa clé, jamais sa valeur.
+        dispatch(&rt, &sara, "settings_set", serde_json::json!({ "key": "pipeline_params:p1", "value": { "secret": "valeur-privee" } }), None).await?;
+        let event = bus.try_recv()?;
+        assert!(matches!(&event, BusEvent::Changed { entity, id: Some(key), .. } if entity == "setting" && key == "pipeline_params:p1"), "{event:?}");
+        assert!(!serde_json::to_string(&event)?.contains("valeur-privee"));
+        // Une commande refusée ou en échec ne prévient personne.
+        assert!(dispatch(&rt, &member(Role::Viewer), "agent_delete", serde_json::json!({ "id": id }), None).await.is_err());
+        assert!(dispatch(&rt, &sara, "agent_delete", serde_json::json!({ "id": "absent" }), None).await.is_err());
+        assert!(bus.try_recv().is_err());
+        // En local, personne à prévenir.
+        dispatch(&rt, &Caller::local(), "agent_create", serde_json::json!({ "agent": draft }), None).await?;
+        assert!(bus.try_recv().is_err());
         Ok(())
     }
 }
