@@ -1,5 +1,5 @@
 import { api } from '@/lib/api'
-import type { AgentBadges } from '@/lib/types'
+import type { AgentBadges, AgentStat } from '@/lib/types'
 import {
   Background,
   Controls,
@@ -23,7 +23,9 @@ import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
 import { edgeColor } from '@/lib/ui'
 import { pairKey, useLiveStore } from '@/stores/live'
 
-import { AgentNode, type AgentFlowNode } from './AgentNode'
+import { sumUsage } from '@/components/dashboard/TaskDetail'
+
+import { AgentNode, type AgentFlowNode, type NodeAdvice, type NodeAverage, type NodeMetrics } from './AgentNode'
 import { DECO_HANDLE, GroupNode, NoteNode, type GroupFlowNode, type NoteFlowNode } from './DecoNodes'
 import { LiveEdge, type LiveFlowEdge } from './LiveEdge'
 
@@ -49,6 +51,9 @@ interface Props {
   onMoveMany: (moves: NodeMove[], deco: CanvasDeco) => void
   history: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void }
   clipboard: { canCopy: boolean; canPaste: boolean; copy: () => void; paste: () => void }
+  /** Remarques du conseiller, par agent. */
+  advice?: Record<string, NodeAdvice>
+  onAdvice?: () => void
 }
 
 const nodeTypes = { agent: AgentNode, note: NoteNode, group: GroupNode }
@@ -101,7 +106,7 @@ function CanvasTools({ deco, onDecoChange, history, clipboard }: Pick<Props, 'de
   )
 }
 
-export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live, orchestratorActive = false, deco, onDecoChange, onMoveMany, history, clipboard }: Props) {
+export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live, orchestratorActive = false, deco, onDecoChange, onMoveMany, history, clipboard, advice, onAdvice }: Props) {
   const nodeStatus = useLiveStore((s) => s.nodeStatus)
   const pairs = useLiveStore((s) => s.pairs)
   const liveSteps = useLiveStore((s) => s.steps)
@@ -150,6 +155,49 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
     }
     return out
   }, [liveSteps])
+  // Consommation et dernière réponse de chaque agent, pour l'exécution qu'il vient de servir.
+  const nodeTask = useLiveStore((s) => s.nodeTask)
+  const startedAt = useLiveStore((s) => s.nodeStartedAt)
+  const endedAt = useLiveStore((s) => s.nodeEndedAt)
+  const metrics = useMemo(() => {
+    const out: Record<string, NodeMetrics> = {}
+    for (const a of agents) {
+      const mine = liveSteps.filter((s) => s.agent_id === a.id && s.task_id === nodeTask[a.id])
+      if (mine.length === 0) continue
+      const usage = sumUsage(mine)
+      const last = [...mine].reverse().find((s) => s.kind === 'final' && s.content.trim())
+      const [start, end] = [startedAt[a.id], endedAt[a.id]]
+      out[a.id] = {
+        ...usage,
+        seconds: start && end && end >= start ? (end - start) / 1000 : null,
+        output: last ? last.content.replace(/\s+/g, ' ').trim().slice(0, 240) : null,
+      }
+    }
+    return out
+  }, [agents, liveSteps, nodeTask, startedAt, endedAt])
+  // Moyennes de l'historique, montrées tant qu'aucune exécution n'est suivie.
+  const finishedCount = useLiveStore((s) => s.finishedCount)
+  const [averages, setAverages] = useState<Record<string, NodeAverage>>({})
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .agentStats()
+      .then((list: AgentStat[]) => {
+        if (cancelled) return
+        setAverages(
+          Object.fromEntries(
+            list
+              .filter((s) => s.runs > 0)
+              .map((s) => [s.agent_id, { runs: s.runs, seconds: s.avg_seconds, tokens: (s.input_tokens + s.output_tokens) / s.runs, cost: s.cost_usd === null ? null : s.cost_usd / s.runs }]),
+          ),
+        )
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [agents.length, finishedCount])
+
   // Horloge pour retirer l'animation une fois l'échange ancien.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -225,7 +273,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
           position: (moved && !groupDrag.current && !existing?.dragging ? undefined : existing?.position) ?? home,
           hidden: hidden.has(a.id),
           selected: selection?.type === 'agent' && selection.id === a.id,
-          data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined, badges: badges[a.id] },
+          data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined, badges: badges[a.id], metrics: live ? metrics[a.id] : undefined, average: averages[a.id], advice: advice?.[a.id], onAdvice },
         }
       })
       const notes: NoteFlowNode[] = deco.notes.map((n) => ({
@@ -245,7 +293,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       }))
       return [...groups, ...agentNodes, ...notes]
     })
-  }, [shown, agents, nodeStatus, activity, live, selection, setNodes, badges, deco, hidden, counts])
+  }, [shown, agents, nodeStatus, activity, live, selection, setNodes, badges, deco, hidden, counts, metrics, averages, advice, onAdvice])
 
   const flowEdges = useMemo<LiveFlowEdge[]>(
     () => [

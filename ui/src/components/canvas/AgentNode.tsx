@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { Bot, Brain, HelpCircle, Plug, ShieldAlert, Sparkles, SquareTerminal, Users, Wrench } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bot, Brain, Coins, HelpCircle, Lightbulb, Plug, ShieldAlert, Sparkles, SquareTerminal, Timer, Users, Wrench } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { useAppStore } from '@/stores/app'
@@ -10,8 +10,35 @@ import type { Agent, AgentBadges } from '@/lib/types'
 import { nodeMeta } from '@/lib/nodes'
 import { cn } from '@/lib/utils'
 
-export type AgentNodeData = { agent: Agent; status?: NodeStatus; activity?: string; badges?: AgentBadges }
+/** Ce que l'agent a consommé et produit pendant l'exécution suivie. */
+export interface NodeMetrics {
+  /** Durée du passage terminé, en secondes. */
+  seconds: number | null
+  tokensIn: number
+  tokensOut: number
+  cost: number | null
+  /** Début de sa dernière réponse. */
+  output: string | null
+}
+/** Moyennes de l'agent sur tout l'historique (affichées hors exécution). */
+export interface NodeAverage {
+  runs: number
+  seconds: number
+  tokens: number
+  cost: number | null
+}
+/** Remarques du conseiller sur cet agent. */
+export interface NodeAdvice {
+  titles: string[]
+  /** Au moins une remarque importante. */
+  high: boolean
+}
+export type AgentNodeData = { agent: Agent; status?: NodeStatus; activity?: string; badges?: AgentBadges; metrics?: NodeMetrics; average?: NodeAverage; advice?: NodeAdvice; onAdvice?: () => void }
 export type AgentFlowNode = Node<AgentNodeData, 'agent'>
+
+const duration = (s: number) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${s < 10 ? s.toFixed(1).replace('.', ',').replace(',0', '') : Math.round(s)} s`)
+const count = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace('.', ',')} M` : n >= 1000 ? `${(n / 1000).toFixed(1).replace('.', ',')} k` : String(Math.round(n)))
+const money = (usd: number) => `${usd < 0.01 && usd > 0 ? '< 0,01' : usd.toFixed(2).replace('.', ',')} $`
 
 const STATUS_RING: Record<NodeStatus, string> = {
   running: 'ring-2 ring-amber-400 animate-pulse',
@@ -20,7 +47,8 @@ const STATUS_RING: Record<NodeStatus, string> = {
 }
 
 export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
-  const { agent, status, activity, badges } = data
+  const { agent, status, activity, badges, metrics, average, advice, onAdvice } = data
+  const used = !!metrics && metrics.tokensIn + metrics.tokensOut > 0
   // Durée écoulée depuis que l'agent est passé « en cours » (compteur local, une mise à jour par seconde).
   const [since, setSince] = useState<number | null>(null)
   const [tick, setTick] = useState(0)
@@ -91,9 +119,36 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           {node ? node.label : `${agent.provider} · ${agent.model}`}
         </Badge>
         {status === 'running' && <span className="text-[10px] text-amber-400 tabular-nums">en cours · {elapsed >= 60 ? `${Math.floor(elapsed / 60)} min ${elapsed % 60} s` : `${elapsed} s`}</span>}
-        {status === 'done' && <span className="text-[10px] text-emerald-400">terminé</span>}
-        {status === 'error' && <span className="text-[10px] text-red-400">erreur</span>}
+        {status === 'done' && <span className="text-[10px] text-emerald-400 tabular-nums">terminé{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
+        {status === 'error' && <span className="text-[10px] text-red-400 tabular-nums">erreur{metrics?.seconds != null ? ` · ${duration(metrics.seconds)}` : ''}</span>}
       </div>
+      {used && metrics && (
+        <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground tabular-nums" data-testid="node-metrics" title="Consommation de cet agent pendant cette exécution">
+          <span className="flex items-center gap-0.5" title={`${metrics.tokensIn.toLocaleString('fr-FR')} jetons envoyés au modèle`}>
+            <ArrowUp className="size-3" />
+            {count(metrics.tokensIn)}
+          </span>
+          <span className="flex items-center gap-0.5" title={`${metrics.tokensOut.toLocaleString('fr-FR')} jetons produits par le modèle`}>
+            <ArrowDown className="size-3" />
+            {count(metrics.tokensOut)}
+          </span>
+          {metrics.cost !== null && (
+            <span className="flex items-center gap-0.5" title="Coût de ce passage, d’après les tarifs configurés">
+              <Coins className="size-3" />
+              {money(metrics.cost)}
+            </span>
+          )}
+        </div>
+      )}
+      {!status && !used && average && average.runs > 0 && (
+        <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground/80 tabular-nums" data-testid="node-average" title={`Moyenne par passage, sur ${average.runs} passage(s) dans l’historique`}>
+          <span className="flex items-center gap-0.5">
+            <Timer className="size-3" />~{duration(average.seconds)}
+          </span>
+          {average.tokens > 0 && <span>~{count(average.tokens)} jetons</span>}
+          {average.cost !== null && average.cost > 0 && <span>~{money(average.cost)}</span>}
+        </div>
+      )}
       {pills.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1">
           {pills.map((p) => (
@@ -104,16 +159,41 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
           ))}
         </div>
       )}
-      {activity && (
-        <div
-          className={cn(
-            'mt-2 truncate rounded bg-black/30 px-1.5 py-1 text-[10px]',
-            status === 'running' ? 'text-amber-300' : 'text-muted-foreground',
-          )}
-          title={activity}
-        >
-          {activity}
+      {status !== 'running' && metrics?.output ? (
+        <div className={cn('mt-2 line-clamp-2 rounded bg-black/30 px-1.5 py-1 text-[10px] leading-snug', status === 'error' ? 'text-red-300' : 'text-muted-foreground')} title={metrics.output} data-testid="node-output">
+          {metrics.output}
         </div>
+      ) : (
+        activity && (
+          <div
+            className={cn(
+              'mt-2 truncate rounded bg-black/30 px-1.5 py-1 text-[10px]',
+              status === 'running' ? 'text-amber-300' : 'text-muted-foreground',
+            )}
+            title={activity}
+          >
+            {activity}
+          </div>
+        )
+      )}
+      {advice && advice.titles.length > 0 && (
+        <button
+          type="button"
+          data-testid="node-advice"
+          className={cn(
+            'nodrag nopan absolute -top-2 -right-2 flex items-center gap-0.5 rounded-full border bg-card px-1.5 py-0.5 text-[10px] font-medium shadow-sm hover:bg-accent',
+            advice.high ? 'border-amber-400/70 text-amber-300' : 'border-sky-400/60 text-sky-300',
+          )}
+          title={`Le conseiller a ${advice.titles.length} remarque(s) :\n${advice.titles.map((t) => `• ${t}`).join('\n')}\n\nCliquer pour ouvrir les conseils.`}
+          aria-label={`${advice.titles.length} remarque(s) du conseiller sur ${agent.name}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onAdvice?.()
+          }}
+        >
+          <Lightbulb className="size-3" />
+          {advice.titles.length}
+        </button>
       )}
       <Handle type="source" position={Position.Right} className="!size-2.5 !bg-muted-foreground" />
       {(status === 'running' || status === 'error') && (

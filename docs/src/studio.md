@@ -54,6 +54,14 @@ La petite barre en haut à gauche du canevas sert à le rendre lisible ; rien de
 
 La **mini-carte** (en bas à droite) et le bouton **Disposer** (rangement automatique en colonnes) complètent l'ensemble.
 
+## Lire un nœud d'un coup d'œil
+
+Chaque nœud du canevas résume l'agent sans ouvrir son éditeur :
+
+- **Pendant et après une exécution** (supervision live) : son état et sa durée, les jetons envoyés (↑) et produits (↓), le coût du passage si des tarifs sont configurés, puis le début de sa dernière réponse.
+- **Hors exécution** : ses moyennes par passage tirées de l'historique (durée, jetons, coût), précédées de `~`.
+- **Ampoule** en haut à droite : le conseiller a une remarque sur cet agent (ambre si elle est importante). Survolez pour la lire, cliquez pour ouvrir les **Conseils**.
+
 ## Nœuds sans IA
 
 « Ajouter un nœud sans IA » pose dans le pipeline une étape déterministe, sans modèle ni coût : **Condition** (oriente la suite sur `[[VRAI]]` / `[[FAUX]]`), **Transformation** (gabarit), **Requête HTTP**, **Script**, **Attente** et **Sous-pipeline**.

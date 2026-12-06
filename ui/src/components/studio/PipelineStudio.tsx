@@ -6,6 +6,8 @@ import { MessageList } from '@/components/canvas/ConversationInspector'
 import { AgentConsole } from '@/components/canvas/AgentConsole'
 import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
 import { PipelineCanvas, type NodeMove, type Selection } from '@/components/canvas/PipelineCanvas'
+import type { NodeAdvice } from '@/components/canvas/AgentNode'
+import { analyzePipeline } from '@/lib/advisor'
 import { copiedNode, copyNode, EMPTY_DECO, loadDeco, pasteNode, saveDeco, type CanvasDeco } from '@/lib/canvasDeco'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
@@ -36,7 +38,7 @@ import { LibraryDialog } from './LibraryDialog'
 import { TemplatesDialog } from './TemplatesDialog'
 import { DeletePipeline } from './DeletePipeline'
 import { ConfirmDelete } from '@/components/ConfirmDelete'
-import { AdvisorDialog } from './AdvisorDialog'
+import { AdvisorDialog, gather, OPEN_ADVISOR } from './AdvisorDialog'
 import { EvalDialog } from './EvalDialog'
 import { ModelAllDialog } from './ModelAllDialog'
 import { ModeDialog, ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
@@ -317,6 +319,33 @@ export function PipelineStudio() {
   }
   const moveMany = (moves: NodeMove[], next: CanvasDeco) => void commit({ deco, positions: positionsOf(moves.map((m) => m.id)) }, { deco: next, positions: moves })
   const changeDeco = (next: CanvasDeco) => void commit({ deco }, { deco: next })
+
+  // ---- Remarques du conseiller, signalées sur chaque nœud (analyse locale, sans appel aux fournisseurs).
+  const [advice, setAdvice] = useState<Record<string, NodeAdvice>>({})
+  const openAdvisor = useCallback(() => window.dispatchEvent(new Event(OPEN_ADVISOR)), [])
+  useEffect(() => {
+    if (!detail) return setAdvice({})
+    let cancelled = false
+    const t = window.setTimeout(() => {
+      void gather(agents, detail, false)
+        .then((input) => {
+          if (cancelled) return
+          const out: Record<string, NodeAdvice> = {}
+          for (const a of analyzePipeline(input).advice) {
+            if (!a.agentId || a.level === 'low') continue
+            const entry = (out[a.agentId] ??= { titles: [], high: false })
+            entry.titles.push(a.title)
+            entry.high ||= a.level === 'high'
+          }
+          setAdvice(out)
+        })
+        .catch(() => !cancelled && setAdvice({}))
+    }, 500)
+    return () => {
+      cancelled = true
+      window.clearTimeout(t)
+    }
+  }, [agents, detail, selection])
 
   // ---- Copier / coller un nœud, y compris d'un pipeline à l'autre.
   const [canPaste, setCanPaste] = useState(() => copiedNode() !== null)
@@ -625,6 +654,8 @@ export function PipelineStudio() {
               onMoveMany={moveMany}
               history={{ canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0, undo, redo }}
               clipboard={{ canCopy: selection?.type === 'agent', canPaste, copy: copySelected, paste: pasteCopied }}
+              advice={advice}
+              onAdvice={openAdvisor}
             />
             {notice && (
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-md border bg-card px-3 py-1.5 text-xs shadow" role="status" data-testid="canvas-notice">

@@ -24,7 +24,14 @@ const LEVELS = { high: { label: 'fort impact', className: 'border-red-500/50 tex
 const nf = (n: number) => Math.round(n).toLocaleString('fr-FR')
 
 /** Rassemble tout ce que l'analyse doit connaître du pipeline. */
-async function gather(agents: Agent[], detail: PipelineDetail): Promise<AdvisorInput> {
+/** Événement qui ouvre le conseiller (émis par la pastille d'alerte d'un nœud du canevas). */
+export const OPEN_ADVISOR = 'agentforge:open-advisor'
+
+/**
+ * Rassemble ce que le conseiller analyse. `withModels: false` évite d'interroger les fournisseurs
+ * (appel réseau) : assez pour signaler les remarques sur le canevas.
+ */
+export async function gather(agents: Agent[], detail: PipelineDetail, withModels = true): Promise<AdvisorInput> {
   const members = agents.filter((a) => detail.agent_ids.includes(a.id))
   const per = await Promise.all(
     members.map(async (a) => {
@@ -37,7 +44,7 @@ async function gather(agents: Agent[], detail: PipelineDetail): Promise<AdvisorI
   const [stats, mcp, toolUsage] = await Promise.all([api.agentStats(), api.settingsGet<{ servers?: McpServer[] }>('mcp_servers'), api.agentToolUsage()])
   // Sert à proposer un modèle plus léger qui existe vraiment ; un fournisseur injoignable donne une liste vide.
   const providers = [...new Set(members.map((a) => a.provider))]
-  const models = Object.fromEntries(await Promise.all(providers.map(async (p) => [p, await api.llmModels(p).catch(() => [] as string[])] as const)))
+  const models = Object.fromEntries(withModels ? await Promise.all(providers.map(async (p) => [p, await api.llmModels(p).catch(() => [] as string[])] as const)) : [])
   const map = <T,>(pick: (x: (typeof per)[number]) => T) => Object.fromEntries(per.map((x) => [x.id, pick(x)]))
   return {
     agents: members,
@@ -214,6 +221,11 @@ export function AdvisorDialog({ detail, onChanged }: Props) {
   useEffect(() => {
     if (open) void analyze()
   }, [open, analyze])
+  useEffect(() => {
+    const show = () => setOpen(true)
+    window.addEventListener(OPEN_ADVISOR, show)
+    return () => window.removeEventListener(OPEN_ADVISOR, show)
+  }, [])
   useEffect(() => {
     if (!open) {
       runId.current++
