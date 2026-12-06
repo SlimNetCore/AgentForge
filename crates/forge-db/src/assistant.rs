@@ -21,6 +21,8 @@ pub struct AssistantSession {
     pub summary: String,
     /// Numéro (`seq`) du dernier tour couvert par le résumé.
     pub summary_upto: i64,
+    /// Partagée en lecture avec les autres membres de l'équipe.
+    pub shared: bool,
     /// Tâche du tour en cours, s'il y en a un.
     pub running_task: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -69,6 +71,7 @@ fn session_row(r: &SqliteRow) -> DbResult<AssistantSession> {
         mode: r.try_get("mode")?,
         summary: r.try_get("summary")?,
         summary_upto: r.try_get("summary_upto")?,
+        shared: r.try_get::<i64, _>("shared")? != 0,
         running_task: r.try_get("running_task")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
@@ -131,6 +134,30 @@ impl Db {
     pub async fn assistant_session_list(&self, owner: &str) -> DbResult<Vec<AssistantSession>> {
         let rows = sqlx::query("SELECT * FROM assistant_sessions WHERE owner = ? ORDER BY updated_at DESC").bind(owner).fetch_all(self.pool()).await?;
         rows.iter().map(session_row).collect()
+    }
+
+    /// Partage (ou arrêt du partage) : réservé à la propriétaire.
+    pub async fn assistant_session_set_shared(&self, id: &str, owner: &str, shared: bool) -> DbResult<()> {
+        let res = sqlx::query("UPDATE assistant_sessions SET shared = ? WHERE id = ? AND owner = ?").bind(i64::from(shared)).bind(id).bind(owner).execute(self.pool()).await?;
+        if res.rows_affected() == 0 {
+            return Err(not_found(id));
+        }
+        Ok(())
+    }
+
+    /// Les conversations que d'autres membres ont partagées, avec le nom de leur propriétaire.
+    pub async fn assistant_session_shared_list(&self, viewer: &str) -> DbResult<Vec<(AssistantSession, String)>> {
+        let rows = sqlx::query("SELECT s.*, COALESCE(u.name, 'Membre') AS owner_name FROM assistant_sessions s LEFT JOIN users u ON u.id = s.owner WHERE s.shared = 1 AND s.owner <> ? ORDER BY s.updated_at DESC").bind(viewer).fetch_all(self.pool()).await?;
+        rows.iter().map(|r| Ok((session_row(r)?, r.try_get("owner_name")?))).collect()
+    }
+
+    /// Une conversation partagée par un autre membre ; sinon la même erreur que si elle n'existait pas.
+    pub async fn assistant_session_get_shared(&self, id: &str, viewer: &str) -> DbResult<(AssistantSession, String)> {
+        let row = sqlx::query("SELECT s.*, COALESCE(u.name, 'Membre') AS owner_name FROM assistant_sessions s LEFT JOIN users u ON u.id = s.owner WHERE s.id = ? AND s.shared = 1 AND s.owner <> ?").bind(id).bind(viewer).fetch_optional(self.pool()).await?;
+        match row {
+            Some(r) => Ok((session_row(&r)?, r.try_get("owner_name")?)),
+            None => Err(not_found(id)),
+        }
     }
 
     /// Titre, fournisseur, modèle ou mode : seuls ceux fournis changent.
@@ -438,6 +465,49 @@ mod tests {
         assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task.as_deref(), Some("t1"));
         db.assistant_session_set_running(&s.id, None).await?;
         assert_eq!(db.assistant_session_get(&s.id, "").await?.running_task, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sharing_is_off_by_default_and_only_the_owner_toggles_it() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("sara", "ollama", "m", "auto").await?;
+        assert!(!s.shared);
+        assert!(matches!(db.assistant_session_set_shared(&s.id, "amine", true).await, Err(DbError::NotFound { .. })));
+        db.assistant_session_set_shared(&s.id, "sara", true).await?;
+        assert!(db.assistant_session_get(&s.id, "sara").await?.shared);
+        db.assistant_session_set_shared(&s.id, "sara", false).await?;
+        assert!(!db.assistant_session_get(&s.id, "sara").await?.shared);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_shared_list_holds_other_members_shared_sessions_only() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let sara = db.user_create("sara@x.fr", "Sara", "editor", "h").await?;
+        let amine = db.user_create("amine@x.fr", "Amine", "editor", "h").await?;
+        let shared = db.assistant_session_create(&sara.id, "ollama", "m", "ask").await?;
+        db.assistant_session_set_shared(&shared.id, &sara.id, true).await?;
+        db.assistant_session_create(&sara.id, "ollama", "m", "ask").await?; // non partagée
+        let mine = db.assistant_session_create(&amine.id, "ollama", "m", "ask").await?;
+        db.assistant_session_set_shared(&mine.id, &amine.id, true).await?; // la sienne : pas dans « partagées avec moi »
+        let list = db.assistant_session_shared_list(&amine.id).await?;
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].0.id.as_str(), list[0].1.as_str()), (shared.id.as_str(), "Sara"));
+        assert!(db.assistant_session_shared_list(&sara.id).await?.iter().all(|(s, _)| s.owner != sara.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unshared_session_is_not_found_by_others() -> crate::DbResult<()> {
+        let db = Db::open_in_memory().await?;
+        let s = db.assistant_session_create("sara", "ollama", "m", "ask").await?;
+        assert!(matches!(db.assistant_session_get_shared(&s.id, "amine").await, Err(DbError::NotFound { .. })));
+        db.assistant_session_set_shared(&s.id, "sara", true).await?;
+        assert_eq!(db.assistant_session_get_shared(&s.id, "amine").await?.0.id, s.id);
+        assert!(matches!(db.assistant_session_get_shared(&s.id, "sara").await, Err(DbError::NotFound { .. })), "le propriétaire passe par sa propre lecture");
+        db.assistant_session_set_shared(&s.id, "sara", false).await?;
+        assert!(matches!(db.assistant_session_get_shared(&s.id, "amine").await, Err(DbError::NotFound { .. })));
         Ok(())
     }
 }
