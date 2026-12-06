@@ -44,7 +44,7 @@ impl AgentExecutor for Fake {
 }
 
 async fn agent(db: &Db, name: &str) -> Agent {
-    db.create_agent(&Agent {
+    db.create_agent(&Agent { version: 1,
         id: String::new(), name: name.into(), role: name.into(), system_prompt: String::new(),
         provider: LlmProvider::Ollama, model: "m".into(), temperature: 0.0, max_iterations: 5,
         pos_x: 0.0, pos_y: 0.0, created_at: Utc::now(), updated_at: Utc::now(),
@@ -54,7 +54,7 @@ async fn agent(db: &Db, name: &str) -> Agent {
 }
 
 async fn pipeline(db: &Db, trigger: serde_json::Value) -> Pipeline {
-    db.create_pipeline(&Pipeline {
+    db.create_pipeline(&Pipeline { version: 1,
         id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger,
         created_at: Utc::now(),
     })

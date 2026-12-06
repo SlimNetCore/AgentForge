@@ -283,7 +283,7 @@ export function PipelineStudio() {
       const current = useAppStore.getState().agents
       for (const m of snap.positions) {
         const a = current.find((ag) => ag.id === m.id)
-        if (a && (a.pos_x !== m.x || a.pos_y !== m.y)) await api.agentUpdate({ ...a, pos_x: m.x, pos_y: m.y })
+        if (a && (a.pos_x !== m.x || a.pos_y !== m.y)) await api.agentMove(a.id, m.x, m.y)
       }
       await refreshAgents()
     }

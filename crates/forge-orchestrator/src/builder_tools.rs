@@ -117,7 +117,7 @@ builder_tool!(
         }
         let agent = ctx
             .db
-            .create_agent(&Agent {
+            .create_agent(&Agent { version: 1,
                 id: String::new(),
                 name: name.to_owned(),
                 role: need(&args, "role")?.to_owned(),
@@ -206,7 +206,7 @@ builder_tool!(
         }
         let p = ctx
             .db
-            .create_pipeline(&Pipeline {
+            .create_pipeline(&Pipeline { version: 1,
                 id: String::new(),
                 name: name.to_owned(),
                 description: s(&args, "description").unwrap_or_default().to_owned(),

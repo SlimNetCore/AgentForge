@@ -106,6 +106,23 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value,
             let a: Args = parse(cmd, args)?;
             out(super::users::me_change_password(rt, caller, a.current, a.new).await?)
         }
+        // Sur un espace d'équipe, une écriture partie d'une version dépassée est refusée.
+        "agent_update" if caller.team => {
+            #[derive(serde::Deserialize)]
+            struct Args {
+                agent: forge_core::models::Agent,
+            }
+            let a: Args = parse(cmd, args)?;
+            out(super::agents::agent_update_checked(rt, a.agent).await?)
+        }
+        "pipeline_update" if caller.team => {
+            #[derive(serde::Deserialize)]
+            struct Args {
+                pipeline: forge_core::models::Pipeline,
+            }
+            let a: Args = parse(cmd, args)?;
+            out(super::pipelines::pipeline_update_checked(rt, a.pipeline).await?)
+        }
         "pipeline_run" if caller.team => {
             let task = Box::pin(table::run(rt, cmd, args)).await?;
             if let Some(id) = task.get("id").and_then(Value::as_str) {
@@ -221,6 +238,43 @@ mod tests {
         }
         let kb = serde_json::json!({ "name": "K", "scope": "global", "source": { "type": "folder", "path": "../x" }, "embeddingSpec": "x" });
         assert!(matches!(dispatch(&rt, &member(Role::Editor), "kb_create", kb, None).await, Err(CommandError::Forbidden(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stale_save_is_refused_on_a_team_space_and_nothing_is_overwritten() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (sara, amine) = (member(Role::Editor), member(Role::Editor));
+        let draft = serde_json::json!({ "id": "", "name": "Dev", "role": "dev", "system_prompt": "v1", "provider": "ollama", "model": "m", "temperature": 0.0, "max_iterations": 1, "pos_x": 0.0, "pos_y": 0.0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
+        let opened = dispatch(&rt, &sara, "agent_create", serde_json::json!({ "agent": draft }), None).await?;
+        assert_eq!(opened["version"], 1);
+        let id = opened["id"].as_str().unwrap_or_default().to_owned();
+        let with = |prompt: &str| {
+            let mut a = opened.clone();
+            a["system_prompt"] = prompt.into();
+            serde_json::json!({ "agent": a })
+        };
+        // Sara et Amine ont ouvert la même version ; Sara enregistre la première.
+        assert_eq!(dispatch(&rt, &sara, "agent_update", with("de Sara"), None).await?["version"], 2);
+        let late = dispatch(&rt, &amine, "agent_update", with("de Amine"), None).await;
+        assert!(matches!(&late, Err(CommandError::Conflict(m)) if m.contains("Modifié entre-temps")), "{late:?}");
+        assert_eq!(rt.db.get_agent(&id).await?.system_prompt, "de Sara");
+        // Déplacer l'agent n'est pas une modification : la version ne bouge pas.
+        dispatch(&rt, &amine, "agent_move", serde_json::json!({ "id": id, "posX": 40.0, "posY": 8.0 }), None).await?;
+        let moved = rt.db.get_agent(&id).await?;
+        assert_eq!((moved.version, moved.pos_x, moved.system_prompt.as_str()), (2, 40.0, "de Sara"));
+        // En local, un seul utilisateur : l'enregistrement passe toujours.
+        assert_eq!(dispatch(&rt, &Caller::local(), "agent_update", with("local"), None).await?["version"], 3);
+
+        let p = dispatch(&rt, &sara, "pipeline_create", serde_json::json!({ "name": "P", "description": "", "trigger": {} }), None).await?;
+        let renamed = |name: &str| {
+            let mut x = p.clone();
+            x["name"] = name.into();
+            serde_json::json!({ "pipeline": x })
+        };
+        assert_eq!(dispatch(&rt, &sara, "pipeline_update", renamed("A"), None).await?["version"], 2);
+        assert!(matches!(dispatch(&rt, &amine, "pipeline_update", renamed("B"), None).await, Err(CommandError::Conflict(_))));
         Ok(())
     }
 

@@ -9,4 +9,8 @@ role: string, system_prompt: string, provider: LlmProvider, model: string, tempe
 /**
  * Position sur le canevas React Flow.
  */
-pos_x: number, pos_y: number, created_at: string, updated_at: string, };
+pos_x: number, pos_y: number, created_at: string, updated_at: string, 
+/**
+ * Augmente à chaque modification : sur un espace d'équipe, une écriture partie d'une version dépassée est refusée.
+ */
+version?: number, };

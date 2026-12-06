@@ -389,7 +389,7 @@ mod tests {
             "status": "failed", "input": "consigne secrète", "output": null, "error": "agent 'Dev' failed", "created_at": now, "finished_at": DateTime::from_timestamp(1_800_000_020, 0).unwrap(),
         }))
         .unwrap();
-        let dev = Agent { id: "a1".into(), name: "Dev".into(), role: "dev".into(), system_prompt: String::new(), provider: LlmProvider::Anthropic, model: "claude-sonnet-5-5".into(), temperature: 0.0, max_iterations: 5, pos_x: 0.0, pos_y: 0.0, created_at: now, updated_at: now };
+        let dev = Agent { version: 1, id: "a1".into(), name: "Dev".into(), role: "dev".into(), system_prompt: String::new(), provider: LlmProvider::Anthropic, model: "claude-sonnet-5-5".into(), temperature: 0.0, max_iterations: 5, pos_x: 0.0, pos_y: 0.0, created_at: now, updated_at: now };
         let agents = HashMap::from([("a1".to_owned(), dev)]);
         let steps = vec![
             step("s1", "a1", 0, "input", None, "consigne secrète", false, 1),
@@ -477,14 +477,14 @@ mod tests {
         let now = Utc::now();
         let node = rt
             .db
-            .create_agent(&Agent {
+            .create_agent(&Agent { version: 1,
                 id: String::new(), name: "Gabarit".into(), role: "nœud".into(), system_prompt: String::new(), provider: LlmProvider::Ollama,
                 model: "aucun".into(), temperature: 0.0, max_iterations: 1, pos_x: 0.0, pos_y: 0.0, created_at: now, updated_at: now,
             })
             .await
             .unwrap();
         rt.db.set_agent_options(&node.id, &AgentOptions { node: Some(NodeConfig::Transform { template: "ok".into() }), ..AgentOptions::default() }).await.unwrap();
-        let p = rt.db.create_pipeline(&Pipeline { id: String::new(), name: "Accusé".into(), description: String::new(), enabled: true, trigger: json!({}), created_at: now }).await.unwrap();
+        let p = rt.db.create_pipeline(&Pipeline { version: 1, id: String::new(), name: "Accusé".into(), description: String::new(), enabled: true, trigger: json!({}), created_at: now }).await.unwrap();
         rt.db.add_pipeline_agent(&p.id, &node.id).await.unwrap();
         let task = rt.orchestrator.create_task(&p.id, "Essai", None, "bonjour").await.unwrap();
         rt.orchestrator.execute_task(&task).await.unwrap();

@@ -10,6 +10,9 @@ pub enum DbError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Core(#[from] forge_core::CoreError),
+    /// Modifié par quelqu'un d'autre depuis la version que l'appelant avait lue.
+    #[error("{entity} modified by someone else: {id}")]
+    Conflict { entity: &'static str, id: String },
     #[error("{entity} not found: {id}")]
     NotFound { entity: &'static str, id: String },
 }

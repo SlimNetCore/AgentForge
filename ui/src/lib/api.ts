@@ -124,7 +124,10 @@ export const api = {
   // Agents
   agentList: () => invoke<Agent[]>('agent_list'),
   agentCreate: (agent: Agent) => invoke<Agent>('agent_create', { agent }),
+  agentGet: (id: string) => invoke<Agent>('agent_get', { id }),
   agentUpdate: (agent: Agent) => invoke<Agent>('agent_update', { agent }),
+  /** Déplace l'agent sur le canevas sans modifier son contenu (ni sa version). */
+  agentMove: (id: string, posX: number, posY: number) => invoke<void>('agent_move', { id, posX, posY }),
   agentDelete: (id: string) => invoke<void>('agent_delete', { id }),
 
   // Skills

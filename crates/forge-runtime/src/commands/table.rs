@@ -167,6 +167,7 @@ commands! {
     Run state tasks::task_resume(task_id: String, from_agent_id: Option<String>);
     Read state tasks::approvals_pending();
     Run state tasks::approval_decide(task_id: String, from_agent_id: String, approve: bool, edited: Option<String>, feedback: Option<String>);
+    Edit state agents::agent_move(id: String, pos_x: f64, pos_y: f64);
     Admin state users::user_list();
     Admin state users::user_create(email: String, name: String, role: String, password: String);
     Admin state users::user_update(id: String, name: String, role: String, disabled: bool);

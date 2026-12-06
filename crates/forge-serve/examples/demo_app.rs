@@ -22,7 +22,7 @@ async fn main() {
     let db = Db::open(&src_path).await.unwrap();
     let now = chrono::Utc::now();
     let agent = db
-        .create_agent(&Agent {
+        .create_agent(&Agent { version: 1,
             id: String::new(),
             name: "Juriste".into(),
             role: "Expert contrats".into(),

@@ -220,6 +220,8 @@ async function simulateChat(question: string, channel: Channel<ChatEvent>): Prom
 function handle(cmd: string, a: Args = {}): unknown {
   switch (cmd) {
     case 'agent_list': return db.agents
+    case 'agent_get': return db.agents.find((o) => o.id === a.id)
+    case 'agent_move': db.agents = db.agents.map((o) => (o.id === a.id ? { ...o, pos_x: a.posX as number, pos_y: a.posY as number } : o)); return null
     case 'agent_create': { const x = { ...(a.agent as Agent), id: nid('a') }; db.agents.push(x); return x }
     case 'agent_update': { const x = a.agent as Agent; const prev = db.agents.find((o) => o.id === x.id); if (prev) saveVersion('agent', x.id, '', JSON.stringify(prev)); db.agents = db.agents.map((o) => (o.id === x.id ? x : o)); return x }
     case 'agent_delete': db.agents = db.agents.filter((x) => x.id !== a.id); return null

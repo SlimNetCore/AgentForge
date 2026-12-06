@@ -5,7 +5,7 @@ use forge_core::models::*;
 use forge_db::Db;
 
 fn agent(name: &str) -> Agent {
-    Agent {
+    Agent { version: 1,
         id: String::new(),
         name: name.into(),
         role: "Développeur Rust".into(),
@@ -45,7 +45,7 @@ async fn pipeline_edges_skills_and_messages() {
     let rev = db.create_agent(&agent("reviewer")).await.unwrap();
 
     let p = db
-        .create_pipeline(&Pipeline {
+        .create_pipeline(&Pipeline { version: 1,
             id: String::new(),
             name: "jira-to-mr".into(),
             description: String::new(),
@@ -133,7 +133,7 @@ async fn pipeline_versions_capture_restore_and_link_runs() {
     let dev = db.create_agent(&agent("dev")).await.unwrap();
     let rev = db.create_agent(&agent("reviewer")).await.unwrap();
     let p = db
-        .create_pipeline(&Pipeline { id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger: serde_json::json!({}), created_at: Utc::now() })
+        .create_pipeline(&Pipeline { version: 1, id: String::new(), name: "p".into(), description: String::new(), enabled: true, trigger: serde_json::json!({}), created_at: Utc::now() })
         .await
         .unwrap();
     db.add_pipeline_agent(&p.id, &dev.id).await.unwrap();

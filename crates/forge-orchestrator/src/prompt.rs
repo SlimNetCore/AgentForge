@@ -200,7 +200,7 @@ mod tests {
 
     fn agent() -> Agent {
         let now = chrono::Utc::now();
-        Agent {
+        Agent { version: 1,
             id: String::new(),
             name: "Alice".into(),
             role: "Analyste".into(),

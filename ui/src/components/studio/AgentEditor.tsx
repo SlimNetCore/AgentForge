@@ -60,6 +60,9 @@ export function AgentEditor(props: Props) {
   return <LlmAgentEditor {...props} />
 }
 
+/** Refus d'enregistrement parce que l'agent a changé entre-temps (espace d'équipe). */
+const isConflict = (message: string) => message.startsWith('Modifié entre-temps')
+
 function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pipelineId }: Props) {
   const [draft, setDraft] = useState(agent)
   const [error, setError] = useState<string | null>(null)
@@ -188,6 +191,27 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
       <AgentMemoryPanel agentId={agent.id} />
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && isConflict(error) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-state-waiting/40 bg-state-waiting/5 p-2 text-xs" data-testid="save-conflict">
+          <span className="flex-1">Votre saisie est conservée. Rechargez pour voir la version de l’autre personne, ou enregistrez la vôtre par-dessus.</span>
+          <Button size="sm" variant="outline" onClick={() => void run(async () => { setDraft(await api.agentGet(agent.id)); onChanged() })}>
+            Recharger
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              void run(async () => {
+                // On repart de la version actuelle : l'écrasement est alors un choix, plus un accident.
+                const latest = await api.agentGet(agent.id)
+                await api.agentUpdate({ ...draft, version: latest.version, updated_at: new Date().toISOString() })
+                onChanged()
+              })
+            }
+          >
+            Enregistrer quand même
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={!dirty}

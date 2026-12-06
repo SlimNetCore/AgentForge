@@ -61,7 +61,8 @@ impl Db {
     /// État actuel du pipeline. La position des agents et les dates ne comptent pas : déplacer un nœud ne
     /// crée pas de version.
     pub async fn pipeline_snapshot(&self, pipeline_id: &str) -> DbResult<PipelineSnapshot> {
-        let pipeline = self.get_pipeline(pipeline_id).await?;
+        // Le numéro de version n'est pas un réglage : il ne fait pas partie de l'état comparé.
+        let pipeline = Pipeline { version: 0, ..self.get_pipeline(pipeline_id).await? };
         let mut agent_ids = self.list_pipeline_agents(pipeline_id).await?;
         agent_ids.sort();
         let mut edges = self.list_edges(pipeline_id).await?;
@@ -72,7 +73,7 @@ impl Db {
             let mut skills: Vec<String> = self.skills_for_agent(id).await?.into_iter().map(|s| s.id).collect();
             skills.sort();
             agents.push(AgentSnapshot {
-                agent: Agent { pos_x: 0.0, pos_y: 0.0, updated_at: agent.created_at, ..agent },
+                agent: Agent { pos_x: 0.0, pos_y: 0.0, updated_at: agent.created_at, version: 0, ..agent },
                 tools: self.agent_tools(id).await?,
                 connections: self.agent_connection_ids(id).await?,
                 options: self.agent_options(id).await?,

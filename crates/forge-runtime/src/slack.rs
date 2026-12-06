@@ -167,7 +167,7 @@ mod tests {
         let now = chrono::Utc::now();
         let node = runtime
             .db
-            .create_agent(&Agent {
+            .create_agent(&Agent { version: 1,
                 id: String::new(), name: "Gabarit".into(), role: "nœud".into(), system_prompt: String::new(), provider: LlmProvider::Ollama,
                 model: "aucun".into(), temperature: 0.0, max_iterations: 1, pos_x: 0.0, pos_y: 0.0, created_at: now, updated_at: now,
             })
@@ -175,7 +175,7 @@ mod tests {
             .unwrap();
         let options = AgentOptions { node: Some(NodeConfig::Transform { template: "Bien reçu.".into() }), ..AgentOptions::default() };
         runtime.db.set_agent_options(&node.id, &options).await.unwrap();
-        let p = runtime.db.create_pipeline(&Pipeline { id: String::new(), name: "Accueil".into(), description: String::new(), enabled: true, trigger: json!({}), created_at: now }).await.unwrap();
+        let p = runtime.db.create_pipeline(&Pipeline { version: 1, id: String::new(), name: "Accueil".into(), description: String::new(), enabled: true, trigger: json!({}), created_at: now }).await.unwrap();
         runtime.db.add_pipeline_agent(&p.id, &node.id).await.unwrap();
 
         let posted: Arc<Mutex<Vec<Value>>> = Arc::default();

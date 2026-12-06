@@ -13,6 +13,7 @@ fn pipeline_from_row(r: &SqliteRow) -> DbResult<Pipeline> {
         enabled: r.try_get("enabled")?,
         trigger: serde_json::from_str(&r.try_get::<String, _>("trigger")?)?,
         created_at: r.try_get("created_at")?,
+        version: r.try_get("version")?,
     })
 }
 
@@ -63,17 +64,30 @@ impl Db {
             .collect()
     }
 
+    /// Enregistre le pipeline sans condition (usage interne, mode local). La version augmente.
     pub async fn update_pipeline(&self, p: &Pipeline) -> DbResult<Pipeline> {
-        let res = sqlx::query("UPDATE pipelines SET name = ?, description = ?, enabled = ?, trigger = ? WHERE id = ?")
+        self.write_pipeline(p, false).await
+    }
+
+    /// Enregistre le pipeline seulement si `p.version` est encore la version en base : sinon `Conflict`.
+    pub async fn update_pipeline_checked(&self, p: &Pipeline) -> DbResult<Pipeline> {
+        self.write_pipeline(p, true).await
+    }
+
+    async fn write_pipeline(&self, p: &Pipeline, checked: bool) -> DbResult<Pipeline> {
+        let res = sqlx::query("UPDATE pipelines SET name = ?, description = ?, enabled = ?, trigger = ?, version = version + 1 WHERE id = ? AND (? OR version = ?)")
             .bind(&p.name)
             .bind(&p.description)
             .bind(p.enabled)
             .bind(serde_json::to_string(&p.trigger)?)
             .bind(&p.id)
+            .bind(!checked)
+            .bind(p.version)
             .execute(self.pool())
             .await?;
         if res.rows_affected() == 0 {
-            return Err(DbError::NotFound { entity: "pipeline", id: p.id.clone() });
+            self.get_pipeline(&p.id).await?;
+            return Err(DbError::Conflict { entity: "pipeline", id: p.id.clone() });
         }
         self.get_pipeline(&p.id).await
     }

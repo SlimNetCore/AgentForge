@@ -860,7 +860,7 @@ mod fallback_tests {
     use super::*;
 
     fn agent() -> Agent {
-        Agent {
+        Agent { version: 1,
             id: "a".into(),
             name: "dev".into(),
             role: String::new(),

@@ -445,7 +445,7 @@ mod tests {
     use super::*;
 
     fn agent(id: &str, name: &str, role: &str) -> Agent {
-        Agent {
+        Agent { version: 1,
             id: id.into(),
             name: name.into(),
             role: role.into(),
@@ -481,7 +481,7 @@ mod tests {
             max_iterations: 3, condition: None,
         };
         ExportPipeline {
-            pipeline: Pipeline {
+            pipeline: Pipeline { version: 1,
                 id: "p".into(),
                 name: "Jira → MR".into(),
                 description: "Du ticket à la MR".into(),

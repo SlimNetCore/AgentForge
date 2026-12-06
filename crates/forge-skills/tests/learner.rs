@@ -34,7 +34,7 @@ async fn distills_and_persists_pending_skill() {
 
     let db = Db::open_in_memory().await.unwrap();
     let agent = db
-        .create_agent(&Agent {
+        .create_agent(&Agent { version: 1,
             id: String::new(), name: "a".into(), role: "r".into(), system_prompt: String::new(),
             provider: LlmProvider::Ollama, model: "m".into(), temperature: 0.0, max_iterations: 5,
             pos_x: 0.0, pos_y: 0.0, created_at: Utc::now(), updated_at: Utc::now(),

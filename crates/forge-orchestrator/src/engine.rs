@@ -493,7 +493,7 @@ impl Orchestrator {
             .or_else(|| agents.iter().find(|a| entries.first().is_some_and(|e| *e == a.name)))
             .or_else(|| agents.first())
             .ok_or_else(|| OrchestratorError::InvalidGraph("pipeline has no agents".into()))?;
-        let orchestrator = Agent {
+        let orchestrator = Agent { version: 1,
             id: ORCHESTRATOR_ID.to_owned(),
             name: ORCHESTRATOR_NAME.to_owned(),
             role: "Orchestrateur de la plateforme".to_owned(),

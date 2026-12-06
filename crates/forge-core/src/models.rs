@@ -72,6 +72,20 @@ pub struct Agent {
     pub created_at: DateTime<Utc>,
     #[ts(type = "string")]
     pub updated_at: DateTime<Utc>,
+    /// Augmente à chaque modification : sur un espace d'équipe, une écriture partie d'une version dépassée est refusée.
+    #[serde(default = "first_version", skip_serializing_if = "untracked")]
+    #[ts(type = "number")]
+    pub version: i64,
+}
+
+fn first_version() -> i64 {
+    1
+}
+
+/// Version 0 : copie figée dans un historique, où le numéro de version n'a pas de sens (il n'est pas écrit).
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn untracked(version: &i64) -> bool {
+    *version == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -86,6 +100,10 @@ pub struct Pipeline {
     pub trigger: serde_json::Value,
     #[ts(type = "string")]
     pub created_at: DateTime<Utc>,
+    /// Voir `Agent::version`.
+    #[serde(default = "first_version", skip_serializing_if = "untracked")]
+    #[ts(type = "number")]
+    pub version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

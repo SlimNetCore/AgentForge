@@ -48,7 +48,7 @@ impl ToolProvider for Tools {
 }
 
 async fn agent(db: &Db, name: &str, role: &str, prompt: &str, model: &str, max_iterations: i64) -> Agent {
-    db.create_agent(&Agent {
+    db.create_agent(&Agent { version: 1,
         id: String::new(),
         name: name.into(),
         role: role.into(),
@@ -127,7 +127,7 @@ async fn real_model_writes_corrects_and_builds_an_illustrated_pdf() {
     db.set_agent_tools(&designer.id, Some(&["svg_to_png".to_owned(), "create_pdf".to_owned(), "fs_list".to_owned()])).await.unwrap();
 
     let p = db
-        .create_pipeline(&Pipeline {
+        .create_pipeline(&Pipeline { version: 1,
             id: String::new(),
             name: "Livre illustré (e2e)".into(),
             description: String::new(),

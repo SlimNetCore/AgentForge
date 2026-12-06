@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn roundtrips_an_exported_pipeline() {
-        let mk = |id: &str, name: &str| Agent {
+        let mk = |id: &str, name: &str| Agent { version: 1,
             id: id.into(),
             name: name.into(),
             role: "Rôle".into(),
@@ -587,7 +587,7 @@ mod tests {
             created_at: Utc::now(),
         };
         let p = ExportPipeline {
-            pipeline: Pipeline { id: "p".into(), name: "Jira MR".into(), description: "d".into(), enabled: true, trigger: serde_json::json!({}), created_at: Utc::now() },
+            pipeline: Pipeline { version: 1, id: "p".into(), name: "Jira MR".into(), description: "d".into(), enabled: true, trigger: serde_json::json!({}), created_at: Utc::now() },
             agents: vec![ExportAgent { agent: mk("a", "Dev Rust"), skills: vec![skill] }, ExportAgent { agent: mk("b", "Reviewer"), skills: vec![] }],
             edges: vec![PipelineEdge { id: "e".into(), pipeline_id: "p".into(), from_agent_id: "a".into(), to_agent_id: "b".into(), kind: EdgeKind::Review, max_iterations: 4, condition: None }],
         };

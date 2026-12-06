@@ -4,4 +4,8 @@ export type Pipeline = { id: string, name: string, description: string, enabled:
 /**
  * Déclencheur autonome (ex. {"type":"jira_poll","jql":"..."}), JSON libre.
  */
-trigger: unknown, created_at: string, };
+trigger: unknown, created_at: string, 
+/**
+ * Voir `Agent::version`.
+ */
+version?: number, };

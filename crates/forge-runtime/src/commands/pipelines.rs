@@ -31,12 +31,20 @@ pub async fn pipeline_create(
     description: String,
     trigger: Value,
 ) -> CommandResult<Pipeline> {
-    let p = Pipeline { id: String::new(), name, description, enabled: true, trigger, created_at: chrono::Utc::now() };
+    let p = Pipeline { version: 1, id: String::new(), name, description, enabled: true, trigger, created_at: chrono::Utc::now() };
     Ok(state.db.create_pipeline(&p).await?)
 }
 
 pub async fn pipeline_update(state: &Runtime, pipeline: Pipeline) -> CommandResult<Pipeline> {
     Ok(state.db.update_pipeline(&pipeline).await?)
+}
+
+/// Comme `pipeline_update`, mais refuse l'enregistrement si le pipeline a changé depuis la version lue.
+pub async fn pipeline_update_checked(state: &Runtime, pipeline: Pipeline) -> CommandResult<Pipeline> {
+    state.db.update_pipeline_checked(&pipeline).await.map_err(|e| match e {
+        forge_db::DbError::Conflict { .. } => crate::commands::agents::conflict("ce pipeline"),
+        other => other.into(),
+    })
 }
 
 pub async fn pipeline_delete(state: &Runtime, id: String) -> CommandResult<()> {
@@ -264,7 +272,7 @@ pub async fn pipeline_import(state: &Runtime, dir: String) -> CommandResult<Impo
         } else {
             let created = state
                 .db
-                .create_agent(&Agent {
+                .create_agent(&Agent { version: 1,
                     id: String::new(),
                     name: a.name.clone(),
                     role: a.role.clone(),
@@ -300,7 +308,7 @@ pub async fn pipeline_import(state: &Runtime, dir: String) -> CommandResult<Impo
         }
         let created = state
             .db
-            .create_pipeline(&Pipeline {
+            .create_pipeline(&Pipeline { version: 1,
                 id: String::new(),
                 name: name.clone(),
                 description: p.description.clone(),

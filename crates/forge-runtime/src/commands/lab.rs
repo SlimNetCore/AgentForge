@@ -60,7 +60,7 @@ pub async fn agent_tools_set(state: &Runtime, agent_id: String, tools: Option<Ve
 pub async fn snapshot_agent(state: &Runtime, agent_id: &str, label: &str) -> CommandResult<()> {
     let current = state.db.get_agent(agent_id).await?;
     // Position et date de modification neutralisées : déplacer un nœud ne crée pas de version.
-    let current = Agent { pos_x: 0.0, pos_y: 0.0, updated_at: current.created_at, ..current };
+    let current = Agent { pos_x: 0.0, pos_y: 0.0, updated_at: current.created_at, version: 0, ..current };
     let json = serde_json::to_string(&current).map_err(|e| CommandError::Invalid(e.to_string()))?;
     Ok(state.db.add_version("agent", agent_id, label, &json).await?)
 }
@@ -465,7 +465,7 @@ pub async fn assistant_send(
         input.push_str("# Nouveau message de l'utilisateur\n");
     }
     input.push_str(message.trim());
-    let agent = Agent {
+    let agent = Agent { version: 1,
         id: forge_orchestrator::ASSISTANT_ID.into(),
         name: forge_orchestrator::ASSISTANT_NAME.into(),
         role: "Assistant de la plateforme".into(),

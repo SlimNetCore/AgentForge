@@ -35,7 +35,7 @@ async fn start_with(api_key: Option<&str>, scripted_llm: bool) -> (String, tempf
 
     let db = Db::open(&dir.path().join("agentforge.db")).await.unwrap();
     let agent = db
-        .create_agent(&Agent {
+        .create_agent(&Agent { version: 1,
             id: String::new(),
             name: "Juriste".into(),
             role: "Expert contrats".into(),

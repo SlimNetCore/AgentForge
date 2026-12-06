@@ -32,7 +32,7 @@ fn write(dir: &std::path::Path, rel: &str, content: &str) {
 }
 
 async fn agent(db: &Db) -> Agent {
-    db.create_agent(&Agent {
+    db.create_agent(&Agent { version: 1,
         id: String::new(), name: "doc".into(), role: "Expert".into(), system_prompt: String::new(),
         provider: LlmProvider::Ollama, model: "m".into(), temperature: 0.0, max_iterations: 5,
         pos_x: 0.0, pos_y: 0.0, created_at: Utc::now(), updated_at: Utc::now(),
@@ -114,7 +114,7 @@ async fn team_knowledge_is_visible_to_pipeline_members() {
     let engine = RagEngine::new(db.clone(), SecretStore::new());
     let (member, outsider) = (agent(&db).await, agent(&db).await);
     let pipeline = db
-        .create_pipeline(&Pipeline {
+        .create_pipeline(&Pipeline { version: 1,
             id: String::new(), name: "equipe".into(), description: String::new(), enabled: true,
             trigger: serde_json::json!({}), created_at: Utc::now(),
         })

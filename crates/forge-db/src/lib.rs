@@ -58,14 +58,15 @@ async fn relax_provider_check(pool: &SqlitePool) -> DbResult<()> {
                 pos_x          REAL NOT NULL DEFAULT 0,
                 pos_y          REAL NOT NULL DEFAULT 0,
                 created_at     TEXT NOT NULL,
-                updated_at     TEXT NOT NULL
+                updated_at     TEXT NOT NULL,
+                version        INTEGER NOT NULL DEFAULT 1
             )",
         )
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO agents_new (id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at)
-             SELECT id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at FROM agents",
+            "INSERT INTO agents_new (id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at, version)
+             SELECT id, name, role, system_prompt, provider, model, temperature, max_iterations, pos_x, pos_y, created_at, updated_at, version FROM agents",
         )
         .execute(&mut *tx)
         .await?;

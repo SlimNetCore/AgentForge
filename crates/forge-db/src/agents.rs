@@ -19,6 +19,7 @@ fn from_row(r: &SqliteRow) -> DbResult<Agent> {
         pos_y: r.try_get("pos_y")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
+        version: r.try_get("version")?,
     })
 }
 
@@ -67,10 +68,29 @@ impl Db {
             .collect()
     }
 
+    /// Enregistre l'agent sans condition (usage interne, mode local). La version augmente.
     pub async fn update_agent(&self, a: &Agent) -> DbResult<Agent> {
+        self.write_agent(a, false).await
+    }
+
+    /// Enregistre l'agent seulement si `a.version` est encore la version en base : sinon `Conflict`, rien n'est écrit.
+    pub async fn update_agent_checked(&self, a: &Agent) -> DbResult<Agent> {
+        self.write_agent(a, true).await
+    }
+
+    /// Déplace l'agent sur le canevas. Ce n'est pas une modification de l'agent : sa version ne change pas.
+    pub async fn move_agent(&self, id: &str, pos_x: f64, pos_y: f64) -> DbResult<()> {
+        let res = sqlx::query("UPDATE agents SET pos_x = ?, pos_y = ? WHERE id = ?").bind(pos_x).bind(pos_y).bind(id).execute(self.pool()).await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound { entity: "agent", id: id.to_owned() });
+        }
+        Ok(())
+    }
+
+    async fn write_agent(&self, a: &Agent, checked: bool) -> DbResult<Agent> {
         let res = sqlx::query(
             "UPDATE agents SET name = ?, role = ?, system_prompt = ?, provider = ?, model = ?, \
-             temperature = ?, max_iterations = ?, pos_x = ?, pos_y = ?, updated_at = ? WHERE id = ?",
+             temperature = ?, max_iterations = ?, pos_x = ?, pos_y = ?, updated_at = ?, version = version + 1 WHERE id = ? AND (? OR version = ?)",
         )
         .bind(&a.name)
         .bind(&a.role)
@@ -83,10 +103,14 @@ impl Db {
         .bind(a.pos_y)
         .bind(Utc::now())
         .bind(&a.id)
+        .bind(!checked)
+        .bind(a.version)
         .execute(self.pool())
         .await?;
         if res.rows_affected() == 0 {
-            return Err(DbError::NotFound { entity: "agent", id: a.id.clone() });
+            // Absent, ou présent à une autre version.
+            self.get_agent(&a.id).await?;
+            return Err(DbError::Conflict { entity: "agent", id: a.id.clone() });
         }
         self.get_agent(&a.id).await
     }
