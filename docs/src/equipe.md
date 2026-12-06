@@ -9,7 +9,7 @@ On y accède de deux façons, au choix de chacun :
 
 Vos données locales ne sont jamais envoyées ni modifiées : l'application de bureau affiche soit vos données, soit celles de l'espace. *Revenir au mode local* vous ramène aux vôtres.
 
-> **Où en est-on ?** Ce chapitre décrit le socle : comptes, rôles, données partagées, exécutions visibles par tous. Les curseurs et noms des collègues dans le Studio, le fil d'activité, les invitations par lien et les groupes arrivent dans les versions suivantes. D'ici là, une modification faite par un collègue apparaît chez vous au rechargement de la page ou à l'ouverture du pipeline.
+> **Où en est-on ?** Comptes, rôles, données partagées, exécutions visibles par tous, et Studio en temps réel (qui est là, pointeurs, modifications en direct). Le fil d'activité, les invitations par lien et les groupes arrivent dans les versions suivantes.
 
 ## 1. Ouvrir un espace
 
@@ -66,7 +66,11 @@ Désactiver un membre ou réinitialiser son mot de passe ferme aussitôt ses ses
 ## 3. Travailler à plusieurs
 
 - **Exécutions** : lancées par n'importe quel membre, elles s'affichent en direct chez tous (canevas, console, suivi, notifications, validations en attente).
-- **Modifications simultanées** : si deux personnes modifient le même agent ou le même pipeline, la seconde à enregistrer est prévenue (« Modifié entre-temps par quelqu'un d'autre ») et choisit de recharger ou d'enregistrer quand même. Rien n'est écrasé en silence.
+- **Qui est là** : en haut du Studio, une pastille par collègue connecté (estompée s'il regarde une autre page ou un autre pipeline) et le nombre de personnes en ligne.
+- **Sur le canevas** : le pointeur de chaque collègue présent sur le même pipeline, avec son nom ; l'agent qu'il a ouvert porte un liseré à sa couleur et son nom ; un agent qu'il déplace bouge chez vous pendant son geste.
+- **Modifications en direct** : un agent, un lien, une note ou un pipeline créé, modifié ou supprimé par un collègue apparaît chez vous sans recharger.
+- **Même agent, à deux** : chacun enregistre ses champs. Si vous modifiez le nom pendant qu'un collègue enregistre les instructions, les deux sont conservés, et ses instructions s'affichent chez vous sans toucher à votre saisie. Si vous modifiez tous les deux le même champ, un bandeau vous le dit (« Amine vient de modifier le nom… ») : *Garder ma version* ou *Prendre la sienne*. Rien n'est écrasé en silence.
+- **Pipelines** : si deux personnes modifient les réglages du même pipeline, la seconde à enregistrer est prévenue et choisit de recharger ou d'enregistrer quand même.
 - **Coupure de réseau** : l'indicateur à côté de votre nom passe à « Hors ligne… » ; la liaison reprend seule et l'affichage se remet à jour.
 - **Session** : 30 jours. Passé ce délai, ou si un administrateur ferme votre session, l'écran de connexion revient sans que la page soit rechargée.
 

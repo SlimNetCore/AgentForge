@@ -12,6 +12,7 @@ import { FirstRunGuide } from '@/components/FirstRunGuide'
 import { InboxButton, InboxDialog } from '@/components/Inbox'
 import { AccountMenu } from '@/components/team/AccountMenu'
 import { ROLE_LABELS, useCan, useSession } from '@/stores/session'
+import { announce } from '@/stores/presence'
 import { SystemBanner } from '@/components/SystemBanner'
 import { Toaster } from '@/components/Toaster'
 import { errorMessage } from '@/lib/api'
@@ -56,6 +57,10 @@ export default function App() {
       stop?.()
     }
   }, [refreshAgents, refreshPipelines])
+
+  // Espace d'équipe : les collègues voient sur quelle vue et quel pipeline je me trouve.
+  const openPipeline = useAppStore((s) => s.pipelineId)
+  useEffect(() => announce({ view, pipeline: view === 'studio' ? openPipeline : null }), [view, openPipeline])
 
   return (
     <div className="flex h-screen bg-background text-foreground">

@@ -1,5 +1,5 @@
 import { Trash2, Unlink } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { ModelPicker } from './ModelPicker'
@@ -21,6 +21,8 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { api, errorMessage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
+import { mergeFields } from '@/lib/merge'
+import { isTeam } from '@/stores/session'
 import type { Agent, AgentOptions, LlmProvider, Skill } from '@/lib/types'
 
 /** Valeur enregistrée pour « sans limite » : l'agent enchaîne les appels d'outils tant qu'il n'a pas terminé. */
@@ -60,6 +62,9 @@ export function AgentEditor(props: Props) {
   return <LlmAgentEditor {...props} />
 }
 
+/** Nom affiché des champs d'un agent, pour dire lesquels un collègue a modifiés. */
+const FIELD_LABELS: Partial<Record<keyof Agent, string>> = { name: 'le nom', role: 'le rôle', system_prompt: 'les instructions', provider: 'le fournisseur', model: 'le modèle', temperature: 'la température', max_iterations: 'le nombre d’itérations' }
+
 /** Refus d'enregistrement parce que l'agent a changé entre-temps (espace d'équipe). */
 const isConflict = (message: string) => message.startsWith('Modifié entre-temps')
 
@@ -72,8 +77,23 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
   const [skills, setSkills] = useState<Skill[]>([])
   const [applied, setApplied] = useState<Set<string>>(new Set())
 
+  // Espace d'équipe : champs que j'ai modifiés et qu'un collègue vient d'enregistrer autrement.
+  const [theirs, setTheirs] = useState<{ fields: (keyof Agent)[]; by: string } | null>(null)
+  const base = useRef(agent)
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
   useEffect(() => {
-    setDraft(agent)
+    const opened = base.current
+    base.current = agent
+    if (agent.id !== opened.id) {
+      setDraft(agent)
+      return setTheirs(null)
+    }
+    // La version affichée vient de changer (mon enregistrement, ou celui d'un collègue) : ce que je n'ai pas
+    // touché suit, ma saisie en cours reste.
+    const { merged, conflicts } = mergeFields(opened, latestDraft.current, agent)
+    setDraft(merged)
+    if (conflicts.length > 0) setTheirs({ fields: conflicts, by: useAppStore.getState().changedBy[`agent:${agent.id}`] ?? 'Quelqu’un' })
   }, [agent])
   useEffect(() => {
     let cancelled = false
@@ -190,6 +210,26 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
       <Separator />
       <AgentMemoryPanel agentId={agent.id} />
 
+      {theirs && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-state-waiting/40 bg-state-waiting/5 p-2 text-xs" data-testid="field-conflict" role="status">
+          <span className="flex-1">
+            {theirs.by} vient de modifier {theirs.fields.map((f) => FIELD_LABELS[f] ?? String(f)).join(', ')}, que vous modifiez aussi. Votre saisie est conservée : si vous enregistrez, elle remplacera la sienne.
+          </span>
+          <Button size="sm" variant="outline" onClick={() => setTheirs(null)}>
+            Garder ma version
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setDraft((d) => ({ ...d, ...Object.fromEntries(theirs.fields.map((f) => [f, agent[f]])) }))
+              setTheirs(null)
+            }}
+          >
+            Prendre la sienne
+          </Button>
+        </div>
+      )}
       {error && <p className="text-sm text-destructive">{error}</p>}
       {error && isConflict(error) && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-state-waiting/40 bg-state-waiting/5 p-2 text-xs" data-testid="save-conflict">
@@ -215,7 +255,19 @@ function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline, pip
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={!dirty}
-          onClick={() => void run(async () => { await api.agentUpdate({ ...draft, updated_at: new Date().toISOString() }); onChanged() })}
+          onClick={() =>
+            void run(async () => {
+              let mine = draft
+              if (isTeam()) {
+                // On enregistre par-dessus la version du serveur à l'instant : seuls mes champs modifiés s'y posent.
+                const latest = await api.agentGet(agent.id)
+                mine = mergeFields(base.current, draft, latest).merged
+              }
+              await api.agentUpdate({ ...mine, updated_at: new Date().toISOString() })
+              setTheirs(null)
+              onChanged()
+            })
+          }
         >
           Enregistrer
         </Button>

@@ -22,6 +22,8 @@ import type { Agent, EdgeKind, HumanRequest, PendingApproval, PipelineDetail } f
 import { HumanPanel } from '@/components/dashboard/HumanPanel'
 import { ApprovalPanel } from '@/components/dashboard/RunControls'
 import { useAppStore } from '@/stores/app'
+import { announce } from '@/stores/presence'
+import { PresenceBar } from '@/components/team/PresenceBar'
 import { useDebugStore } from '@/stores/debug'
 import { useLiveStore } from '@/stores/live'
 import { useReplayStore } from '@/stores/replay'
@@ -189,6 +191,17 @@ export function PipelineStudio() {
     setSelection(null)
     void reload().catch((e) => setError(errorMessage(e)))
   }, [reload])
+  // Espace d'équipe : un collègue a modifié un agent, un pipeline ou ses liens — le canevas suit sans recharger.
+  const teamChanges = useAppStore((s) => (s.changeTick.agent ?? 0) + (s.changeTick.pipeline ?? 0) + (s.changeTick.other ?? 0))
+  const settingChanges = useAppStore((s) => s.changeTick.setting ?? 0)
+  useEffect(() => {
+    if (teamChanges > 0) void reload().catch(() => undefined)
+  }, [teamChanges, reload])
+  // …et les collègues voient l'élément que j'ai ouvert.
+  useEffect(() => {
+    announce({ selected: selection ? `${selection.type}:${selection.id}` : null })
+    return () => announce({ selected: null })
+  }, [selection])
 
   const guard = async (fn: () => Promise<unknown>) => {
     setError(null)
@@ -272,6 +285,15 @@ export function PipelineStudio() {
       cancelled = true
     }
   }, [pipelineId])
+  // Notes et groupes posés par un collègue.
+  useEffect(() => {
+    if (settingChanges === 0 || !pipelineId) return
+    let cancelled = false
+    void loadDeco(pipelineId).then((d) => !cancelled && setDeco(d))
+    return () => {
+      cancelled = true
+    }
+  }, [settingChanges, pipelineId])
 
   const applySnapshot = async (snap: Snapshot) => {
     if (!pipelineId) return
@@ -461,6 +483,9 @@ export function PipelineStudio() {
         </Button>
         <LibraryDialog pipelines={pipelines} current={pipelineId} />
         <TemplatesDialog primary onCreated={setPipelineId} />
+        <div className="order-last ml-auto">
+          <PresenceBar />
+        </div>
         {pipeline && (
           <>
             <label className="flex items-center gap-2 text-sm">

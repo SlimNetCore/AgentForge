@@ -7,6 +7,8 @@ import { useAppStore } from '@/stores/app'
 import { useInbox } from '@/stores/inbox'
 import { useReplayStore } from '@/stores/replay'
 import { useSession } from '@/stores/session'
+import { clearDrag, startPresence } from '@/stores/presence'
+import { CLIENT_ID } from '@/lib/transport'
 import { toast } from '@/stores/prefs'
 import type { AgentMessage, AgentStep, BusEvent, MessageKind, TaskStatus } from '@/lib/types'
 
@@ -81,6 +83,8 @@ export const useLiveStore = create<LiveState>((set) => ({
   raiseConsole: (id) => set((s) => (s.consoles[s.consoles.length - 1] === id ? s : { consoles: [...s.consoles.filter((x) => x !== id), id] })),
   handle: (e) =>
     set((s) => {
+      // Modification d'une donnée par un collègue : traitée par l'écouteur, pas par l'affichage des exécutions.
+      if (e.type === 'changed') return {}
       // Pendant un rejeu, le canevas montre une exécution passée : le direct ne doit pas s'y mêler.
       if (useReplayStore.getState().active) {
         if (e.type === 'task_finished') return { taskStatus: { ...s.taskStatus, [e.task_id]: e.status }, finishedCount: s.finishedCount + 1, approvalTick: s.approvalTick + 1 }
@@ -215,7 +219,27 @@ export function startLiveListener(): Promise<() => void> {
     void hydrateLive().catch(() => undefined)
     useLiveStore.setState((l) => ({ finishedCount: l.finishedCount + 1, approvalTick: l.approvalTick + 1 }))
   })
+  const stopPresence = startPresence()
+  // Modifications des collègues : regroupées, pour qu'une rafale (import d'un modèle) ne relise l'état qu'une fois.
+  const changed = new Set<string>()
+  let flush: number | undefined
+  const applyChanges = () => {
+    flush = undefined
+    const entities = [...changed]
+    changed.clear()
+    const app = useAppStore.getState()
+    if (entities.some((e) => e === 'agent' || e === 'pipeline' || e === 'other')) void Promise.all([app.refreshAgents(), app.refreshPipelines()]).catch(() => undefined)
+    app.noteChanges(entities)
+  }
   const stopEvents = subscribe((e) => {
+    if (e.type === 'changed') {
+      if (e.client === CLIENT_ID) return
+      if (e.id) useAppStore.setState((s) => ({ changedBy: { ...s.changedBy, [`${e.entity}:${e.id}`]: e.by } }))
+      if (e.entity === 'agent') clearDrag(e.id)
+      changed.add(e.entity)
+      flush ??= window.setTimeout(applyChanges, 150)
+      return
+    }
     useLiveStore.getState().handle(e)
     const openMonitor = { label: 'Ouvrir le suivi', run: () => useAppStore.getState().setView('monitor') }
     if (e.type === 'task_finished') {
@@ -234,6 +258,8 @@ export function startLiveListener(): Promise<() => void> {
   })
   return stopEvents.then((stop) => () => {
     stopResync()
+    stopPresence()
+    window.clearTimeout(flush)
     stop()
   })
 }

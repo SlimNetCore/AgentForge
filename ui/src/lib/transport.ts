@@ -9,6 +9,10 @@ export interface Transport {
   subscribe(onEvent: (e: BusEvent) => void): Promise<() => void>
   /** Rétablit le lien en direct après une nouvelle connexion (serveur d'équipe seulement). */
   resume?(): void
+  /** Présence (serveur d'équipe) : envoie un message aux collègues, sans attendre de réponse. */
+  signal?(message: Record<string, unknown>): void
+  /** Présence : messages des collègues, plus `{t:'ready'}` / `{t:'offline'}` quand le lien s'établit ou se perd. */
+  onSignal?(listener: (message: unknown) => void): () => void
 }
 
 /** Commandes propres à l'application de bureau, qui ne passent pas par le répartiteur commun. */
@@ -43,6 +47,11 @@ export const call = <T,>(cmd: string, args?: Record<string, unknown>): Promise<T
 export const stream = <T, E>(cmd: string, args: Record<string, unknown>, onEvent: (e: E) => void): Promise<T> => current.stream<T, E>(cmd, args, onEvent)
 export const subscribe = (onEvent: (e: BusEvent) => void): Promise<() => void> => current.subscribe(onEvent)
 export const resume = (): void => current.resume?.()
+export const signal = (message: Record<string, unknown>): void => current.signal?.(message)
+export const onSignal = (listener: (message: unknown) => void): (() => void) => current.onSignal?.(listener) ?? (() => undefined)
+
+/** Identifiant de cette page : le serveur le joint aux annonces de modification, pour qu'elle ignore les siennes. */
+export const CLIENT_ID: string = crypto.randomUUID()
 
 // ── Serveur d'équipe ────────────────────────────────────────────────────────────────────────────────
 
@@ -62,6 +71,7 @@ type ServerMessage =
   | { t: 'resync' }
   | { t: 'chunk'; id: string; e: unknown }
   | { t: 'done'; id: string; result?: unknown; error?: string }
+  | { t: 'peers' | 'cursor' | 'drag' }
 
 const CLOSE_UNAUTHORIZED = 4401
 const UNREACHABLE = 'Serveur injoignable : vérifiez votre connexion et l’adresse de l’espace d’équipe.'
@@ -87,6 +97,9 @@ export async function teamRequest<T>(baseUrl: string, path: string, body?: unkno
 export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
   const base = baseUrl.replace(/\/+$/, '')
   const listeners = new Set<(e: BusEvent) => void>()
+  const signalListeners = new Set<(message: unknown) => void>()
+  /** Connexion authentifiée, prête à recevoir la présence. */
+  let live: WebSocket | null = null
   const streams = new Map<string, { onEvent: (e: unknown) => void; resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
   let socket: WebSocket | null = null
   let ready: Promise<WebSocket> | null = null
@@ -115,6 +128,8 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
         }
         if (msg.t === 'ready') {
           delay = 1000
+          live = ws
+          signalListeners.forEach((l) => l({ t: 'ready' }))
           hooks.onStatus(true)
           if (everConnected) hooks.onResync()
           everConnected = true
@@ -122,6 +137,7 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
         } else if (msg.t === 'event') listeners.forEach((l) => l(msg.e))
         else if (msg.t === 'resync') hooks.onResync()
         else if (msg.t === 'chunk') streams.get(msg.id)?.onEvent(msg.e)
+        else if (msg.t === 'peers' || msg.t === 'cursor' || msg.t === 'drag') signalListeners.forEach((l) => l(msg))
         else if (msg.t === 'done') {
           const s = streams.get(msg.id)
           streams.delete(msg.id)
@@ -132,6 +148,8 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
       ws.onclose = (ev) => {
         socket = null
         ready = null
+        live = null
+        signalListeners.forEach((l) => l({ t: 'offline' }))
         hooks.onStatus(false)
         failStreams('La connexion au serveur a été coupée pendant l’opération.')
         reject(UNREACHABLE)
@@ -151,7 +169,7 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
       try {
         res = await fetch(`${base}/api/rpc/${cmd}`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${hooks.getToken() ?? ''}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${hooks.getToken() ?? ''}`, 'x-client-id': CLIENT_ID },
           body: JSON.stringify(args ?? {}),
         })
       } catch {
@@ -169,6 +187,14 @@ export function httpTransport(baseUrl: string, hooks: TeamHooks): Transport {
         streams.set(id, { onEvent: onEvent as (e: unknown) => void, resolve: resolve as (v: unknown) => void, reject })
         ws.send(JSON.stringify({ t: 'stream', id, cmd, args }))
       })
+    },
+    signal(message) {
+      // La présence est éphémère : hors ligne, elle n'est pas mise en attente.
+      if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify(message))
+    },
+    onSignal(listener) {
+      signalListeners.add(listener)
+      return () => signalListeners.delete(listener)
     },
     resume() {
       if (listeners.size > 0) void connect().catch(() => undefined)

@@ -23,6 +23,11 @@ interface AppState {
   /** Exécution à afficher dans le suivi (demandée depuis la boîte des validations). */
   focusTaskId: string | null
   openTask: (id: string | null) => void
+  /** Espace d'équipe : compteur par famille de données (`agent`, `pipeline`, `setting`…), incrémenté quand un collègue en modifie une. */
+  changeTick: Record<string, number>
+  /** Dernier collègue à avoir modifié un élément, par `famille:identifiant`. */
+  changedBy: Record<string, string>
+  noteChanges: (entities: string[]) => void
   refreshAgents: () => Promise<void>
   refreshPipelines: () => Promise<void>
 }
@@ -42,6 +47,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   requestTemplates: (on) => set(on ? { templatesRequested: true, view: 'studio' } : { templatesRequested: false }),
   focusTaskId: null,
   openTask: (id) => set(id ? { focusTaskId: id, view: 'monitor' } : { focusTaskId: null }),
+  changeTick: {},
+  changedBy: {},
+  noteChanges: (entities) => set((s) => ({ changeTick: { ...s.changeTick, ...Object.fromEntries(entities.map((e) => [e, (s.changeTick[e] ?? 0) + 1])) } })),
   refreshAgents: async () => set({ agents: await api.agentList() }),
   refreshPipelines: async () => {
     const pipelines = await api.pipelineList()

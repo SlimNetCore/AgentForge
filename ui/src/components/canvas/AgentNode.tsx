@@ -1,3 +1,6 @@
+import { useShallow } from 'zustand/react/shallow'
+import { othersOn, peerColor, usePresence } from '@/stores/presence'
+import { useSession } from '@/stores/session'
 import { useEffect, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ArrowDown, ArrowUp, Bot, Brain, Coins, HelpCircle, Lightbulb, Plug, ShieldAlert, Sparkles, SquareTerminal, Timer, Users, Wrench } from 'lucide-react'
@@ -61,6 +64,9 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   void tick
   const elapsed = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0
   const consoleOpen = useLiveStore((s) => s.consoles.includes(agent.id))
+  // Espace d'équipe : un collègue a cet agent ouvert.
+  const myUserId = useSession((s) => s.user?.id ?? null)
+  const openedBy = usePresence(useShallow((s) => othersOn(s, useAppStore.getState().pipelineId, myUserId).filter((p) => p.selected === `agent:${agent.id}`)))
   const toggleConsole = useLiveStore((s) => s.toggleConsole)
   // Point d'arrêt du débogueur : l'exécution s'arrête avant cet agent et montre la consigne qu'il va recevoir.
   const pipelineId = useAppStore((s) => s.pipelineId)
@@ -87,7 +93,13 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         selected && 'border-primary',
         status && STATUS_RING[status],
       )}
+      style={openedBy.length > 0 && !status ? { boxShadow: `0 0 0 2px ${peerColor(openedBy[0])}` } : undefined}
     >
+      {openedBy.length > 0 && (
+        <span data-testid="peer-selection" className="absolute -top-2.5 right-2 z-10 max-w-40 truncate rounded px-1.5 py-0.5 text-[10px] font-medium text-white" style={{ backgroundColor: peerColor(openedBy[0]) }}>
+          {openedBy.map((p) => p.name).join(', ')}
+        </span>
+      )}
       <Handle type="target" position={Position.Left} className="!size-2.5 !bg-muted-foreground" />
       {pipelineId && agent.id !== 'platform-orchestrator' && (
         <button

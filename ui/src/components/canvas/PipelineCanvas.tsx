@@ -1,3 +1,5 @@
+import { PeerLayer } from './PeerLayer'
+import { sendDrag } from '@/stores/presence'
 import { api } from '@/lib/api'
 import type { AgentBadges, AgentStat } from '@/lib/types'
 import {
@@ -354,6 +356,8 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
     groupDrag.current = { id: node.id, x: node.position.x, y: node.position.y, members }
   }
   const handleDrag: OnNodeDrag<FlowNode> = (_, node) => {
+    // Espace d'équipe : les collègues voient l'agent bouger pendant le geste.
+    if (node.type === 'agent' && node.id !== ORCHESTRATOR_ID) sendDrag(node.id, node.position.x, node.position.y)
     const drag = groupDrag.current
     if (!drag || drag.id !== node.id) return
     const [dx, dy] = [node.position.x - drag.x, node.position.y - drag.y]
@@ -415,6 +419,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       <Controls showInteractive={false} />
       <MiniMap pannable zoomable className="!bg-card" />
       <CanvasTools deco={deco} onDecoChange={onDecoChange} history={history} clipboard={clipboard} />
+      <PeerLayer />
     </ReactFlow>
   )
 }
