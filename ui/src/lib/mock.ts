@@ -388,7 +388,7 @@ Tâche : $ARGUMENTS
         return { day: d, succeeded: (i * 3) % 5, failed: i % 4 === 0 ? 1 : 0, cancelled: i % 7 === 0 ? 1 : 0, input_tokens: 9000 + ((i * 7919) % 30000), output_tokens: 2500 + ((i * 3571) % 9000), cost_usd: i % 2 ? 0.12 + i * 0.03 : 0.2 }
       })
     }
-    case 'agent_badges': return db.agents.map((ag, i) => ({ agent_id: ag.id, connections: (db.agentConnections[ag.id] ?? []).length, tools: db.agentTools[ag.id]?.length ?? null, skills: i === 1 ? 2 : 0, memories: db.memories.filter((m) => m.agent_id === ag.id).length, delegates: db.agentOptions[ag.id]?.delegates.length ?? 0, confirm_tools: db.agentOptions[ag.id]?.confirm_tools.length ?? 0, ask_user: db.agentOptions[ag.id]?.ask_user ?? false }))
+    case 'agent_badges': return db.agents.map((ag, i) => ({ agent_id: ag.id, node: db.agentOptions[ag.id]?.node?.kind ?? null, connections: (db.agentConnections[ag.id] ?? []).length, tools: db.agentTools[ag.id]?.length ?? null, skills: i === 1 ? 2 : 0, memories: db.memories.filter((m) => m.agent_id === ag.id).length, delegates: db.agentOptions[ag.id]?.delegates.length ?? 0, confirm_tools: db.agentOptions[ag.id]?.confirm_tools.length ?? 0, ask_user: db.agentOptions[ag.id]?.ask_user ?? false }))
     case 'pipeline_exclusive_agents': return db.agents.slice(0, 2).map((x) => x.name)
     case 'pipeline_delete_full': db.pipelines = db.pipelines.filter((p) => p.id !== a.id); return []
     case 'workspace_usage': return { runs_dir: 'C:/Users/moi/AppData/Roaming/dev.agentforge.app/workspace/runs', total_bytes: 14_200_000, temp_bytes: 86_000, temp_files: 2, runs: [

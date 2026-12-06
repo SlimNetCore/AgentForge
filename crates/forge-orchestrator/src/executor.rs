@@ -275,6 +275,10 @@ impl LlmAgentExecutor {
                 opts.timeout_secs = 0;
                 opts.retries = 0;
             }
+            // Nœud non-IA : exécution déterministe, sans modèle.
+            if let Some(node) = opts.node.clone().filter(|_| req.delegates.is_none()) {
+                return self.run_node(&req, &node, &opts).await;
+            }
             // Sortie structurée : la réponse doit être un JSON conforme au schéma de l'agent, sinon il la corrige.
             let Some(schema) = crate::structured::schema_of(&opts).filter(|_| req.delegates.is_none()) else {
                 return self.run_resilient(&req, depth, &opts).await;
@@ -337,6 +341,40 @@ impl LlmAgentExecutor {
             let alt_opts = AgentOptions { light_model: None, ..opts.clone() };
             self.run_timed(&alt, depth, &alt_opts).await
         }
+    }
+
+    /// Exécute un nœud non-IA ; la consigne reçue et le résultat sont tracés comme pour un agent.
+    async fn run_node(&self, req: &AgentRequest, node: &forge_core::models::NodeConfig, opts: &AgentOptions) -> OrchestratorResult<String> {
+        let agent = &req.agent;
+        self.note_step(&req.task_id, agent, "input", &req.input, false).await;
+        // Dossier de travail des scripts : celui configuré dans les Réglages, sinon le dossier temporaire.
+        let workdir = self
+            .db
+            .get_setting("workspace")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|c| c.get("path").and_then(|p| p.as_str()).map(std::path::PathBuf::from))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let attempts = opts.retries.min(3) + 1;
+        let mut last = String::new();
+        for attempt in 1..=attempts {
+            match crate::nodes::run(node, &req.input, &workdir, opts.timeout_secs).await {
+                Ok(out) => {
+                    self.note_step(&req.task_id, agent, "final", &out, false).await;
+                    return Ok(out);
+                }
+                Err(e) => {
+                    if attempt < attempts {
+                        self.note_step(&req.task_id, agent, "retry", &format!("Tentative {attempt}/{attempts} en échec : {e}\n\nNouvelle tentative."), true).await;
+                    }
+                    last = e;
+                }
+            }
+        }
+        self.note_step(&req.task_id, agent, "final", &last, true).await;
+        Err(OrchestratorError::Agent { agent: agent.name.clone(), message: last })
     }
 
     /// Une tentative, bornée par le délai maximal de l'agent.

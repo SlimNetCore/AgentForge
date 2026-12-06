@@ -340,6 +340,7 @@ impl Db {
                 delegates: opts.delegates.len() as i64,
                 confirm_tools: opts.confirm_tools.len() as i64,
                 ask_user: opts.ask_user,
+                node: opts.node.as_ref().and_then(|n| serde_json::to_value(n).ok()).and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_owned)),
                 agent_id: a.id,
             });
         }

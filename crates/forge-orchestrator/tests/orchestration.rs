@@ -599,3 +599,58 @@ async fn breakpoint_pauses_before_the_agent_lets_the_input_be_edited_and_steps()
     let (res, ()) = tokio::join!(debug::pause(&db, &gate, &mut req), answer(r#"{"action":"stop"}"#));
     assert!(res.unwrap_err().contains("arrêtée"));
 }
+
+/// Pipeline fait uniquement de nœuds non-IA, exécuté par le vrai exécuteur : aucun modèle n'est appelé.
+#[tokio::test]
+async fn non_ai_nodes_transform_branch_and_skip_the_other_side() {
+    let db = Db::open_in_memory().await.unwrap();
+    let p = pipeline(&db, json!({})).await;
+    let node = |name: &'static str, cfg: NodeConfig| {
+        let (db, pid) = (db.clone(), p.id.clone());
+        async move {
+            let a = agent(&db, name).await;
+            db.set_agent_options(&a.id, &AgentOptions { node: Some(cfg), ..AgentOptions::default() }).await.unwrap();
+            db.add_pipeline_agent(&pid, &a.id).await.unwrap();
+            a
+        }
+    };
+    let extract = node("Extraire", NodeConfig::Transform { template: r#"{"client": "{{tache}}", "total": 150}"#.into() }).await;
+    let gate = node("Seuil", NodeConfig::Condition { rule: "total > 100".into() }).await;
+    let big = node("Gros", NodeConfig::Transform { template: "gros montant pour {{sortie.client}} : {{sortie.total}}".into() }).await;
+    let small = node("Petit", NodeConfig::Transform { template: "petit montant".into() }).await;
+    for (from, to, condition) in [(&extract, &gate, None), (&gate, &big, Some("[[VRAI]]")), (&gate, &small, Some("[[FAUX]]"))] {
+        db.add_edge(&PipelineEdge {
+            id: String::new(),
+            pipeline_id: p.id.clone(),
+            from_agent_id: from.id.clone(),
+            to_agent_id: to.id.clone(),
+            kind: EdgeKind::Delegation,
+            max_iterations: 1,
+            condition: condition.map(str::to_owned),
+        })
+        .await
+        .unwrap();
+    }
+    let executor = LlmAgentExecutor {
+        db: db.clone(),
+        secrets: forge_core::secrets::SecretStore::new(),
+        tools: forge_core::runtime::ToolRegistry::new(),
+        tool_provider: None,
+        skills_dir: None,
+        auto_approve_skills: false,
+        bus: None,
+        human: None,
+    };
+    let orch = Orchestrator::new(db.clone(), Arc::new(executor), MessageBus::default(), 2);
+    let task = orch.create_task(&p.id, "t", None, "Durand").await.unwrap();
+    orch.execute_task(&task).await.unwrap();
+    let done = db.get_task(&task.id).await.unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+    let out = done.output.unwrap().to_string();
+    assert!(out.contains("gros montant pour Durand : 150"), "{out}");
+    assert!(!out.contains("petit montant"), "{out}");
+    // Chaque nœud laisse sa trace (consigne et résultat) ; la branche écartée n'a rien exécuté.
+    let steps = db.list_steps(&task.id).await.unwrap();
+    assert_eq!(steps.iter().filter(|s| s.agent_id == gate.id).map(|s| s.kind.as_str()).collect::<Vec<_>>(), vec!["input", "final"]);
+    assert!(steps.iter().all(|s| s.agent_id != small.id));
+}

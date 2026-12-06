@@ -16,6 +16,11 @@ export async function preflight(agents: Agent[], edges: PipelineEdge[], mode: 'g
   const issues: PreflightIssue[] = []
   if (agents.length === 0) return [{ level: 'error', text: 'Le pipeline ne contient aucun agent.' }]
 
+  // Les nœuds non-IA n'ont ni clé, ni modèle, ni outils : ils sortent de ces contrôles.
+  const nodes = new Set((await api.agentBadges().catch(() => [])).filter((b) => b.node).map((b) => b.agent_id))
+  const all = agents
+  agents = agents.filter((a) => !nodes.has(a.id))
+
   const byProvider = new Map<string, string[]>()
   for (const a of agents) byProvider.set(a.provider, [...(byProvider.get(a.provider) ?? []), a.name])
   for (const [provider, names] of byProvider) {
@@ -35,7 +40,7 @@ export async function preflight(agents: Agent[], edges: PipelineEdge[], mode: 'g
     }
   })
 
-  const ids = new Set(agents.map((a) => a.id))
+  const ids = new Set(all.map((a) => a.id))
   const live = edges.filter((e) => ids.has(e.from_agent_id) && ids.has(e.to_agent_id))
   const linked = new Set(live.flatMap((e) => [e.from_agent_id, e.to_agent_id]))
   const lonely = agents.filter((a) => !linked.has(a.id))

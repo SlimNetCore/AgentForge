@@ -1,5 +1,5 @@
 import { Trash2, Unlink } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { ModelPicker } from './ModelPicker'
@@ -11,6 +11,7 @@ import { AgentConnections } from './AgentConnections'
 import { AgentBehavior } from './AgentBehavior'
 import { useAppStore } from '@/stores/app'
 import { AgentMemoryPanel } from './AgentMemoryPanel'
+import { NodeEditor } from './NodeEditor'
 import { VersionHistory, agentAsText } from '@/components/VersionHistory'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -20,7 +21,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { PROVIDERS } from '@/lib/providers'
-import type { Agent, LlmProvider, Skill } from '@/lib/types'
+import type { Agent, AgentOptions, LlmProvider, Skill } from '@/lib/types'
 
 /** Valeur enregistrée pour « sans limite » : l'agent enchaîne les appels d'outils tant qu'il n'a pas terminé. */
 export const UNLIMITED_ITERATIONS = 1_000_000
@@ -33,7 +34,31 @@ interface Props {
   onRemoveFromPipeline?: () => void
 }
 
-export function AgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: Props) {
+/** Éditeur de l'inspecteur : celui d'un nœud non-IA si l'élément en est un, sinon celui d'un agent. */
+export function AgentEditor(props: Props) {
+  const [options, setOptions] = useState<AgentOptions | null>(null)
+  const { agent } = props
+  const load = useCallback(() => api.agentOptionsGet(agent.id).then(setOptions).catch(() => setOptions(null)), [agent.id])
+  useEffect(() => {
+    setOptions(null)
+    void load()
+  }, [load])
+  if (options?.node) {
+    return (
+      <NodeEditor
+        {...props}
+        options={options}
+        onChanged={() => {
+          void load()
+          props.onChanged()
+        }}
+      />
+    )
+  }
+  return <LlmAgentEditor {...props} />
+}
+
+function LlmAgentEditor({ agent, onChanged, onDeleted, onRemoveFromPipeline }: Props) {
   const [draft, setDraft] = useState(agent)
   const [error, setError] = useState<string | null>(null)
   // Les outils proposés dépendent des connexions de l'agent : la liste est relue quand elles changent.

@@ -296,6 +296,37 @@ pub struct AgentOptions {
     /// demandée. Vide = réponse libre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<String>,
+    /// Nœud non-IA : s'il est renseigné, l'« agent » s'exécute sans modèle (condition, transformation, HTTP…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeConfig>,
+}
+
+/// Configuration d'un nœud non-IA. Les gabarits acceptent `{{tache}}`, `{{sortie}}`, `{{sortie.champ}}`,
+/// `{{sortie:Nom de l'agent}}` et `{{entree}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/bindings/")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NodeConfig {
+    /// Rend `[[VRAI]]` ou `[[FAUX]]` suivi de la donnée reçue : les liens sortants s'activent sur ce marqueur.
+    Condition { rule: String },
+    /// Compose un texte à partir d'un gabarit.
+    Transform { template: String },
+    /// Appelle une adresse HTTP ; la sortie est le corps de la réponse.
+    Http {
+        method: String,
+        url: String,
+        #[serde(default)]
+        headers: String,
+        #[serde(default)]
+        body: String,
+    },
+    /// Lance une commande ; la donnée reçue arrive sur son entrée standard, la sortie est ce qu'elle écrit.
+    Script { command: String },
+    /// Attend, puis transmet la donnée reçue telle quelle.
+    Wait {
+        #[ts(type = "number")]
+        seconds: u64,
+    },
 }
 
 /// Activité d'une journée (date UTC) : exécutions par état et consommation.
@@ -325,4 +356,7 @@ pub struct AgentBadges {
     pub delegates: i64,
     pub confirm_tools: i64,
     pub ask_user: bool,
+    /// Type de nœud non-IA (« condition », « http »…) ; `None` = agent piloté par un modèle.
+    #[serde(default)]
+    pub node: Option<String>,
 }

@@ -7,4 +7,8 @@ export type AgentBadges = { agent_id: string, connections: number,
 /**
  * Nombre d'outils autorisés ; `None` = tous.
  */
-tools: number | null, skills: number, memories: number, delegates: number, confirm_tools: number, ask_user: boolean, };
+tools: number | null, skills: number, memories: number, delegates: number, confirm_tools: number, ask_user: boolean, 
+/**
+ * Type de nœud non-IA (« condition », « http »…) ; `None` = agent piloté par un modèle.
+ */
+node: string | null, };

@@ -38,6 +38,7 @@ import { EvalDialog } from './EvalDialog'
 import { ModelAllDialog } from './ModelAllDialog'
 import { ModeDialog, ParamFields, ParamsDialog, TriggerDialog, composeInput, loadParams, type PipelineParam } from './PipelineSettings'
 import { VersionHistory } from '@/components/VersionHistory'
+import { NODE_KINDS, type NodeKind } from '@/lib/nodes'
 import { snapshotAsText } from '@/lib/pipelineVersion'
 import { EdgeInspector } from './EdgeInspector'
 
@@ -218,6 +219,22 @@ export function PipelineStudio() {
     guard(async () => {
       if (!pipelineId) return
       const a = await api.agentCreate(newAgent(agents.length))
+      await api.pipelineAgentAdd(pipelineId, a.id)
+      await refreshAgents()
+      await reload()
+      setSelection({ type: 'agent', id: a.id })
+    })
+
+  /** Crée un nœud non-IA : un « agent » sans modèle, dont les options portent la configuration du nœud. */
+  const createNode = (kind: NodeKind) =>
+    guard(async () => {
+      if (!pipelineId) return
+      const meta = NODE_KINDS[kind]
+      const taken = new Set(agents.map((x) => x.name))
+      let name = meta.label
+      for (let i = 2; taken.has(name); i++) name = `${meta.label} ${i}`
+      const a = await api.agentCreate({ ...newAgent(agents.length), name, role: `Nœud : ${meta.label.toLowerCase()}`, system_prompt: '' })
+      await api.agentOptionsSet(a.id, { delegates: [], ask_user: false, confirm_tools: [], retries: 0, timeout_secs: 0, light_model: null, node: meta.initial })
       await api.pipelineAgentAdd(pipelineId, a.id)
       await refreshAgents()
       await reload()
@@ -443,6 +460,15 @@ export function PipelineStudio() {
             <Button size="sm" variant="outline" onClick={() => void createAgent()}>
               <Plus className="size-3.5" /> Nouvel agent
             </Button>
+            <div className="grid gap-1.5" data-testid="add-node">
+              <Label className="text-xs">Ajouter un nœud sans IA</Label>
+              <SimpleSelect<NodeKind>
+                value={null}
+                onChange={(kind) => void createNode(kind)}
+                placeholder="Condition, HTTP, script…"
+                options={(Object.keys(NODE_KINDS) as NodeKind[]).map((k) => ({ value: k, label: NODE_KINDS[k].label }))}
+              />
+            </div>
             {available.length > 0 && (
               <div className="grid gap-1.5">
                 <Label className="text-xs">Ajouter un agent existant</Label>

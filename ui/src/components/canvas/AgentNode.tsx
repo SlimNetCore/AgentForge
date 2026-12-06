@@ -7,6 +7,7 @@ import { useAppStore } from '@/stores/app'
 import { useDebugStore } from '@/stores/debug'
 import { useLiveStore, type NodeStatus } from '@/stores/live'
 import type { Agent, AgentBadges } from '@/lib/types'
+import { nodeMeta } from '@/lib/nodes'
 import { cn } from '@/lib/utils'
 
 export type AgentNodeData = { agent: Agent; status?: NodeStatus; activity?: string; badges?: AgentBadges }
@@ -38,6 +39,8 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
   const hasBreakpoint = useDebugStore((s) => (pipelineId ? (s.breakpoints[pipelineId] ?? []).includes(agent.id) : false))
   const toggleBreakpoint = useDebugStore((s) => s.toggle)
   // Pastilles : ce qui distingue cet agent (connexions, outils limités, skills, mémoire, délégation, garde-fous).
+  const node = nodeMeta(badges?.node)
+  const Icon = node?.icon ?? Bot
   const pills = badges
     ? [
         badges.connections > 0 && { icon: Plug, text: `${badges.connections}`, title: `${badges.connections} connexion(s) propre(s)` },
@@ -75,17 +78,17 @@ export function AgentNode({ data, selected }: NodeProps<AgentFlowNode>) {
         />
       )}
       <div className="flex items-center gap-2">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-          <Bot className="size-4" />
+        <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-lg', node ? 'bg-sky-500/15 text-sky-300' : 'bg-primary/15 text-primary')}>
+          <Icon className="size-4" />
         </span>
         <div className="min-w-0">
           <div className="truncate text-sm font-medium">{agent.name}</div>
-          <div className="truncate text-xs text-muted-foreground">{agent.role}</div>
+          <div className="truncate text-xs text-muted-foreground">{node ? 'Nœud sans modèle' : agent.role}</div>
         </div>
       </div>
       <div className="mt-2 flex items-center justify-between gap-2">
         <Badge variant="outline" className="max-w-32 truncate text-[10px]">
-          {agent.provider} · {agent.model}
+          {node ? node.label : `${agent.provider} · ${agent.model}`}
         </Badge>
         {status === 'running' && <span className="text-[10px] text-amber-400 tabular-nums">en cours · {elapsed >= 60 ? `${Math.floor(elapsed / 60)} min ${elapsed % 60} s` : `${elapsed} s`}</span>}
         {status === 'done' && <span className="text-[10px] text-emerald-400">terminé</span>}
