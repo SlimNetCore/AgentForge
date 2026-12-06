@@ -654,3 +654,22 @@ async fn non_ai_nodes_transform_branch_and_skip_the_other_side() {
     assert_eq!(steps.iter().filter(|s| s.agent_id == gate.id).map(|s| s.kind.as_str()).collect::<Vec<_>>(), vec!["input", "final"]);
     assert!(steps.iter().all(|s| s.agent_id != small.id));
 }
+
+#[tokio::test]
+async fn pipeline_memory_is_shared_deduplicated_and_cleared() {
+    let db = Db::open_in_memory().await.unwrap();
+    let p = pipeline(&db, serde_json::json!({})).await;
+    let first = db.add_pipeline_memory(&p.id, "  La branche main est protégée.  ", "Alice", Some("t1")).await.unwrap();
+    assert_eq!(first.content, "La branche main est protégée.");
+    // Un second agent qui note le même fait ne crée pas de doublon.
+    let again = db.add_pipeline_memory(&p.id, "La branche main est protégée.", "QA", Some("t2")).await.unwrap();
+    assert_eq!(again.id, first.id);
+    db.add_pipeline_memory(&p.id, "Docker est requis pour les tests.", "Vous", None).await.unwrap();
+    db.update_pipeline_memory(&first.id, "La branche main est protégée : passer par une MR.").await.unwrap();
+    let notes = db.list_pipeline_memories(&p.id).await.unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!((notes[0].author.as_str(), notes[0].content.as_str()), ("Alice", "La branche main est protégée : passer par une MR."));
+    assert_eq!(notes[1].task_id, None);
+    assert_eq!(db.clear_pipeline_memories(&p.id).await.unwrap(), 2);
+    assert!(db.list_pipeline_memories(&p.id).await.unwrap().is_empty());
+}

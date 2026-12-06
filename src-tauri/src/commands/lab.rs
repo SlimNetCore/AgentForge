@@ -104,6 +104,38 @@ pub async fn task_version(state: State<'_, AppState>, task_id: String) -> Comman
     Ok(state.db.task_version(&task_id).await?)
 }
 
+/// Mémoire partagée d'un pipeline : notes communes à ses agents.
+#[tauri::command]
+pub async fn pipeline_memory_list(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<Vec<forge_db::shared_memory::PipelineMemory>> {
+    Ok(state.db.list_pipeline_memories(&pipeline_id).await?)
+}
+
+#[tauri::command]
+pub async fn pipeline_memory_add(state: State<'_, AppState>, pipeline_id: String, content: String) -> CommandResult<forge_db::shared_memory::PipelineMemory> {
+    if content.trim().is_empty() {
+        return Err(CommandError::Invalid("la note est vide".into()));
+    }
+    Ok(state.db.add_pipeline_memory(&pipeline_id, &content, "Vous", None).await?)
+}
+
+#[tauri::command]
+pub async fn pipeline_memory_update(state: State<'_, AppState>, id: String, content: String) -> CommandResult<()> {
+    if content.trim().is_empty() {
+        return Err(CommandError::Invalid("la note est vide".into()));
+    }
+    Ok(state.db.update_pipeline_memory(&id, &content).await?)
+}
+
+#[tauri::command]
+pub async fn pipeline_memory_delete(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    Ok(state.db.delete_pipeline_memory(&id).await?)
+}
+
+#[tauri::command]
+pub async fn pipeline_memory_clear(state: State<'_, AppState>, pipeline_id: String) -> CommandResult<u64> {
+    Ok(state.db.clear_pipeline_memories(&pipeline_id).await?)
+}
+
 /// Journal d'audit : actions des agents (appels d'outils), les plus récentes d'abord.
 #[tauri::command]
 pub async fn audit_list(state: State<'_, AppState>, pipeline_id: Option<String>, limit: i64) -> CommandResult<Vec<forge_db::audit::AuditEntry>> {

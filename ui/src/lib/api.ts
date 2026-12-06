@@ -35,6 +35,17 @@ import type {
   Task,
 } from './types'
 
+/** Note de la mémoire partagée d'un pipeline. */
+export interface PipelineMemory {
+  id: string
+  pipeline_id: string
+  content: string
+  /** Nom de l'agent auteur, ou « Vous ». */
+  author: string
+  task_id: string | null
+  created_at: string
+}
+
 /** Action d'un agent consignée dans le journal d'audit. */
 export interface AuditEntry {
   id: string
@@ -134,6 +145,11 @@ export const api = {
   taskVersion: (taskId: string) => invoke<TaskVersion | null>('task_version', { taskId }),
   pipelineCurrentSnapshot: (pipelineId: string) => invoke<string>('pipeline_current_snapshot', { pipelineId }),
   pipelineSnapshot: (pipelineId: string, label: string) => invoke<void>('pipeline_snapshot', { pipelineId, label }),
+  pipelineMemoryList: (pipelineId: string) => invoke<PipelineMemory[]>('pipeline_memory_list', { pipelineId }),
+  pipelineMemoryAdd: (pipelineId: string, content: string) => invoke<PipelineMemory>('pipeline_memory_add', { pipelineId, content }),
+  pipelineMemoryUpdate: (id: string, content: string) => invoke<void>('pipeline_memory_update', { id, content }),
+  pipelineMemoryDelete: (id: string) => invoke<void>('pipeline_memory_delete', { id }),
+  pipelineMemoryClear: (pipelineId: string) => invoke<number>('pipeline_memory_clear', { pipelineId }),
   agentMemoryList: (agentId: string) => invoke<AgentMemory[]>('agent_memory_list', { agentId }),
   agentMemoryAdd: (agentId: string, content: string) => invoke<AgentMemory>('agent_memory_add', { agentId, content }),
   agentMemoryUpdate: (id: string, content: string) => invoke<void>('agent_memory_update', { id, content }),

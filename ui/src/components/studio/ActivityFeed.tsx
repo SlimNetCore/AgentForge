@@ -10,6 +10,7 @@ const META: Record<string, { label: string; icon: typeof Brain; color: string }>
   input: { label: 'Reçoit la tâche', icon: LogIn, color: 'text-blue-300' },
   decision: { label: 'Décision autonome', icon: Gavel, color: 'text-fuchsia-300' },
   memory: { label: 'Note mémorisée', icon: Brain, color: 'text-teal-300' },
+  shared_memory: { label: 'Note partagée avec l’équipe', icon: Brain, color: 'text-teal-300' },
   question: { label: 'Question à l’humain', icon: MessageCircleQuestion, color: 'text-sky-300' },
   answer: { label: 'Réponse de l’humain', icon: MessageCircleQuestion, color: 'text-sky-200' },
   delegation: { label: 'Délégation à', icon: Users, color: 'text-indigo-300' },

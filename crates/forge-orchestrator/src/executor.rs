@@ -126,6 +126,48 @@ impl Tool for MemoryTool {
     }
 }
 
+/// Outil par lequel un agent note un fait pour tous les agents de son pipeline.
+pub const SHARED_TOOL: &str = "share_memory";
+
+struct SharedMemoryTool {
+    db: Db,
+    pipeline_id: String,
+    author: String,
+    task_id: String,
+}
+
+#[async_trait]
+impl Tool for SharedMemoryTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: SHARED_TOOL.into(),
+            description: "Enregistre une note dans la mémoire PARTAGÉE du pipeline : elle sera rappelée à TOUS les agents de l'équipe, \
+                          dès maintenant et à chaque future exécution. À réserver aux faits qui servent à tes coéquipiers (convention \
+                          du projet, contrainte découverte, décision qui engage la suite, piège à éviter). Une note = une phrase \
+                          autonome et courte. N'y mets pas le résultat de ton travail (il leur est déjà transmis) ni un fait qui ne \
+                          concerne que toi (utilise `remember`). Dans le doute, ne note rien."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"note": {"type": "string", "description": "Le fait à partager, en une phrase"}},
+                "required": ["note"]
+            }),
+        }
+    }
+
+    async fn call(&self, args: serde_json::Value) -> Result<String, String> {
+        let note = args.get("note").and_then(|n| n.as_str()).map(str::trim).unwrap_or_default();
+        if note.is_empty() {
+            return Err("le champ `note` est requis".into());
+        }
+        if note.chars().count() > 600 {
+            return Err("note trop longue : résume le fait en une ou deux phrases".into());
+        }
+        self.db.add_pipeline_memory(&self.pipeline_id, note, &self.author, Some(&self.task_id)).await.map_err(|e| e.to_string())?;
+        Ok("Note enregistrée dans la mémoire partagée du pipeline.".into())
+    }
+}
+
 /// Exécutions en cours de reprise, et agents dont l'état d'avancement a déjà été réinjecté (une fois par agent).
 #[derive(Default)]
 struct Resuming {
@@ -203,6 +245,9 @@ const MEMORY_MAX_CHARS: usize = 6000;
 
 const MEMORY_PROMPT: &str = "\nTu as une mémoire persistante : quand tu apprends un fait utile pour de futures exécutions, \
 note-le avec l'outil `remember`.";
+
+const SHARED_PROMPT: &str = "\nLe pipeline a une mémoire partagée par toute l'équipe : quand tu apprends un fait utile aux autres agents, \
+note-le avec l'outil `share_memory`.";
 
 const AUTONOMY_PROMPT: &str = "# Autonomie
 Tu travailles de façon autonome : personne ne répondra à tes questions pendant l'exécution. Ne demande jamais de confirmation ni de précision ; fais des hypothèses raisonnables et avance. Livre toujours le résultat COMPLET demandé dans ta réponse finale (par exemple tous les chapitres d'un livre, pas seulement un plan ni un résumé) et ne promets jamais une suite : termine le travail.";
@@ -454,6 +499,15 @@ impl LlmAgentExecutor {
         if can_remember {
             tools.register(std::sync::Arc::new(MemoryTool { db: self.db.clone(), agent_id: agent.id.clone() }));
         }
+        // Mémoire partagée du pipeline : lue par tous ses agents, écrite par ceux qui savent appeler un outil.
+        let shared_notes = match &guard_pipeline {
+            Some(pid) => self.db.list_pipeline_memories(pid).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let can_share = can_decide && guard_pipeline.is_some();
+        if let (true, Some(pid)) = (can_share, &guard_pipeline) {
+            tools.register(std::sync::Arc::new(SharedMemoryTool { db: self.db.clone(), pipeline_id: pid.clone(), author: agent.name.clone(), task_id: req.task_id.clone() }));
+        }
         // Options de l'agent : délégation à d'autres agents, question à l'humain, confirmation d'actions sensibles.
         let mut extra_prompt = String::new();
         if can_decide {
@@ -510,6 +564,17 @@ impl LlmAgentExecutor {
                 memory_block.push_str(&format!("- {}\n", n.content));
             }
         }
+        if !shared_notes.is_empty() {
+            let mut block = String::from("\n\n# Mémoire partagée du pipeline\nFaits notés par l'équipe (agents ou utilisateur) lors de cette exécution ou des précédentes :\n");
+            let start = shared_notes.len().saturating_sub(MEMORY_MAX_NOTES);
+            for n in &shared_notes[start..] {
+                if block.len() + n.content.len() > MEMORY_MAX_CHARS {
+                    break;
+                }
+                block.push_str(&format!("- [{}] {}\n", n.author, n.content));
+            }
+            memory_block.push_str(&block);
+        }
         // Trace détaillée : chaque étape est persistée (et diffusée) au fil de l'eau, même si l'agent échoue.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         // Entrée reçue par l'agent (tâche + sorties amont ou retours de revue), pour le suivi.
@@ -537,7 +602,7 @@ impl LlmAgentExecutor {
                 let mut seq = 0_i64;
                 while let Some(ev) = rx.recv().await {
                     // L'accusé de réception de l'outil de décision n'apporte rien au suivi.
-                    if matches!(&ev, AgentEvent::Observation { name, is_error, .. } if name == DECISION_TOOL || (name == MEMORY_TOOL && !is_error)) {
+                    if matches!(&ev, AgentEvent::Observation { name, is_error, .. } if name == DECISION_TOOL || ((name == MEMORY_TOOL || name == SHARED_TOOL) && !is_error)) {
                         continue;
                     }
                     seq += 1;
@@ -555,6 +620,10 @@ impl LlmAgentExecutor {
                         AgentEvent::ToolCall { name, arguments } if name == MEMORY_TOOL => {
                             let note = arguments.get("note").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
                             ("memory", None, note, false)
+                        }
+                        AgentEvent::ToolCall { name, arguments } if name == SHARED_TOOL => {
+                            let note = arguments.get("note").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                            ("shared_memory", None, note, false)
                         }
                         AgentEvent::ToolCall { name, arguments } if name == DECISION_TOOL => {
                             let field = |k: &str| arguments.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
@@ -621,12 +690,13 @@ impl LlmAgentExecutor {
                 temperature: agent.temperature,
                 system_prompt: compose_system_prompt(
                     &format!(
-                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{extra_prompt}{memory_block}",
+                        "Tu es {} ({}).\n{}\n\n{AUTONOMY_PROMPT}{}{}{}{extra_prompt}{memory_block}",
                         agent.name,
                         agent.role,
                         agent.system_prompt,
                         if can_decide { DECISION_PROMPT } else { "" },
-                        if can_remember { MEMORY_PROMPT } else { "" }
+                        if can_remember { MEMORY_PROMPT } else { "" },
+                        if can_share { SHARED_PROMPT } else { "" }
                     ),
                     &skills,
                 ),

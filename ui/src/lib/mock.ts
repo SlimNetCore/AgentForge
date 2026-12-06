@@ -103,6 +103,11 @@ const db = {
   versions: [] as Version[],
   taskVersions: {} as Record<string, string>,
   memories: [{ id: 'mem-1', agent_id: 'a-dev', content: 'Le projet utilise des tests d’intégration avec une base en mémoire.', created_at: now() }] as AgentMemory[],
+  pipelineMemories: [
+    { id: 'pm-1', pipeline_id: 'p-1', content: 'La branche principale est protégée : toute modification passe par une MR.', author: 'Alice', task_id: 't-1', created_at: now() },
+    { id: 'pm-2', pipeline_id: 'p-1', content: 'Les tests d’intégration exigent Docker démarré.', author: 'QA', task_id: 't-1', created_at: now() },
+    { id: 'pm-3', pipeline_id: 'p-1', content: 'Les tickets du projet PAY sont toujours prioritaires.', author: 'Vous', task_id: null, created_at: now() },
+  ],
   kbs: [
     { id: 'kb-1', name: 'Documentation interne', scope: 'agent', owner_id: 'a-dev', source: { type: 'folder', path: 'C:/docs/interne' },
       embedding_model: 'ollama:nomic-embed-text', dimension: 768, created_at: now() },
@@ -359,6 +364,11 @@ Tâche : $ARGUMENTS
     case 'task_version': { const v = db.versions.find((x) => x.id === db.taskVersions[a.taskId as string]); return v ? { version_id: v.id, number: v.number, label: v.label } : null }
     case 'pipeline_current_snapshot': return pipelineSnapshot(a.pipelineId as string)
     case 'pipeline_snapshot': saveVersion('pipeline', a.pipelineId as string, (a.label as string).trim(), pipelineSnapshot(a.pipelineId as string)); return null
+    case 'pipeline_memory_list': return db.pipelineMemories.filter((x) => x.pipeline_id === a.pipelineId)
+    case 'pipeline_memory_add': { const n = { id: nid('pm'), pipeline_id: a.pipelineId as string, content: a.content as string, author: 'Vous', task_id: null as string | null, created_at: now() }; db.pipelineMemories.push(n); return n }
+    case 'pipeline_memory_update': { const n = db.pipelineMemories.find((x) => x.id === a.id); if (n) n.content = a.content as string; return null }
+    case 'pipeline_memory_delete': db.pipelineMemories = db.pipelineMemories.filter((x) => x.id !== a.id); return null
+    case 'pipeline_memory_clear': { const before = db.pipelineMemories.length; db.pipelineMemories = db.pipelineMemories.filter((x) => x.pipeline_id !== a.pipelineId); return before - db.pipelineMemories.length }
     case 'agent_memory_list': return db.memories.filter((m) => m.agent_id === a.agentId)
     case 'agent_memory_add': { const m = { id: nid('m'), agent_id: a.agentId as string, content: a.content as string, created_at: now() }; db.memories.push(m); return m }
     case 'agent_memory_update': { const m = db.memories.find((x) => x.id === a.id); if (m) m.content = a.content as string; return null }

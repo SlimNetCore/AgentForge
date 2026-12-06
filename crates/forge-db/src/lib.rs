@@ -7,6 +7,7 @@ pub mod knowledge;
 pub mod messages;
 pub mod pipelines;
 pub mod settings;
+pub mod shared_memory;
 pub mod skills;
 pub mod snapshots;
 pub mod steps;

@@ -27,6 +27,7 @@ import { usePrefs } from '@/stores/prefs'
 import { AgentEditor } from './AgentEditor'
 import { ActivityFeed } from './ActivityFeed'
 import { GuardrailsDialog } from './GuardrailsDialog'
+import { SharedMemoryDialog } from './SharedMemoryDialog'
 import { ReplayBar } from './ReplayBar'
 import { ExportDialog } from './ExportDialog'
 import { ImportDialog } from './ImportDialog'
@@ -351,6 +352,7 @@ export function PipelineStudio() {
               <ModelAllDialog pipeline={pipeline} agents={agents.filter((x) => detail?.agent_ids.includes(x.id))} onDone={() => void Promise.all([refreshAgents(), reload()])} />
               <ModeDialog pipeline={pipeline} agents={agents.filter((x) => detail?.agent_ids.includes(x.id))} />
               <GuardrailsDialog pipeline={pipeline} />
+              <SharedMemoryDialog pipeline={pipeline} />
               <TriggerDialog pipeline={pipeline} onSaved={() => void Promise.all([refreshPipelines(), reload()])} />
               <VersionHistory
                 entityType="pipeline"

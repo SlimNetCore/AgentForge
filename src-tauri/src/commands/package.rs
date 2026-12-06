@@ -41,6 +41,9 @@ struct PkgPipeline {
     /// `params`, `goal`, `mode`, `eval`.
     #[serde(default)]
     settings: Map<String, Value>,
+    /// Mémoire partagée : (auteur, note).
+    #[serde(default)]
+    memory: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,7 +116,8 @@ async fn build_package(state: &AppState, pipeline_ids: &[String], include_env: b
                 agent,
             });
         }
-        pipelines.push(PkgPipeline { pipeline, agents: agent_ids, edges: state.db.list_edges(pid).await?, settings });
+        let memory = state.db.list_pipeline_memories(pid).await?.into_iter().map(|m| (m.author, m.content)).collect();
+        pipelines.push(PkgPipeline { pipeline, agents: agent_ids, edges: state.db.list_edges(pid).await?, settings, memory });
     }
 
     // Serveurs MCP : ceux que les agents nomment, ou tous si un agent n'en restreint aucun.
@@ -307,6 +311,9 @@ pub async fn import_package(state: &AppState, path: &std::path::Path, report: &m
                     .add_edge(&PipelineEdge { id: String::new(), pipeline_id: created.id.clone(), from_agent_id: f.clone(), to_agent_id: t.clone(), ..e.clone() })
                     .await?;
             }
+        }
+        for (author, note) in &pp.memory {
+            state.db.add_pipeline_memory(&created.id, note, author, None).await?;
         }
         for (name_, key) in PIPELINE_SETTINGS {
             let Some(mut v) = pp.settings.get(name_).cloned() else { continue };
