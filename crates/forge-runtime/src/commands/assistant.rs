@@ -359,7 +359,111 @@ pub async fn assistant_session_import(state: &Runtime, provider: LlmProvider, mo
 
 /// Envoie un message à l'Assistant (agent virtuel, outils de la plateforme + construction de pipelines).
 /// L'exécution tourne en arrière-plan ; sa réponse est enregistrée comme tour de la session par le serveur.
-pub async fn assistant_send(state: &Runtime, session_id: String, message: String, owner: Option<String>) -> CommandResult<Task> {
+/// Élément joint au message avec `@` : `kind` vaut `agent`, `pipeline` ou `kb`.
+#[derive(Deserialize)]
+pub struct Mention {
+    pub kind: String,
+    pub id: String,
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// Bloc « Éléments joints » : ce que les mentions désignent, lu avec les droits de l'appelant. Un élément introuvable
+/// donne une ligne, jamais une erreur. Aucun secret : ni clés, ni connexions, ni variables d'environnement.
+async fn mentions_block(state: &Runtime, mentions: &[Mention], query: &str) -> String {
+    if mentions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("# Éléments joints par l'utilisateur
+");
+    let agents = state.db.list_agents().await.unwrap_or_default();
+    let find_agent = |key: &str| agents.iter().find(|a| a.id == key || a.name.eq_ignore_ascii_case(key));
+    for m in mentions {
+        match m.kind.as_str() {
+            "agent" => match find_agent(&m.id) {
+                Some(a) => {
+                    let tools = match state.db.agent_tools(&a.id).await {
+                        Ok(Some(t)) => t.join(", "),
+                        _ => "tous".to_owned(),
+                    };
+                    out.push_str(&format!("
+## Agent « {} »
+Rôle : {}
+Modèle : {}/{}
+Outils : {}
+Instructions :
+{}
+", a.name, a.role, a.provider.as_str(), a.model, tools, clip(&a.system_prompt, 4_000)));
+                }
+                None => out.push_str("
+- agent introuvable (supprimé ?)
+"),
+            },
+            "pipeline" => {
+                let pipelines = state.db.list_pipelines().await.unwrap_or_default();
+                match pipelines.iter().find(|p| p.id == m.id || p.name.eq_ignore_ascii_case(&m.id)) {
+                    Some(p) => {
+                        out.push_str(&format!("
+## Pipeline « {} »
+{}
+Agents :
+", p.name, p.description));
+                        let ids = state.db.list_pipeline_agents(&p.id).await.unwrap_or_default();
+                        for id in &ids {
+                            if let Some(a) = agents.iter().find(|a| &a.id == id) {
+                                out.push_str(&format!("- « {} » : {}
+", a.name, a.role));
+                            }
+                        }
+                        out.push_str("Liens :
+");
+                        let name = |id: &str| agents.iter().find(|a| a.id == id).map_or("?".to_owned(), |a| a.name.clone());
+                        for e in state.db.list_edges(&p.id).await.unwrap_or_default() {
+                            out.push_str(&format!("- {} → {} ({})
+", name(&e.from_agent_id), name(&e.to_agent_id), e.kind.as_str()));
+                        }
+                    }
+                    None => out.push_str("
+- pipeline introuvable (supprimé ?)
+"),
+                }
+            }
+            "kb" => match state.db.get_knowledge_base(&m.id).await {
+                Ok(kb) => {
+                    out.push_str(&format!("
+## Base de connaissance « {} »
+", kb.name));
+                    match state.rag.search(std::slice::from_ref(&kb.id), query, 5).await {
+                        Ok(hits) if !hits.is_empty() => {
+                            for h in hits {
+                                out.push_str(&format!("- {} (lignes {}-{}) :
+{}
+", h.path, h.start_line, h.end_line, clip(&h.content, 800)));
+                            }
+                        }
+                        _ => out.push_str("(aucun extrait trouvé pour cette question)
+"),
+                    }
+                }
+                Err(_) => out.push_str("
+- base de connaissance introuvable (supprimée ?)
+"),
+            },
+            other => out.push_str(&format!("
+- `{other}` introuvable : type de mention inconnu
+")),
+        }
+    }
+    out
+}
+
+pub async fn assistant_send(state: &Runtime, session_id: String, message: String, mentions: Option<Vec<Mention>>, owner: Option<String>) -> CommandResult<Task> {
     let session = state.db.assistant_session_get(&session_id, &owner_of(owner)).await?;
     if message.trim().is_empty() {
         return Err(CommandError::Invalid("le message est vide".into()));
@@ -389,7 +493,14 @@ pub async fn assistant_send(state: &Runtime, session_id: String, message: String
             summary = text;
         }
     }
-    let input = history_prompt(&summary, upto, &turns, &message);
+    let mut input = history_prompt(&summary, upto, &turns, &message);
+    // Éléments joints : en tête de la consigne, le nouveau message reste le dernier mot.
+    let attached = mentions_block(state, mentions.as_deref().unwrap_or_default(), message.trim()).await;
+    if !attached.is_empty() {
+        input = format!("{attached}
+
+{input}");
+    }
     state.db.assistant_turn_append(&session.id, "user", message.trim(), None, false).await?;
     if session.title.is_empty() {
         let title: String = message.trim().chars().take(60).collect();
@@ -983,6 +1094,48 @@ R"));
         let sid = session_of(&rt, &sara).await?;
         let r = dispatch(&rt, &amine, "assistant_session_usage", json!({ "sessionId": sid, "owner": "sara" }), None).await;
         assert!(matches!(r, Err(CommandError::Db(forge_db::DbError::NotFound { .. }))), "{r:?}");
+        Ok(())
+    }
+
+    fn mention(kind: &str, id: &str) -> Mention {
+        Mention { kind: kind.into(), id: id.into() }
+    }
+
+    #[tokio::test]
+    async fn a_mention_of_a_missing_item_does_not_fail_the_send() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let block = mentions_block(&rt, &[mention("agent", "absent"), mention("pipeline", "absent"), mention("kb", "absent"), mention("autre", "x")], "question").await;
+        assert!(block.starts_with("# Éléments joints par l'utilisateur"), "{block}");
+        assert_eq!(block.matches("introuvable").count(), 4, "{block}");
+        assert_eq!(mentions_block(&rt, &[], "q").await, "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_agent_mention_carries_the_instructions_but_no_secret() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let a = new_agent(&rt, "Relecteur").await?;
+        rt.db.set_agent_tools(&a.id, Some(&["fs_read".to_owned()])).await?;
+        rt.secrets.set(&forge_core::secrets::llm_key("gemini"), "CLE-SECRETE-123").await?;
+        let block = mentions_block(&rt, &[mention("agent", &a.id)], "q").await;
+        assert!(block.contains("Relecteur") && block.contains("fs_read") && block.contains("Instructions"), "{block}");
+        assert!(!block.contains("CLE-SECRETE-123"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_mention_lists_agents_and_links() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rt = Runtime::init(dir.path()).await?;
+        let (p, a, b) = (new_pipeline(&rt, "Revue").await?, new_agent(&rt, "Auteur").await?, new_agent(&rt, "Relecteur").await?);
+        for x in [&a, &b] {
+            rt.db.add_pipeline_agent(&p.id, &x.id).await?;
+        }
+        rt.db.add_edge(&forge_core::models::PipelineEdge { id: String::new(), pipeline_id: p.id.clone(), from_agent_id: a.id.clone(), to_agent_id: b.id.clone(), kind: forge_core::models::EdgeKind::Review, max_iterations: 3, condition: None }).await?;
+        let block = mentions_block(&rt, &[mention("pipeline", "Revue")], "q").await;
+        assert!(block.contains("Revue") && block.contains("Auteur → Relecteur (review)"), "{block}");
         Ok(())
     }
 }

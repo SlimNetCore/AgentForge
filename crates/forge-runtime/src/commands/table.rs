@@ -128,7 +128,7 @@ commands! {
     Edit state assistant::assistant_turn_undo(session_id: String, turn_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_delete(session_id: String, owner: Option<String>);
     Edit state assistant::assistant_session_import(provider: forge_core::models::LlmProvider, model: String, title: String, turns: Vec<assistant::ImportedTurn>, owner: Option<String>);
-    Edit state assistant::assistant_send(session_id: String, message: String, owner: Option<String>);
+    Edit state assistant::assistant_send(session_id: String, message: String, mentions: Option<Vec<assistant::Mention>>, owner: Option<String>);
     Read state library::library_get();
     Admin state library::library_sync(url: String);
     Admin state library::library_install(file: String);
