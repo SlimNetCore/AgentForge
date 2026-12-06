@@ -32,6 +32,8 @@ interface Props {
   onChanged: () => void
   onDeleted: () => void
   onRemoveFromPipeline?: () => void
+  /** Pipeline ouvert dans le studio : un nœud « sous-pipeline » ne peut pas le choisir. */
+  pipelineId?: string | null
 }
 
 /** Éditeur de l'inspecteur : celui d'un nœud non-IA si l'élément en est un, sinon celui d'un agent. */

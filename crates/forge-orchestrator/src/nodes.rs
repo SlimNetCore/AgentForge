@@ -224,6 +224,27 @@ pub async fn run(cfg: &NodeConfig, input: &str, workdir: &Path, timeout_secs: u6
             tokio::time::sleep(Duration::from_secs((*seconds).min(MAX_WAIT_SECS))).await;
             Ok(parsed.data().to_owned())
         }
+        // Lancé par l'orchestrateur lui-même (il faut créer et suivre une exécution) : voir `Orchestrator::exec`.
+        NodeConfig::Pipeline { .. } => Err("un nœud « sous-pipeline » ne s'exécute que dans un pipeline en mode graphe (ni au banc d'essai, ni en mode harnais)".to_owned()),
+    }
+}
+
+/// Consigne d'un sous-pipeline : le gabarit rendu, ou la donnée reçue s'il est vide.
+pub fn subpipeline_input(template: &str, input: &str) -> Result<String, String> {
+    let parsed = NodeInput::parse(input);
+    if template.trim().is_empty() { Ok(parsed.data().to_owned()) } else { parsed.render(template) }
+}
+
+/// Résultat lisible d'une exécution (`{"outputs": {nom: texte}}`) : le texte seul s'il n'y a qu'une sortie,
+/// sinon chaque sortie sous le nom de son agent.
+pub fn result_text(output: &Value) -> String {
+    let Some(outputs) = output.get("outputs").and_then(Value::as_object) else {
+        return output.as_str().map_or_else(|| if output.is_null() { String::new() } else { output.to_string() }, str::to_owned);
+    };
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    match outputs.len() {
+        1 => outputs.values().next().map(text).unwrap_or_default(),
+        _ => outputs.iter().map(|(name, v)| format!("## {name}\n{}", text(v))).collect::<Vec<_>>().join("\n\n"),
     }
 }
 
@@ -283,6 +304,11 @@ mod tests {
         assert!(run(&NodeConfig::Condition { rule: "total > 500".into() }, INPUT, &dir, 0).await.unwrap().starts_with(FALSE_MARK));
         assert_eq!(run(&NodeConfig::Transform { template: "Client : {{sortie.client.nom}}".into() }, INPUT, &dir, 0).await.unwrap(), "Client : Durand");
         assert_eq!(run(&NodeConfig::Wait { seconds: 0 }, "x", &dir, 0).await.unwrap(), "x");
+        assert!(run(&NodeConfig::Pipeline { pipeline_id: "p".into(), input: String::new() }, "x", &dir, 0).await.unwrap_err().contains("mode graphe"));
+        assert_eq!(subpipeline_input("", INPUT).unwrap(), NodeInput::parse(INPUT).data());
+        assert_eq!(subpipeline_input("Client {{sortie.client.nom}}", INPUT).unwrap(), "Client Durand");
+        assert_eq!(result_text(&serde_json::json!({ "outputs": { "Rédacteur": "texte" } })), "texte");
+        assert_eq!(result_text(&serde_json::json!({ "outputs": { "A": "un", "B": "deux" } })), "## A\nun\n\n## B\ndeux");
         // Le script reçoit la donnée sur son entrée standard.
         let echo = if cfg!(windows) { "findstr Durand" } else { "grep Durand" };
         assert!(run(&NodeConfig::Script { command: echo.into() }, INPUT, &dir, 0).await.unwrap().contains("Durand"));

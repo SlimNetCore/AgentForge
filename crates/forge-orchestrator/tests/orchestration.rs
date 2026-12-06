@@ -673,3 +673,53 @@ async fn pipeline_memory_is_shared_deduplicated_and_cleared() {
     assert_eq!(db.clear_pipeline_memories(&p.id).await.unwrap(), 2);
     assert!(db.list_pipeline_memories(&p.id).await.unwrap().is_empty());
 }
+
+/// Un nœud « sous-pipeline » lance un autre pipeline comme une étape, même quand une seule exécution
+/// simultanée est permise ; un pipeline qui se rappelle lui-même est refusé.
+#[tokio::test]
+async fn subpipeline_node_runs_another_pipeline_as_one_step() {
+    let db = Db::open_in_memory().await.unwrap();
+    async fn node(db: &Db, p: &Pipeline, name: &str, cfg: NodeConfig) -> Agent {
+        let a = agent(db, name).await;
+        db.set_agent_options(&a.id, &AgentOptions { node: Some(cfg), ..AgentOptions::default() }).await.unwrap();
+        db.add_pipeline_agent(&p.id, &a.id).await.unwrap();
+        a
+    }
+    let child = pipeline(&db, json!({})).await;
+    node(&db, &child, "Enfant", NodeConfig::Transform { template: "enfant a reçu : {{tache}}".into() }).await;
+
+    let parent = pipeline(&db, json!({})).await;
+    let before = node(&db, &parent, "Avant", NodeConfig::Transform { template: "préparé {{tache}}".into() }).await;
+    let call = node(&db, &parent, "Appel", NodeConfig::Pipeline { pipeline_id: child.id.clone(), input: String::new() }).await;
+    let after = node(&db, &parent, "Après", NodeConfig::Transform { template: "fin : {{sortie}}".into() }).await;
+    link(&db, &parent, &before, &call, EdgeKind::Delegation, 1).await;
+    link(&db, &parent, &call, &after, EdgeKind::Delegation, 1).await;
+
+    let looping = pipeline(&db, json!({})).await;
+    node(&db, &looping, "Boucle", NodeConfig::Pipeline { pipeline_id: looping.id.clone(), input: "{{tache}}".into() }).await;
+
+    let executor = LlmAgentExecutor {
+        db: db.clone(),
+        secrets: forge_core::secrets::SecretStore::new(),
+        tools: forge_core::runtime::ToolRegistry::new(),
+        tool_provider: None,
+        skills_dir: None,
+        auto_approve_skills: false,
+        bus: None,
+        human: None,
+    };
+    let orch = Orchestrator::new(db.clone(), Arc::new(executor), MessageBus::default(), 1);
+    let done = tokio::time::timeout(Duration::from_secs(10), orch.run_pipeline(&parent.id, "t", None, "X")).await.expect("pas de blocage sur la limite d'exécutions").unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(result_text(&done.output.unwrap()), "fin : enfant a reçu : préparé X");
+    // L'exécution enfant est une tâche à part, rattachée à sa parente, et la trace du nœud montre son lancement.
+    let tasks = db.list_tasks(10).await.unwrap();
+    let sub = tasks.iter().find(|t| t.pipeline_id.as_deref() == Some(child.id.as_str())).unwrap();
+    assert_eq!((sub.status, sub.external_ref.clone()), (TaskStatus::Succeeded, Some(format!("parent:{}", done.id))));
+    let kinds: Vec<String> = db.list_steps(&done.id).await.unwrap().into_iter().filter(|s| s.agent_id == call.id).map(|s| s.kind).collect();
+    assert_eq!(kinds, ["input", "subpipeline", "final"]);
+
+    let refused = orch.run_pipeline(&looping.id, "t", None, "X").await.unwrap();
+    assert_eq!(refused.status, TaskStatus::Failed);
+    assert!(refused.error.unwrap_or_default().contains("boucle de sous-pipelines"));
+}

@@ -1,4 +1,4 @@
-import { FileCog, GitBranch, Globe, Hourglass, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { FileCog, GitBranch, Globe, Hourglass, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 
 import type { NodeConfig } from '@/lib/types'
 
@@ -39,6 +39,12 @@ export const NODE_KINDS: Record<NodeKind, { label: string; icon: LucideIcon; hin
     icon: Hourglass,
     hint: 'Attend, puis transmet la donnée reçue telle quelle.',
     initial: { kind: 'wait', seconds: 30 },
+  },
+  pipeline: {
+    label: 'Sous-pipeline',
+    icon: Workflow,
+    hint: 'Lance un autre pipeline comme une seule étape ; la sortie du nœud est son résultat.',
+    initial: { kind: 'pipeline', pipeline_id: '', input: '' },
   },
 }
 

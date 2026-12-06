@@ -4,4 +4,8 @@
  * Configuration d'un nœud non-IA. Les gabarits acceptent `{{tache}}`, `{{sortie}}`, `{{sortie.champ}}`,
  * `{{sortie:Nom de l'agent}}` et `{{entree}}`.
  */
-export type NodeConfig = { "kind": "condition", rule: string, } | { "kind": "transform", template: string, } | { "kind": "http", method: string, url: string, headers: string, body: string, } | { "kind": "script", command: string, } | { "kind": "wait", seconds: number, };
+export type NodeConfig = { "kind": "condition", rule: string, } | { "kind": "transform", template: string, } | { "kind": "http", method: string, url: string, headers: string, body: string, } | { "kind": "script", command: string, } | { "kind": "wait", seconds: number, } | { "kind": "pipeline", pipeline_id: string, 
+/**
+ * Gabarit de la consigne passée au sous-pipeline ; vide = la donnée reçue.
+ */
+input: string, };

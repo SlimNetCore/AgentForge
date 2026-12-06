@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api, errorMessage } from '@/lib/api'
 import { FALSE_MARK, NODE_KINDS, TRUE_MARK } from '@/lib/nodes'
-import type { Agent, AgentOptions, NodeConfig } from '@/lib/types'
+import type { Agent, AgentOptions, NodeConfig, Pipeline } from '@/lib/types'
 
 interface Props {
   agent: Agent
@@ -17,6 +17,7 @@ interface Props {
   onChanged: () => void
   onDeleted: () => void
   onRemoveFromPipeline?: () => void
+  pipelineId?: string | null
 }
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({ value: m, label: m }))
@@ -29,13 +30,18 @@ const VARIABLES = (
 )
 
 /** Éditeur d'un nœud non-IA : il remplace l'éditeur d'agent (pas de modèle, pas de prompt). */
-export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromPipeline }: Props) {
+export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromPipeline, pipelineId }: Props) {
   const [name, setName] = useState(agent.name)
   const [node, setNode] = useState<NodeConfig>(options.node as NodeConfig)
   const [retries, setRetries] = useState(options.retries)
   const [timeout, setTimeoutSecs] = useState(options.timeout_secs)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  const [pipelines, setPipelines] = useState<Pipeline[]>([])
+  const isPipeline = node.kind === 'pipeline'
+  useEffect(() => {
+    if (isPipeline) void api.pipelineList().then((all) => setPipelines(all.filter((p) => p.id !== pipelineId))).catch(() => setPipelines([]))
+  }, [isPipeline, pipelineId])
   useEffect(() => {
     setName(agent.name)
     setNode(options.node as NodeConfig)
@@ -52,6 +58,7 @@ export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromP
   const save = async () => {
     setError(null)
     try {
+      if (node.kind === 'pipeline' && !node.pipeline_id) throw 'Choisissez le pipeline à lancer.'
       if (name.trim() && name !== agent.name) await api.agentUpdate({ ...agent, name: name.trim(), updated_at: new Date().toISOString() })
       await api.agentOptionsSet(agent.id, { ...options, node, retries, timeout_secs: Math.max(0, Math.round(timeout) || 0) })
       setSaved(true)
@@ -130,6 +137,31 @@ export function NodeEditor({ agent, options, onChanged, onDeleted, onRemoveFromP
             La donnée reçue arrive sur l’entrée standard de la commande ; ce qu’elle écrit sur la sortie standard devient la sortie du nœud. Un code de retour non nul fait échouer le nœud. La commande s’exécute sur cette machine, dans le dossier de travail des Réglages, avec vos droits.
           </p>
         </div>
+      )}
+
+      {node.kind === 'pipeline' && (
+        <>
+          <div className="grid gap-1.5">
+            <Label>Pipeline à lancer</Label>
+            <SimpleSelect
+              value={node.pipeline_id}
+              onChange={(pipeline_id) => edit({ pipeline_id })}
+              placeholder="Choisir un pipeline"
+              options={pipelines.map((p) => ({ value: p.id, label: p.enabled ? p.name : `${p.name} (inactif)` }))}
+            />
+            {pipelines.length === 0 && <p className="text-xs text-muted-foreground">Aucun autre pipeline : créez d’abord celui à appeler.</p>}
+            {node.pipeline_id && pipelines.length > 0 && !pipelines.some((p) => p.id === node.pipeline_id) && <p className="text-xs text-destructive">Le pipeline choisi n’existe plus.</p>}
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="node-subinput">Consigne passée au sous-pipeline (facultatif)</Label>
+            <Textarea id="node-subinput" rows={4} className="font-mono text-xs" value={node.input} placeholder="Vide : la donnée reçue (sortie du nœud précédent, ou la demande de départ)" onChange={(e) => edit({ input: e.target.value })} />
+            {VARIABLES}
+          </div>
+          <p className="rounded-md border p-2 text-xs text-muted-foreground">
+            Le sous-pipeline tourne comme une exécution à part, visible dans le suivi avec sa propre trace, ses validations et son coût. Ce nœud attend sa fin : sa sortie est le résultat du sous-pipeline, son échec fait échouer ce nœud, et
+            arrêter l’exécution parente l’arrête aussi. Un pipeline ne peut pas se relancer lui-même, même indirectement, et l’imbrication est limitée à 5 niveaux.
+          </p>
+        </>
       )}
 
       {node.kind === 'wait' && (

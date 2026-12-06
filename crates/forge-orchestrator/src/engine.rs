@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, Utc};
-use forge_core::models::{Agent, AgentMessage, MessageKind, Task, TaskStatus};
+use forge_core::models::{Agent, AgentMessage, AgentStep, MessageKind, NodeConfig, Task, TaskStatus};
 use forge_db::Db;
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -110,6 +110,39 @@ pub struct Orchestrator {
     runs: Mutex<HashMap<String, Arc<RunControl>>>,
     /// Validations humaines en attente, par (tâche, agent amont).
     approvals: Mutex<HashMap<(String, String), ApprovalSlot>>,
+    /// Exécutions lancées par un nœud « sous-pipeline » : tâche enfant → tâche parente.
+    parents: Mutex<HashMap<String, String>>,
+    me: Weak<Self>,
+}
+
+/// Profondeur maximale d'imbrication des sous-pipelines.
+const MAX_NESTING: usize = 5;
+
+type BoxedTask = std::pin::Pin<Box<dyn std::future::Future<Output = OrchestratorResult<Task>> + Send>>;
+
+/// Si le nœud parent est interrompu (arrêt, échec d'une branche voisine), l'exécution enfant l'est aussi :
+/// elle ne doit pas rester « en cours » pour toujours.
+struct ChildRun {
+    orch: Arc<Orchestrator>,
+    child: String,
+    finished: bool,
+}
+
+impl Drop for ChildRun {
+    fn drop(&mut self) {
+        lock(&self.orch.parents).remove(&self.child);
+        if self.finished {
+            return;
+        }
+        lock(&self.orch.runs).remove(&self.child);
+        let (orch, child) = (self.orch.clone(), self.child.clone());
+        tokio::spawn(async move {
+            if let Err(e) = orch.db.finish_task(&child, TaskStatus::Cancelled, None, Some("Exécution parente arrêtée.")).await {
+                tracing::warn!(task = %child, error = %e, "sous-pipeline non marqué comme arrêté");
+            }
+            orch.bus.publish(BusEvent::TaskFinished { task_id: child, status: TaskStatus::Cancelled });
+        });
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -119,13 +152,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Orchestrator {
     pub fn new(db: Db, executor: Arc<dyn AgentExecutor>, bus: MessageBus, max_concurrent_pipelines: usize) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             db,
             executor,
             bus,
             permits: Arc::new(Semaphore::new(max_concurrent_pipelines.max(1))),
             runs: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
+            parents: Mutex::new(HashMap::new()),
+            me: me.clone(),
         })
     }
 
@@ -297,7 +332,10 @@ impl Orchestrator {
         }
 
         let run = async {
-            let _permit = self.permits.acquire().await.map_err(|e| OrchestratorError::Internal(e.to_string()))?;
+            // Un sous-pipeline tourne sous le jeton de son parent : en demander un autre bloquerait tout
+            // dès que la limite d'exécutions simultanées est atteinte.
+            let nested = lock(&self.parents).contains_key(&task.id);
+            let _permit = if nested { None } else { Some(self.permits.acquire().await.map_err(|e| OrchestratorError::Internal(e.to_string()))?) };
             self.db.finish_task(&task.id, TaskStatus::Running, None, None).await?;
             if let Some(outputs) = self.run_harness(task).await? {
                 return Ok(outputs);
@@ -921,7 +959,86 @@ Vérifie l'état RÉEL du travail avec tes outils                  (lis les fich
     }
 
     async fn exec(&self, ctx: &RunCtx, agent: &Agent, input: String) -> OrchestratorResult<String> {
+        if let Some(NodeConfig::Pipeline { pipeline_id, input: template }) = self.db.agent_options(&agent.id).await.ok().and_then(|o| o.node) {
+            return self.run_subpipeline(ctx, agent, &pipeline_id, &template, &input).await;
+        }
         self.executor.execute(AgentRequest { task_id: ctx.task_id.clone(), agent: agent.clone(), input, delegates: None }).await
+    }
+
+    fn execute_boxed(self: Arc<Self>, task: Task) -> BoxedTask {
+        Box::pin(async move { self.execute_task(&task).await })
+    }
+
+    async fn note_step(&self, task_id: &str, agent: &Agent, kind: &str, content: &str, is_error: bool) {
+        let step = AgentStep {
+            id: forge_db::new_id(),
+            task_id: task_id.to_owned(),
+            agent_id: agent.id.clone(),
+            seq: 0,
+            kind: kind.into(),
+            name: None,
+            content: content.to_owned(),
+            is_error,
+            created_at: Utc::now(),
+        };
+        if let Err(e) = self.db.append_step(&step).await {
+            tracing::warn!(error = %e, "failed to persist step");
+        }
+        self.bus.publish(BusEvent::Step { step });
+    }
+
+    /// Nœud « sous-pipeline » : lance un autre pipeline comme une exécution à part (visible dans le suivi),
+    /// l'attend, et rend son résultat. La consigne reçue et le résultat sont tracés comme pour un agent.
+    async fn run_subpipeline(&self, ctx: &RunCtx, agent: &Agent, pipeline_id: &str, template: &str, input: &str) -> OrchestratorResult<String> {
+        self.note_step(&ctx.task_id, agent, "input", input, false).await;
+        let result = self.subpipeline(ctx, agent, pipeline_id, template, input).await;
+        match &result {
+            Ok(out) => self.note_step(&ctx.task_id, agent, "final", out, false).await,
+            Err(OrchestratorError::Cancelled) => {}
+            Err(e) => self.note_step(&ctx.task_id, agent, "final", &e.to_string(), true).await,
+        }
+        result
+    }
+
+    async fn subpipeline(&self, ctx: &RunCtx, agent: &Agent, pipeline_id: &str, template: &str, input: &str) -> OrchestratorResult<String> {
+        let fail = |message: String| OrchestratorError::Agent { agent: agent.name.clone(), message };
+        let me = self.me.upgrade().ok_or_else(|| OrchestratorError::Internal("orchestrator is shutting down".into()))?;
+        if pipeline_id.trim().is_empty() {
+            return Err(fail("aucun pipeline n'est choisi pour ce nœud".into()));
+        }
+        // Pipelines déjà en cours dans cette chaîne d'appels : y revenir tournerait sans fin.
+        let mut chain = Vec::new();
+        let mut cursor = Some(ctx.task_id.clone());
+        while let Some(id) = cursor {
+            chain.extend(self.db.get_task(&id).await?.pipeline_id);
+            cursor = lock(&self.parents).get(&id).cloned();
+        }
+        let target = self.db.get_pipeline(pipeline_id).await.map_err(|_| fail("le pipeline choisi n'existe plus".into()))?;
+        if chain.iter().any(|p| p == pipeline_id) {
+            return Err(fail(format!("boucle de sous-pipelines : « {} » est déjà en cours dans cette chaîne d'appels", target.name)));
+        }
+        if chain.len() >= MAX_NESTING {
+            return Err(fail(format!("sous-pipelines imbriqués sur plus de {MAX_NESTING} niveaux")));
+        }
+        let consigne = crate::nodes::subpipeline_input(template, input).map_err(&fail)?;
+        let title = format!("{} — sous-pipeline de « {} »", target.name, agent.name);
+        let child = match self.create_task(pipeline_id, &title, Some(format!("parent:{}", ctx.task_id)), &consigne).await {
+            Ok(t) => t,
+            Err(OrchestratorError::Disabled(name)) => return Err(fail(format!("le pipeline « {name} » est inactif"))),
+            Err(e) => return Err(e),
+        };
+        lock(&self.parents).insert(child.id.clone(), ctx.task_id.clone());
+        let mut guard = ChildRun { orch: me.clone(), child: child.id.clone(), finished: false };
+        self.note_step(&ctx.task_id, agent, "subpipeline", &format!("Exécution lancée : {title}\nIdentifiant : {}", child.id), false).await;
+        let done = me.execute_boxed(child).await;
+        guard.finished = true;
+        drop(guard);
+        let done = done?;
+        match done.status {
+            TaskStatus::Succeeded => Ok(done.output.as_ref().map(crate::nodes::result_text).unwrap_or_default()),
+            TaskStatus::Cancelled => Err(fail(format!("le sous-pipeline « {} » a été arrêté", target.name))),
+            _ => Err(fail(format!("le sous-pipeline « {} » a échoué : {}", target.name, done.error.unwrap_or_default()))),
+        }
     }
 
     /// Persiste l'échange puis le diffuse sur le bus (cartographie temps réel).

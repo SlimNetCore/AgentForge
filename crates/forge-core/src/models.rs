@@ -327,6 +327,13 @@ pub enum NodeConfig {
         #[ts(type = "number")]
         seconds: u64,
     },
+    /// Sous-pipeline : lance un autre pipeline comme une seule étape ; la sortie est son résultat.
+    Pipeline {
+        pipeline_id: String,
+        /// Gabarit de la consigne passée au sous-pipeline ; vide = la donnée reçue.
+        #[serde(default)]
+        input: String,
+    },
 }
 
 /// Activité d'une journée (date UTC) : exécutions par état et consommation.

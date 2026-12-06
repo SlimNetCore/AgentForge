@@ -22,4 +22,5 @@ pub use events::{BusEvent, MessageBus};
 pub use executor::{AgentExecutor, AgentRequest, LlmAgentExecutor, ToolProvider};
 pub use builder_tools::{ASSISTANT_ID, ASSISTANT_NAME, ASSISTANT_PROMPT};
 pub use graph::PipelineGraph;
+pub use nodes::result_text;
 pub use scheduler::{Scheduler, Trigger};

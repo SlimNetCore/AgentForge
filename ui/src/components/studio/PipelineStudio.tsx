@@ -536,6 +536,7 @@ export function PipelineStudio() {
                   <AgentEditor
                     key={selAgent.id}
                     agent={selAgent}
+                    pipelineId={pipelineId}
                     onChanged={() => void refreshAgents()}
                     onDeleted={() => {
                       setSelection(null)

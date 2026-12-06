@@ -53,8 +53,7 @@ async fn post(api: &str, token: &str, channel: &str, thread: &str, text: &str) -
 
 fn result_text(task: &forge_core::models::Task) -> String {
     let text = match (&task.output, &task.error) {
-        (Some(Value::String(s)), _) => s.clone(),
-        (Some(v), _) if !v.is_null() => serde_json::to_string_pretty(v).unwrap_or_default(),
+        (Some(v), _) if !v.is_null() => forge_orchestrator::result_text(v),
         (_, Some(e)) => format!("L'exécution a échoué : {e}"),
         _ => format!("Exécution terminée ({}).", task.status.as_str()),
     };
@@ -219,7 +218,7 @@ mod tests {
         let replies = posted.lock().unwrap().clone();
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert_eq!((replies[0]["channel"].as_str(), replies[0]["thread_ts"].as_str()), (Some("C123"), Some("300.000200")));
-        assert!(replies[0]["text"].as_str().unwrap().contains("Bien reçu."), "{replies:?}");
+        assert_eq!(replies[0]["text"], "Bien reçu.", "{replies:?}");
 
         // Les mêmes messages ne relancent rien.
         assert_eq!(poll(&runtime.db, &runtime.orchestrator, &p, &t, "xoxb-test", &api).await.unwrap(), 0);

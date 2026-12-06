@@ -43,6 +43,12 @@ Un pipeline « Actif » peut partir tout seul. Le bouton **Déclencheur** propos
 
 Dans les deux cas, les messages déjà présents au moment de l'activation ne déclenchent rien, un même message n'est jamais traité deux fois, et le bouton de test vérifie l'accès avant d'enregistrer. Si un passage échoue (jeton refusé, serveur injoignable…), l'erreur s'affiche en haut de la fenêtre Déclencheur.
 
+## Nœuds sans IA
+
+« Ajouter un nœud sans IA » pose dans le pipeline une étape déterministe, sans modèle ni coût : **Condition** (oriente la suite sur `[[VRAI]]` / `[[FAUX]]`), **Transformation** (gabarit), **Requête HTTP**, **Script**, **Attente** et **Sous-pipeline**.
+
+Le nœud **Sous-pipeline** lance un autre pipeline comme une seule étape : choisissez le pipeline et, si besoin, la consigne à lui passer (par défaut, la donnée reçue). Il tourne comme une exécution à part, visible dans le suivi avec sa trace, ses validations et son coût ; le nœud attend sa fin et rend son résultat. Son échec fait échouer le nœud, et arrêter l'exécution parente l'arrête aussi. Un pipeline ne peut pas se rappeler lui-même, même indirectement, et l'imbrication est limitée à 5 niveaux. Ce nœud ne fonctionne qu'en mode graphe (pas au banc d'essai ni en mode harnais).
+
 ## Contrôles avant lancement
 
 Avant chaque lancement, des **vérifications préalables** signalent : agent sans modèle, clé manquante, agent isolé, lien incohérent, boucle sans condition de sortie utile. Corrigez les erreurs (rouges) ; les avertissements (orange) n'empêchent pas le lancement.
