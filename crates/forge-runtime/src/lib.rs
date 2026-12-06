@@ -331,6 +331,11 @@ async fn backup_database(db: &Db, data_dir: &Path, has_content: bool) {
 impl Runtime {
     /// Ouvre la base de `data_dir` (créée au besoin), la sauvegarde, et prépare l'orchestrateur.
     pub async fn init(data_dir: &Path) -> anyhow::Result<Self> {
+        Self::init_with(data_dir, SecretStore::new()).await
+    }
+
+    /// Comme `init`, avec un autre magasin de secrets (fichier chiffré d'un serveur d'équipe).
+    pub async fn init_with(data_dir: &Path, secrets: SecretStore) -> anyhow::Result<Self> {
         let db = Db::open(&data_dir.join("agentforge.db")).await?;
         let (agents, pipelines) = db.content_counts().await?;
         tracing::info!(dir = %data_dir.display(), agents, pipelines, "database ready");
@@ -339,7 +344,6 @@ impl Runtime {
         if orphans > 0 {
             tracing::warn!(orphans, "tasks interrupted by the previous shutdown were marked as failed");
         }
-        let secrets = SecretStore::new();
         let bus = MessageBus::default();
         // Les outils des connecteurs (Jira, Git…) seront enregistrés ici une fois configurés dans l'UI (phase 6).
         // Quotas saisis dans Paramètres (relus au démarrage).

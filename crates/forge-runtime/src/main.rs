@@ -38,7 +38,13 @@ async fn run() -> anyhow::Result<()> {
     );
 
     std::fs::create_dir_all(&data_dir).map_err(|e| anyhow::anyhow!("dossier de données inutilisable ({}) : {e}", data_dir.display()))?;
-    let runtime = Arc::new(Runtime::init(&data_dir).await?);
+    // Avec une clé maîtresse, les clés des modèles et jetons se saisissent depuis l'interface et sont conservés chiffrés.
+    let master_key = env("AGENTFORGE_MASTER_KEY");
+    let secrets = match &master_key {
+        Some(key) => forge_core::secrets::SecretStore::encrypted(data_dir.join("secrets.enc"), key)?,
+        None => forge_core::secrets::SecretStore::new(),
+    };
+    let runtime = Arc::new(Runtime::init_with(&data_dir, secrets).await?);
     let (agents, pipelines) = runtime.db.content_counts().await?;
     triggers::spawn(runtime.db.clone(), runtime.secrets.clone(), runtime.orchestrator.clone());
 
@@ -49,6 +55,7 @@ async fn run() -> anyhow::Result<()> {
         println!("  Aucun pipeline : arrêtez le serveur et copiez la base agentforge.db de l'application de bureau dans ce dossier.");
     }
     println!("  API          : http://{host}:{port}/api/health");
+    println!("  Secrets      : {}", if master_key.is_some() { "fichier chiffré (AGENTFORGE_MASTER_KEY), saisis depuis l'interface" } else { "variables d'environnement — définissez AGENTFORGE_MASTER_KEY pour les saisir depuis l'interface" });
     println!("  API protégée : {}", if api_key.is_some() { "oui (AGENTFORGE_API_KEY)" } else { "non — accessible uniquement depuis cette machine" });
     axum::serve(listener, router(ServerState { setup_token: env("AGENTFORGE_SETUP_TOKEN"), ui_dir: env("AGENTFORGE_UI").map(PathBuf::from).filter(|d| d.join("index.html").is_file()), ..ServerState::new(runtime, api_key.clone()) }))
         .with_graceful_shutdown(async {
