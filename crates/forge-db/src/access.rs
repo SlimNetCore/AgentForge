@@ -263,7 +263,7 @@ mod tests {
         let g = db.group_create("Support").await?;
         db.group_set_members(&g.id, &[a.id.clone(), b.id.clone()]).await?;
         assert_eq!(db.group_list().await?[0].1.len(), 2);
-        db.group_set_members(&g.id, &[b.id.clone()]).await?;
+        db.group_set_members(&g.id, std::slice::from_ref(&b.id)).await?;
         assert_eq!(db.group_list().await?[0].1, vec![b.id.clone()]);
         assert!(db.group_create("support").await.is_err(), "un nom par groupe, sans tenir compte de la casse");
         db.group_delete(&g.id).await?;
@@ -277,7 +277,7 @@ mod tests {
         let (a, b, c) = (db.user_create("a@x.fr", "A", "editor", "pw").await?, db.user_create("b@x.fr", "B", "editor", "pw").await?, db.user_create("c@x.fr", "C", "editor", "pw").await?);
         assert!(db.pipeline_visible_to("p1", &c.id).await?, "aucune ligne : visible de tous");
         let g = db.group_create("Support").await?;
-        db.group_set_members(&g.id, &[b.id.clone()]).await?;
+        db.group_set_members(&g.id, std::slice::from_ref(&b.id)).await?;
         db.pipeline_access_set("p1", &[Subject::User(a.id.clone()), Subject::Group(g.id.clone())]).await?;
         assert!(db.pipeline_visible_to("p1", &a.id).await?);
         assert!(db.pipeline_visible_to("p1", &b.id).await?, "par son groupe");
