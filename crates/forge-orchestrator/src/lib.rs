@@ -10,6 +10,7 @@ pub mod error;
 pub mod events;
 pub mod executor;
 pub mod graph;
+pub mod guard;
 pub mod scheduler;
 pub mod structured;
 

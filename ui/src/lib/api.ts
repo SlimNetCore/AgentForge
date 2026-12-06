@@ -35,6 +35,21 @@ import type {
   Task,
 } from './types'
 
+/** Action d'un agent consignée dans le journal d'audit. */
+export interface AuditEntry {
+  id: string
+  created_at: string
+  task_id: string
+  pipeline_id: string | null
+  agent_id: string
+  agent_name: string
+  tool: string
+  detail: string
+  outcome: 'ok' | 'error' | 'denied'
+  redacted: number
+  duration_ms: number
+}
+
 /** Exécutions d'une version de pipeline. */
 export interface VersionRuns {
   version_id: string
@@ -113,6 +128,7 @@ export const api = {
   versionsList: (entityType: string, entityId: string) => invoke<Version[]>('versions_list', { entityType, entityId }),
   /** Renvoie les agents de la version qui n'existent plus (pipelines). */
   versionRestore: (id: string) => invoke<string[]>('version_restore', { id }),
+  auditList: (pipelineId: string | null, limit = 500) => invoke<AuditEntry[]>('audit_list', { pipelineId, limit }),
   versionRename: (id: string, label: string) => invoke<void>('version_rename', { id, label }),
   versionRuns: (pipelineId: string) => invoke<VersionRuns[]>('version_runs', { pipelineId }),
   taskVersion: (taskId: string) => invoke<TaskVersion | null>('task_version', { taskId }),

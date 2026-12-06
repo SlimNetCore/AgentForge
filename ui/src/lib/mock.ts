@@ -338,6 +338,11 @@ Tâche : $ARGUMENTS
       }
       return s.agent_ids.filter((id) => !db.agents.some((x) => x.id === id)).map((id) => s.agents.find((x) => x.agent.id === id)?.agent.name ?? 'agent supprimé')
     }
+    case 'audit_list': return [
+      { id: 'au1', created_at: now(), task_id: 't-1', pipeline_id: a.pipelineId ?? 'p-1', agent_id: 'a-dev', agent_name: 'Dev Rust', tool: 'shell_run', detail: '{"command":"cargo test"}', outcome: 'ok', redacted: 0, duration_ms: 4200 },
+      { id: 'au2', created_at: now(), task_id: 't-1', pipeline_id: a.pipelineId ?? 'p-1', agent_id: 'a-dev', agent_name: 'Dev Rust', tool: 'fs_read', detail: '{"path":".env"}', outcome: 'ok', redacted: 2, duration_ms: 12 },
+      { id: 'au3', created_at: now(), task_id: 't-1', pipeline_id: a.pipelineId ?? 'p-1', agent_id: 'a-dev', agent_name: 'Dev Rust', tool: 'git_push', detail: '{"branch":"main"}', outcome: 'denied', redacted: 0, duration_ms: 15300 },
+    ]
     case 'version_rename': db.versions = db.versions.map((v) => (v.id === a.id ? { ...v, label: (a.label as string).trim() } : v)); return null
     case 'version_runs': {
       const out: Record<string, { version_id: string; runs: number; succeeded: number; failed: number }> = {}

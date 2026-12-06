@@ -127,6 +127,7 @@ fn main() -> anyhow::Result<()> {
             commands::lab::pipeline_snapshot,
             commands::lab::version_restore,
             commands::lab::version_rename,
+            commands::lab::audit_list,
             commands::lab::version_runs,
             commands::lab::task_version,
             commands::lab::pipeline_current_snapshot,

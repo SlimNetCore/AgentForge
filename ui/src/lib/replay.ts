@@ -107,6 +107,8 @@ export function describeEvent(e: ReplayEvent, agentName: (id: string) => string)
                       ? `pose une question : ${first}`
                       : s.kind === 'compaction'
                         ? 'résume son historique'
+                        : s.kind === 'guard'
+                          ? 'voit sa réponse nettoyée par un garde-fou'
                         : s.kind === 'schema'
                           ? 'doit corriger le format de sa réponse'
                         : s.kind === 'fallback'

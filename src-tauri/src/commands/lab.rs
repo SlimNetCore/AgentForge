@@ -104,6 +104,12 @@ pub async fn task_version(state: State<'_, AppState>, task_id: String) -> Comman
     Ok(state.db.task_version(&task_id).await?)
 }
 
+/// Journal d'audit : actions des agents (appels d'outils), les plus récentes d'abord.
+#[tauri::command]
+pub async fn audit_list(state: State<'_, AppState>, pipeline_id: Option<String>, limit: i64) -> CommandResult<Vec<forge_db::audit::AuditEntry>> {
+    Ok(state.db.list_audit(pipeline_id.as_deref(), limit).await?)
+}
+
 /// Restaure une version. L'état actuel est d'abord enregistré, donc la restauration est réversible.
 /// Renvoie les agents de la version qui n'existent plus (pipelines seulement).
 #[tauri::command]

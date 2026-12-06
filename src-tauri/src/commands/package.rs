@@ -63,7 +63,8 @@ struct Package {
     web: Option<Value>,
 }
 
-const PIPELINE_SETTINGS: [(&str, &str); 4] = [("params", "pipeline_params"), ("goal", "pipeline_goal"), ("mode", "pipeline_mode"), ("eval", "eval")];
+const PIPELINE_SETTINGS: [(&str, &str); 5] =
+    [("params", "pipeline_params"), ("goal", "pipeline_goal"), ("mode", "pipeline_mode"), ("eval", "eval"), ("guardrails", "guardrails")];
 
 fn items(v: Option<Value>, field: &str) -> Vec<Value> {
     v.and_then(|v| v.get(field).and_then(Value::as_array).cloned()).unwrap_or_default()

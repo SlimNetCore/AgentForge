@@ -395,6 +395,11 @@ impl LlmAgentExecutor {
         if let Ok(Some(allowed)) = self.db.agent_tools(&agent.id).await {
             tools = tools.restricted_to(&allowed);
         }
+        // Garde-fous du pipeline : outils interdits retirés ; les autres seront audités (et masqués si demandé).
+        let (guard, guard_pipeline) = crate::guard::Guardrails::load(&self.db, &req.task_id).await;
+        let guard = std::sync::Arc::new(guard);
+        tools = tools.without(&guard.blocked_tools);
+        let audited: Vec<String> = tools.specs().into_iter().map(|s| s.name).collect();
         // Assistant de la plateforme : il peut construire des pipelines (agents, skills, liens, réglages).
         if agent.id == crate::builder_tools::ASSISTANT_ID {
             let known = tools.specs().into_iter().map(|s| s.name).collect();
@@ -438,13 +443,24 @@ impl LlmAgentExecutor {
                     tools.register(std::sync::Arc::new(AskTool { gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
                     extra_prompt.push_str(ASK_PROMPT);
                 }
-                for name in &opts.confirm_tools {
-                    if let Some(inner) = tools.get(name).cloned() {
-                        tools.register(std::sync::Arc::new(ConfirmTool { inner, gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
-                    }
-                }
+                // Accord humain : outils choisis sur l'agent, plus ceux imposés par les garde-fous du pipeline.
+                let mut confirm = opts.confirm_tools.clone();
+                confirm.extend(guard.confirm_tools.iter().filter(|t| !opts.confirm_tools.contains(t)).cloned());
+                tools.wrap(&confirm, |inner| std::sync::Arc::new(ConfirmTool { inner, gate: gate.clone(), task_id: req.task_id.clone(), agent_id: agent.id.clone() }));
             }
         }
+        // Journal d'audit et masquage : en dernier, pour voir aussi les refus d'un humain.
+        tools.wrap(&audited, |inner| {
+            std::sync::Arc::new(crate::guard::GuardTool {
+                inner,
+                guard: guard.clone(),
+                db: self.db.clone(),
+                task_id: req.task_id.clone(),
+                pipeline_id: guard_pipeline.clone(),
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+            })
+        });
         let mut memory_block = String::new();
         if !notes.is_empty() {
             memory_block.push_str("\n\n# Mémoire\nFaits que tu as retenus lors d'exécutions précédentes :\n");
@@ -608,7 +624,11 @@ impl LlmAgentExecutor {
 
         // Auto-apprentissage en arrière-plan : c'est un appel au modèle de plus, qui ne doit ni retarder la fin
         // de l'agent (passage au vert, agent suivant) ni faire échouer la tâche.
-        let final_answer = outcome.final_answer.clone();
+        // La réponse transmise aux agents suivants ne porte ni secret ni donnée personnelle si le pipeline le demande.
+        let (final_answer, masked) = guard.redact(&outcome.final_answer);
+        if masked > 0 {
+            self.note_step(&req.task_id, agent, "guard", &format!("{masked} secret(s) ou donnée(s) personnelle(s) masqué(s) dans la réponse de l'agent."), false).await;
+        }
         let (this, agent, task_id, input) = (self.clone(), agent.clone(), req.task_id.clone(), req.input.clone());
         tokio::spawn(async move {
             let learner = SkillLearner { llm: llm.as_ref(), model: agent.model.clone() };

@@ -1,6 +1,7 @@
 //! Persistance SQLite : connexion, migrations et repositories.
 
 pub mod agents;
+pub mod audit;
 pub mod error;
 pub mod knowledge;
 pub mod messages;

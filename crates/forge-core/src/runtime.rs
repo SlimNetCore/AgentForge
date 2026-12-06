@@ -39,6 +39,21 @@ impl ToolRegistry {
         Self { tools }
     }
 
+    /// Retire des outils du registre (outils interdits par un garde-fou).
+    pub fn without(mut self, blocked: &[String]) -> Self {
+        self.tools.retain(|n, _| !blocked.contains(n));
+        self
+    }
+
+    /// Remplace chaque outil nommé par sa version enveloppée (confirmation, audit…).
+    pub fn wrap(&mut self, names: &[String], f: impl Fn(Arc<dyn Tool>) -> Arc<dyn Tool>) {
+        for name in names {
+            if let Some(inner) = self.tools.get(name).cloned() {
+                self.tools.insert(name.clone(), f(inner));
+            }
+        }
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         let mut specs: Vec<_> = self.tools.values().map(|t| t.spec()).collect();
         specs.sort_by(|a, b| a.name.cmp(&b.name));
