@@ -11,5 +11,8 @@ build-dir = "book"
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "navy"
-git-repository-url = "https://github.com/"
+git-repository-url = "https://github.com/SlimNetCore/AgentForge"
+edit-url-template = "https://github.com/SlimNetCore/AgentForge/edit/main/docs/{path}"
+additional-css = ["theme/af.css"]
+additional-js = ["theme/af.js"]
 no-section-label = false

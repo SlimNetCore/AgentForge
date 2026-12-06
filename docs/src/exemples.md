@@ -32,7 +32,7 @@ Des idées de pipelines, du plus simple au plus riche. Pour chacun, vous pouvez 
 
 | Exemple | Description |
 |---|---|
-| **Ticket → merge request** | Voir le [tutoriel 7](tutoriels/07-equipe-complexe.md) |
+| **Ticket → merge request** | Voir le [tutoriel 10](tutoriels/10-equipe-complexe.md) |
 | **Veille et publication** | Collecteurs parallèles (web, flux, MCP) → Analyste → Rédacteur ↔ Relecteur → Traducteur → Approbation → Publication |
 | **Migration de code** | Cartographe → Map (un module par exécution) → Développeur ↔ Testeur (Boucle) → Revue → Rapport de migration |
 

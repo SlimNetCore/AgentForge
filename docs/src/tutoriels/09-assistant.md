@@ -1,8 +1,15 @@
-# 6. Construire avec l'Assistant
+# 9. Construire avec l'Assistant
 
 **Objectif** : obtenir un pipeline complet en le décrivant, sans rien dessiner. **Durée** : 5 minutes.
 
 ## Étapes
+
+<div class="af-fig">
+
+![L'Assistant et ses modèles de départ](../images/assistant.png)
+
+*Pas d'idée ? Cliquez un modèle de départ : il remplit la zone de saisie, vous l'adaptez avant d'envoyer.*
+</div>
 
 1. Ouvrez **Assistant**. Choisissez un fournisseur et un modèle fiables pour l'usage d'outils.
 2. Envoyez :
@@ -31,3 +38,15 @@ L'Assistant répond aussi comme un assistant de développement :
 - Soyez **précis sur les liens** (qui relit qui, quand s'arrêter) : c'est ce qui fait la qualité de la structure.
 - Pour un travail ouvert, demandez un pipeline en **mode harnais**.
 - Vérifiez toujours le résultat dans le Studio avant un lancement coûteux.
+
+<div class="af-box exo">
+
+#### Exercice
+
+<label><input type="checkbox" data-af="t9-a"> Demandez à l'Assistant de construire le pipeline du tutoriel 2 (Analyste → Rédacteur) en une seule phrase.</label>
+<label><input type="checkbox" data-af="t9-b"> Choisissez le mode **Plan seulement** pour voir ce qu'il proposerait sans rien créer.</label>
+</div>
+
+<div class="af-done" data-tuto="t9"></div>
+
+Suite : [10. Une équipe complète](10-equipe-complexe.md).

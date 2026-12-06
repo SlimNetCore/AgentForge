@@ -1,4 +1,4 @@
-# 4. Boucler jusqu'à une condition
+# 7. Boucler jusqu'à une condition
 
 **Objectif** : un développeur écrit du code, un testeur le vérifie, on recommence **jusqu'à ce que les tests passent**. **Durée** : 15 minutes.
 
@@ -41,3 +41,15 @@ Si la limite de 5 est atteinte sans `TESTS OK`, le pipeline **continue avec le d
 ## Variante : boucle de rédaction
 
 Même schéma pour « traducteur ↔ vérificateur de glossaire » (arrêt : `GLOSSAIRE OK`), « générateur de SQL ↔ exécution sur base de test » (arrêt : `REQUETE OK`), etc.
+
+<div class="af-box exo">
+
+#### Exercice
+
+<label><input type="checkbox" data-af="t7-a"> Réalisez une boucle « Rédacteur de JSON ↔ Vérificateur » avec la condition d'arrêt `JSON VALIDE`.</label>
+<label><input type="checkbox" data-af="t7-b"> Comparez avec une **Revue** : quelle différence en cas de dépassement de la limite de tours ?</label>
+</div>
+
+<div class="af-done" data-tuto="t7"></div>
+
+Suite : [8. Un dialogue entre deux agents](08-dialogue.md).

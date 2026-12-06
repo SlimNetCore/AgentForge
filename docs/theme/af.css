@@ -1,0 +1,34 @@
+/* Éléments interactifs de la documentation AgentForge */
+.content main img { max-width: 100%; height: auto; border: 1px solid var(--quote-border); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.08); cursor: zoom-in; }
+.content main img.af-small { max-width: 380px; }
+.af-fig { margin: 1.2em 0; text-align: center; }
+.af-fig em { display: block; font-size: .9em; opacity: .75; margin-top: .4em; }
+.af-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.82); display: flex; align-items: center; justify-content: center; z-index: 9999; cursor: zoom-out; padding: 2vw; }
+.af-lightbox img { max-width: 96vw; max-height: 94vh; border-radius: 8px; box-shadow: none; cursor: zoom-out; background: #fff; }
+
+.af-box { border: 1px solid var(--quote-border); border-left: 5px solid #2563eb; background: var(--quote-bg); border-radius: 6px; padding: .8em 1.1em; margin: 1.2em 0; }
+.af-box.exo { border-left-color: #16a34a; }
+.af-box.astuce { border-left-color: #d97706; }
+.af-box h4 { margin: 0 0 .5em; font-size: 1em; }
+.af-box label { display: block; margin: .35em 0; cursor: pointer; }
+.af-box label input { margin-right: .5em; }
+.af-box label.fait { text-decoration: line-through; opacity: .6; }
+.af-box details { margin-top: .6em; }
+.af-box summary { cursor: pointer; font-weight: 600; }
+
+.af-done { display: flex; align-items: center; gap: .8em; margin: 2em 0 1em; padding: .8em 1em; border: 1px dashed var(--quote-border); border-radius: 6px; }
+.af-done button, .af-chooser button { font: inherit; border: 1px solid var(--quote-border); background: var(--bg); color: var(--fg); border-radius: 6px; padding: .35em .9em; cursor: pointer; }
+.af-done button.ok { background: #16a34a; color: #fff; border-color: #16a34a; }
+.af-chooser { border: 1px solid var(--quote-border); border-radius: 8px; padding: 1em 1.2em; margin: 1.2em 0; background: var(--quote-bg); }
+.af-chooser .q { font-weight: 600; margin-bottom: .6em; }
+.af-chooser .opts { display: flex; flex-wrap: wrap; gap: .5em; }
+.af-chooser .res { font-size: 1.05em; }
+.af-chooser .res b { color: #2563eb; }
+.af-progress { height: 14px; border-radius: 7px; background: var(--quote-border); overflow: hidden; margin: .6em 0; }
+.af-progress span { display: block; height: 100%; background: #16a34a; width: 0; transition: width .4s; }
+.af-parcours { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .8em; margin: 1em 0; }
+.af-parcours a { display: block; border: 1px solid var(--quote-border); border-radius: 8px; padding: .7em .9em; text-decoration: none; color: var(--fg); background: var(--quote-bg); }
+.af-parcours a b { display: block; }
+.af-parcours a small { opacity: .75; }
+.af-parcours a.fini { border-color: #16a34a; }
+.af-parcours a.fini b::after { content: " ✓"; color: #16a34a; }

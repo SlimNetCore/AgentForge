@@ -18,7 +18,7 @@
 
 ## Comment lire ce guide
 
-- Nouveau ? Lisez [Installation](installation.md) puis [Les concepts](concepts.md), puis suivez les **tutoriels dans l'ordre** : on part d'un seul agent et on termine avec une équipe qui traite une tâche très complexe.
+- Nouveau ? Lisez [Installation](installation.md) puis [Les concepts](concepts.md), puis suivez le [parcours d’apprentissage](parcours.md) (**dix tutoriels dans l’ordre**) : on part d'un seul agent et on termine avec une équipe qui traite une tâche très complexe.
 - Vous cherchez une option précise ? Allez à l'[Aide-mémoire](reference.md).
 - Un problème ? Voir le [Dépannage](depannage.md).
 

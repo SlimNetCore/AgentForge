@@ -1,4 +1,4 @@
-# 5. Un dialogue entre deux agents
+# 8. Un dialogue entre deux agents
 
 **Objectif** : deux agents aux points de vue opposés échangent pour converger vers une décision. **Durée** : 10 minutes.
 
@@ -41,3 +41,15 @@ Tu lis un échange et tu produis une note de décision : contexte, options, déc
 | Qui parle | A produit, B évalue | A et B s'écrivent à égalité |
 | Sortie | Dernière production de A | Toute la conversation |
 | Arrêt | Mot-clé dans la réponse de B | Mot-clé dans n'importe quelle réponse, ou limite |
+
+<div class="af-box exo">
+
+#### Exercice
+
+<label><input type="checkbox" data-af="t8-a"> Faites débattre un **Optimiste** et un **Sceptique** sur un projet, avec l'arrêt `ACCORD`.</label>
+<label><input type="checkbox" data-af="t8-b"> Ouvrez l'onglet **Échanges** du Studio et relisez la conversation tour à tour.</label>
+</div>
+
+<div class="af-done" data-tuto="t8"></div>
+
+Suite : [9. Construire avec l'Assistant](09-assistant.md).
