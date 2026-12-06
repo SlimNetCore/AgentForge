@@ -191,6 +191,8 @@ commands! {
     Read state tasks::approvals_pending();
     Run state tasks::approval_decide(task_id: String, from_agent_id: String, approve: bool, edited: Option<String>, feedback: Option<String>);
     Edit state agents::agent_move(id: String, pos_x: f64, pos_y: f64);
+    Admin state access::pipeline_access_get(pipeline_id: String);
+    Admin state access::pipeline_access_set(pipeline_id: String, subjects: Vec<forge_db::access::Subject>);
     Admin state members::invitation_create(role: String, hours: Option<i64>);
     Admin state members::invitation_list();
     Admin state members::invitation_revoke(id: String);

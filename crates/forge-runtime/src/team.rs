@@ -401,6 +401,8 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
         peers["you"] = json!(me.1);
         peers
     };
+    // Ce que ce membre a le droit de voir : un pipeline réservé à d'autres ne lui envoie aucun événement.
+    let mut viewer = crate::commands::access::Viewer::new(&caller);
     let mut recheck = tokio::time::interval(SESSION_RECHECK);
     recheck.tick().await;
     let mut beat = tokio::time::interval(PING_EVERY);
@@ -411,6 +413,7 @@ async fn live_loop(mut socket: WebSocket, s: ServerState) {
         tokio::select! {
             event = bus.recv() => match event {
                 Ok(e) => {
+                    if !viewer.sees(&s.runtime, &e).await { continue }
                     let Ok(e) = serde_json::to_value(&e) else { continue };
                     if socket.send(text(&json!({ "t": "event", "e": e }))).await.is_err() { break }
                 }
@@ -906,5 +909,84 @@ mod tests {
         }
         assert!(statuses.contains(&404) && statuses.contains(&429), "{statuses:?}");
         assert_eq!(http.get(format!("{base}/api/team/invitation/jeton-1")).send().await.unwrap().status(), 429, "la consultation partage le plafond de l'adresse");
+    }
+
+    /// Un espace avec un pipeline « Secret » réservé à Sara, un pipeline « Ouvert », une exécution de chacun.
+    /// Renvoie (jeton de l'administratrice, jeton de Sara, jeton de Bob, exécution secrète, exécution ouverte, pipeline secret).
+    async fn restricted_world(base: &str, rt: &Runtime) -> (String, String, String, String, String, String) {
+        use forge_core::models::{Task, TaskStatus};
+        let http = reqwest::Client::new();
+        let admin = installed(base).await;
+        let sara = member_token(base, rt, "sara2@exemple.dz", "Sara2", "editor").await;
+        let bob = member_token(base, rt, "bob@exemple.dz", "Bob", "editor").await;
+        let make = |name: &'static str| {
+            let (http, admin) = (&http, &admin);
+            async move {
+                let made: Value = http.post(format!("{base}/api/rpc/pipeline_create")).bearer_auth(admin).json(&json!({ "name": name, "description": "", "trigger": null })).send().await.unwrap().json().await.unwrap();
+                made["id"].as_str().unwrap().to_owned()
+            }
+        };
+        let (secret, open) = (make("Secret").await, make("Ouvert").await);
+        let sara_id = rt.db.user_by_email("sara2@exemple.dz").await.unwrap().unwrap().0.id;
+        let set = http.post(format!("{base}/api/rpc/pipeline_access_set")).bearer_auth(&admin).json(&json!({ "pipelineId": secret, "subjects": [{ "type": "user", "id": sara_id }] })).send().await.unwrap();
+        assert_eq!(set.status(), 200);
+        let task = |p: &str| {
+            let t = Task { id: String::new(), pipeline_id: Some(p.into()), agent_id: None, title: "t".into(), external_ref: None, status: TaskStatus::Succeeded, input: json!({}), output: None, error: None, created_at: chrono::Utc::now(), finished_at: None };
+            let db = rt.db.clone();
+            async move { db.create_task(&t).await.unwrap().id }
+        };
+        let (secret_task, open_task) = (task(&secret).await, task(&open).await);
+        (admin, sara, bob, secret_task, open_task, secret)
+    }
+
+    #[tokio::test]
+    async fn the_ws_stream_skips_restricted_events() {
+        use forge_core::models::TaskStatus;
+        use forge_orchestrator::events::BusEvent;
+        let (base, rt, _dir) = start(None).await;
+        let (_admin, sara, bob, secret_task, open_task, _secret) = restricted_world(&base, &rt).await;
+        let (mut s, mut b) = (open(&base, &sara).await, open(&base, &bob).await);
+        next_where(&mut s, &["ready"], |_| true).await;
+        next_where(&mut b, &["ready"], |_| true).await;
+        // D'abord l'événement du pipeline réservé, puis celui du pipeline ouvert : Bob ne reçoit que le second.
+        rt.bus.publish(BusEvent::TaskFinished { task_id: secret_task.clone(), status: TaskStatus::Succeeded });
+        rt.bus.publish(BusEvent::TaskFinished { task_id: open_task.clone(), status: TaskStatus::Succeeded });
+        let first_for_bob = next_where(&mut b, &["event"], |v| v["e"]["type"] == "task_finished").await;
+        assert_eq!(first_for_bob["e"]["task_id"], open_task.as_str(), "Bob ne doit jamais voir l'événement du pipeline réservé");
+        let first_for_sara = next_where(&mut s, &["event"], |v| v["e"]["type"] == "task_finished").await;
+        assert_eq!(first_for_sara["e"]["task_id"], secret_task.as_str());
+    }
+
+    #[tokio::test]
+    async fn rest_task_routes_follow_the_restriction() {
+        let (base, rt, _dir) = start(None).await;
+        let (admin, sara, bob, secret_task, open_task, secret) = restricted_world(&base, &rt).await;
+        let http = reqwest::Client::new();
+        let get = |path: String, token: String| {
+            let http = http.clone();
+            let url = format!("{base}{path}");
+            async move { http.get(url).bearer_auth(token).send().await.unwrap() }
+        };
+        let ids = |v: Value| v.as_array().unwrap().iter().filter_map(|x| x["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+        let bobs = ids(get("/api/tasks".into(), bob.clone()).await.json().await.unwrap());
+        assert!(bobs.contains(&open_task) && !bobs.contains(&secret_task), "{bobs:?}");
+        for token in [&sara, &admin] {
+            assert!(ids(get("/api/tasks".into(), token.clone()).await.json().await.unwrap()).contains(&secret_task));
+        }
+        assert_eq!(get(format!("/api/tasks/{secret_task}"), bob.clone()).await.status(), 404);
+        assert_eq!(get(format!("/api/tasks/{secret_task}/steps"), bob.clone()).await.status(), 404);
+        assert_eq!(get(format!("/api/tasks/{open_task}"), bob.clone()).await.status(), 200);
+        assert_eq!(get(format!("/api/tasks/{secret_task}"), sara.clone()).await.status(), 200);
+        let post = |path: String, token: String| {
+            let http = http.clone();
+            let url = format!("{base}{path}");
+            async move { http.post(url).bearer_auth(token).json(&json!({ "input": "x", "approve": true })).send().await.unwrap() }
+        };
+        assert_eq!(post(format!("/api/tasks/{secret_task}/cancel"), bob.clone()).await.status(), 404);
+        assert_eq!(post(format!("/api/tasks/{secret_task}/resume"), bob.clone()).await.status(), 404);
+        assert_eq!(post(format!("/api/pipelines/{secret}/runs"), bob.clone()).await.status(), 404);
+        let pipelines = get("/api/pipelines".into(), bob.clone()).await.json::<Value>().await.unwrap();
+        assert!(ids(pipelines).iter().all(|p| *p != secret));
+        assert_eq!(post(format!("/api/approvals/{secret_task}/a1"), bob.clone()).await.status(), 404);
     }
 }

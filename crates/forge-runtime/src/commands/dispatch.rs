@@ -214,6 +214,9 @@ pub async fn dispatch(rt: &Runtime, caller: &Caller, cmd: &str, args: Value, sin
     let task_arg = if run_action && cmd != "pipeline_run" { args.get("taskId").and_then(Value::as_str).map(str::to_owned) } else { None };
     let pipeline_arg = if cmd == "pipeline_run" { args.get("pipelineId").and_then(Value::as_str).map(str::to_owned) } else { None };
     let mut result = execute(rt, caller, cmd, args, sink).await?;
+    if caller.team {
+        super::access::filter_result(rt, caller, cmd, &mut result).await?;
+    }
     // La liste des tâches ne montre pas les conversations des collègues.
     if caller.team && cmd == "task_list" && let Some(items) = result.as_array_mut() {
         let hidden = rt.db.assistant_foreign_tasks(&caller.user_id.clone().unwrap_or_default()).await?;
@@ -244,6 +247,8 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
     }
     if caller.team {
         team_rules(rt, caller, cmd, &mut args).await?;
+        // Un pipeline réservé à d'autres est « introuvable », comme s'il n'existait pas.
+        super::access::guard(rt, caller, cmd, &args).await?;
     } else if TEAM_ONLY.contains(&cmd) {
         return Err(CommandError::Unavailable("la gestion des membres n'existe que sur un espace d'équipe".into()));
     }
@@ -266,6 +271,16 @@ async fn execute(rt: &Runtime, caller: &Caller, cmd: &str, mut args: Value, sink
             }
             let a: Args = parse(cmd, args)?;
             out(super::agents::agent_update_checked(rt, a.agent).await?)
+        }
+        "activity_list" if caller.team => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                limit: Option<i64>,
+                before: Option<String>,
+            }
+            let a: Args = parse(cmd, args)?;
+            out(super::access::activity_page(rt, caller, a.limit, a.before).await?)
         }
         "pipeline_update" if caller.team => {
             #[derive(serde::Deserialize)]

@@ -104,8 +104,22 @@ async fn health(State(s): State<ServerState>) -> Json<Value> {
     Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION"), "agents": agents, "pipelines": pipelines }))
 }
 
-async fn pipelines(State(s): State<ServerState>) -> ApiResult<Vec<Pipeline>> {
-    Ok(Json(s.runtime.db.list_pipelines().await?))
+/// Qui appelle : un membre connecté (ses accès comptent), ou la clé d'API / l'application locale (tout est visible).
+async fn caller_of(s: &ServerState, headers: &axum::http::HeaderMap) -> Option<crate::commands::Caller> {
+    crate::team::authenticate(s, crate::team::bearer(headers)).await.ok()
+}
+
+/// Les pipelines que l'appelant ne voit pas (réservés à d'autres membres).
+async fn hidden_for(s: &ServerState, headers: &axum::http::HeaderMap) -> Result<std::collections::HashSet<String>, ApiError> {
+    let Some(caller) = caller_of(s, headers).await else { return Ok(Default::default()) };
+    crate::commands::access::hidden(&s.runtime, &caller).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn pipelines(State(s): State<ServerState>, headers: axum::http::HeaderMap) -> ApiResult<Vec<Pipeline>> {
+    let hidden = hidden_for(&s, &headers).await?;
+    let mut list = s.runtime.db.list_pipelines().await?;
+    list.retain(|p| !hidden.contains(&p.id));
+    Ok(Json(list))
 }
 
 /// Pipeline désigné par son identifiant ou, à défaut, par son nom.
@@ -131,8 +145,12 @@ struct RunBody {
 }
 
 /// Lance un pipeline. Par défaut la réponse (202) est immédiate : suivez l'exécution avec `GET /api/tasks/{id}`.
-async fn run(State(s): State<ServerState>, UrlPath(key): UrlPath<String>, Json(body): Json<RunBody>) -> Result<Response, ApiError> {
+async fn run(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath(key): UrlPath<String>, Json(body): Json<RunBody>) -> Result<Response, ApiError> {
     let pipeline = find_pipeline(&s, &key).await?;
+    // Un pipeline réservé à d'autres est « inconnu », comme s'il n'existait pas.
+    if hidden_for(&s, &headers).await?.contains(&pipeline.id) {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("pipeline inconnu : {key}")));
+    }
     let title = body.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map_or_else(|| format!("API · {}", pipeline.name), str::to_owned);
     let orch = s.runtime.orchestrator.clone();
     let task = orch.create_task(&pipeline.id, &title, None, &body.input).await?;
@@ -167,11 +185,23 @@ async fn viewer(s: &ServerState, headers: &axum::http::HeaderMap) -> String {
 
 /// Une tâche d'une conversation de l'Assistant ne se lit (ou ne se pilote) que selon le droit de sa conversation.
 async fn task_access(s: &ServerState, headers: &axum::http::HeaderMap, id: &str, write: bool) -> Result<(), ApiError> {
+    task_visible(s, headers, id).await?;
     crate::commands::lab::ensure_task_access(&s.runtime, &viewer(s, headers).await, id, write).await.map_err(|e| ApiError(StatusCode::FORBIDDEN, e.to_string()))
+}
+
+/// L'exécution d'un pipeline réservé à d'autres est « introuvable » pour l'appelant.
+async fn task_visible(s: &ServerState, headers: &axum::http::HeaderMap, id: &str) -> Result<(), ApiError> {
+    let hidden = hidden_for(s, headers).await?;
+    if !hidden.is_empty() && s.runtime.db.pipeline_of(forge_db::access::PipelineChild::Task, id).await?.is_some_and(|p| hidden.contains(&p)) {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("task not found: {id}")));
+    }
+    Ok(())
 }
 
 async fn tasks(State(s): State<ServerState>, headers: axum::http::HeaderMap, Query(q): Query<ListQuery>) -> ApiResult<Vec<Task>> {
     let mut list = s.runtime.db.list_tasks(q.limit.unwrap_or(50).clamp(1, 500)).await?;
+    let hidden_pipelines = hidden_for(&s, &headers).await?;
+    list.retain(|t| !t.pipeline_id.as_ref().is_some_and(|p| hidden_pipelines.contains(p)));
     let hidden = s.runtime.db.assistant_foreign_tasks(&viewer(&s, &headers).await).await?;
     list.retain(|t| !hidden.contains(&t.id));
     Ok(Json(list))
@@ -219,8 +249,30 @@ async fn resume(State(s): State<ServerState>, headers: axum::http::HeaderMap, Ur
 }
 
 /// Ce qui attend une personne : validations de liens et questions (ou demandes d'accord) des agents.
-async fn approvals(State(s): State<ServerState>) -> Json<Value> {
-    Json(json!({ "validations": s.runtime.orchestrator.pending_approvals(), "questions": s.runtime.human.pending() }))
+async fn approvals(State(s): State<ServerState>, headers: axum::http::HeaderMap) -> ApiResult<Value> {
+    let hidden = hidden_for(&s, &headers).await?;
+    let (mut validations, mut questions) = (s.runtime.orchestrator.pending_approvals(), s.runtime.human.pending());
+    if !hidden.is_empty() {
+        let keep = |task: &str| {
+            let hidden = hidden.clone();
+            let db = s.runtime.db.clone();
+            let task = task.to_owned();
+            async move { !db.pipeline_of(forge_db::access::PipelineChild::Task, &task).await.ok().flatten().is_some_and(|p| hidden.contains(&p)) }
+        };
+        let mut ok = Vec::new();
+        for v in &validations {
+            ok.push(keep(&v.task_id).await);
+        }
+        let mut it = ok.into_iter();
+        validations.retain(|_| it.next().unwrap_or(true));
+        let mut ok = Vec::new();
+        for q in &questions {
+            ok.push(keep(&q.task_id).await);
+        }
+        let mut it = ok.into_iter();
+        questions.retain(|_| it.next().unwrap_or(true));
+    }
+    Ok(Json(json!({ "validations": validations, "questions": questions })))
 }
 
 #[derive(Deserialize)]
@@ -232,7 +284,8 @@ struct DecideBody {
     feedback: Option<String>,
 }
 
-async fn decide(State(s): State<ServerState>, UrlPath((task_id, from_agent_id)): UrlPath<(String, String)>, Json(body): Json<DecideBody>) -> ApiResult<Value> {
+async fn decide(State(s): State<ServerState>, headers: axum::http::HeaderMap, UrlPath((task_id, from_agent_id)): UrlPath<(String, String)>, Json(body): Json<DecideBody>) -> ApiResult<Value> {
+    task_visible(&s, &headers, &task_id).await?;
     let decision = if body.approve { HumanDecision::Approve { edited: body.edited } } else { HumanDecision::Reject { feedback: body.feedback.unwrap_or_default() } };
     if s.runtime.orchestrator.decide(&task_id, &from_agent_id, decision) {
         Ok(Json(json!({ "decided": true })))
@@ -252,6 +305,9 @@ async fn answer(State(s): State<ServerState>, headers: axum::http::HeaderMap, Ur
         Ok(caller) => caller.user_id.unwrap_or_default(),
         Err(_) => String::new(),
     };
+    if let Some(task) = s.runtime.human.pending().into_iter().find(|r| r.id == id).map(|r| r.task_id) {
+        task_visible(&s, &headers, &task).await?;
+    }
     crate::commands::lab::ensure_may_answer(&s.runtime, &user_id, &id).await.map_err(|e| ApiError(StatusCode::FORBIDDEN, e.to_string()))?;
     if s.runtime.human.answer(&id, body.answer) {
         Ok(Json(json!({ "answered": true })))

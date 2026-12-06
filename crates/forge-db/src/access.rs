@@ -34,6 +34,15 @@ pub enum Subject {
     Group(String),
 }
 
+/// Objets qui n'existent que dans un pipeline.
+#[derive(Debug, Clone, Copy)]
+pub enum PipelineChild {
+    Task,
+    Edge,
+    Memory,
+    Version,
+}
+
 fn invitation(r: &SqliteRow) -> DbResult<Invitation> {
     Ok(Invitation { id: r.try_get("id")?, role: r.try_get("role")?, created_by: r.try_get("created_by")?, created_at: r.try_get("created_at")?, expires_at: r.try_get("expires_at")?, used_at: r.try_get("used_at")?, revoked_at: r.try_get("revoked_at")? })
 }
@@ -178,6 +187,18 @@ impl Db {
     /// Les pipelines que des lignes restreignent (pour filtrer des listes sans une requête par pipeline).
     pub async fn restricted_pipelines(&self) -> DbResult<Vec<String>> {
         Ok(sqlx::query_scalar("SELECT DISTINCT pipeline_id FROM pipeline_access").fetch_all(self.pool()).await?)
+    }
+
+    /// Pipeline auquel appartient l'objet, pour décider d'un accès depuis l'identifiant d'un objet qui en dépend.
+    /// `None` : objet inconnu ou sans pipeline.
+    pub async fn pipeline_of(&self, kind: PipelineChild, id: &str) -> DbResult<Option<String>> {
+        let sql = match kind {
+            PipelineChild::Task => "SELECT pipeline_id FROM tasks WHERE id = ?",
+            PipelineChild::Edge => "SELECT pipeline_id FROM pipeline_edges WHERE id = ?",
+            PipelineChild::Memory => "SELECT pipeline_id FROM pipeline_memories WHERE id = ?",
+            PipelineChild::Version => "SELECT entity_id FROM versions WHERE id = ? AND entity_type = 'pipeline'",
+        };
+        Ok(sqlx::query_scalar::<_, Option<String>>(sql).bind(id).fetch_optional(self.pool()).await?.flatten())
     }
 
     /// Aucune ligne : vrai. Sinon, l'utilisateur est listé, ou membre d'un groupe listé.
