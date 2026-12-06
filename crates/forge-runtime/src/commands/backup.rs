@@ -3,10 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::State;
 
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 const PENDING: &str = "restauration-en-attente.db";
 
@@ -41,14 +40,12 @@ async fn list(data_dir: &Path) -> Vec<BackupInfo> {
     out
 }
 
-#[tauri::command]
-pub async fn backup_list(state: State<'_, AppState>) -> CommandResult<Vec<BackupInfo>> {
+pub async fn backup_list(state: &Runtime) -> CommandResult<Vec<BackupInfo>> {
     Ok(list(&state.data_dir).await)
 }
 
 /// Copie immédiate de la base dans `sauvegardes/` (en plus de celle du démarrage).
-#[tauri::command]
-pub async fn backup_now(state: State<'_, AppState>) -> CommandResult<String> {
+pub async fn backup_now(state: &Runtime) -> CommandResult<String> {
     let dir = backups_dir(&state.data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| CommandError::Invalid(e.to_string()))?;
     let dest = dir.join(format!("manuelle-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S")));
@@ -58,8 +55,7 @@ pub async fn backup_now(state: State<'_, AppState>) -> CommandResult<String> {
 
 /// Prépare la restauration d'une sauvegarde : elle est appliquée au prochain démarrage, avant l'ouverture de
 /// la base, et la base actuelle est mise de côté (jamais supprimée).
-#[tauri::command]
-pub async fn backup_restore(state: State<'_, AppState>, file: String) -> CommandResult<()> {
+pub async fn backup_restore(state: &Runtime, file: String) -> CommandResult<()> {
     let src = PathBuf::from(&file);
     let dir = backups_dir(&state.data_dir);
     let inside = src.canonicalize().ok().zip(dir.canonicalize().ok()).is_some_and(|(s, d)| s.starts_with(d));
@@ -127,8 +123,7 @@ fn disk_free_mb(_path: &Path) -> Option<u64> {
 }
 
 /// État utile aux alertes : espace disque libre, contenu de la base, sauvegarde à proposer.
-#[tauri::command]
-pub async fn system_status(state: State<'_, AppState>) -> CommandResult<SystemStatus> {
+pub async fn system_status(state: &Runtime) -> CommandResult<SystemStatus> {
     let (agents, pipelines) = state.db.content_counts().await?;
     let best_backup = if agents + pipelines == 0 { list(&state.data_dir).await.into_iter().find(|b| b.agents + b.pipelines > 0) } else { None };
     Ok(SystemStatus {

@@ -1,6 +1,6 @@
-// Appels IPC typés vers le backend Tauri. Les noms d'arguments sont en camelCase
+// Appels typés vers le moteur (application de bureau ou serveur d'équipe, voir `transport.ts`). Les noms d'arguments sont en camelCase
 // (conversion automatique vers les paramètres snake_case des commandes Rust).
-import { Channel, invoke } from '@tauri-apps/api/core'
+import { call as invoke, stream } from './transport'
 
 import type {
   Agent,
@@ -276,9 +276,7 @@ export const api = {
   kbUpdate: (p: { kbId: string; name: string; source: KbSource; embeddingSpec: string }) => invoke<KnowledgeBase>('kb_update', p),
   /** Indexe la base ; `onProgress` reçoit l'avancement (fichiers traités, débit). */
   kbIndex: (kbId: string, onProgress?: (p: IndexProgress) => void) => {
-    const channel = new Channel<IndexProgress>()
-    channel.onmessage = (p) => onProgress?.(p)
-    return invoke<IndexReport>('kb_index', { kbId, onProgress: channel })
+    return stream<IndexReport, IndexProgress>('kb_index', { kbId }, (p) => onProgress?.(p))
   },
   kbIndexCancel: (kbId: string) => invoke<void>('kb_index_cancel', { kbId }),
   /** Par base : [fichiers, extraits] indexés. */
@@ -290,9 +288,7 @@ export const api = {
   kbAgentsSet: (kbId: string, agentIds: string[]) => invoke<void>('kb_agents_set', { kbId, agentIds }),
   /** Streame les événements sur `onEvent` ; renvoie la réponse complète. */
   chatSend: (agentId: string, history: HistoryMessage[], question: string, onEvent: (e: ChatEvent) => void, files: string[] = [], wide = false) => {
-    const channel = new Channel<ChatEvent>()
-    channel.onmessage = onEvent
-    return invoke<string>('chat_send', { agentId, history, question, files, wide, onEvent: channel })
+    return stream<string, ChatEvent>('chat_send', { agentId, history, question, files, wide }, onEvent)
   },
   /** Fichiers indexés interrogeables par l'agent (filtre du chat). */
   chatFiles: (agentId: string) => invoke<string[]>('chat_files', { agentId }),

@@ -1,8 +1,8 @@
-import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 
 import { api } from '@/lib/api'
 import { notify } from '@/lib/notify'
+import { subscribe } from '@/lib/transport'
 import { useAppStore } from '@/stores/app'
 import { useInbox } from '@/stores/inbox'
 import { useReplayStore } from '@/stores/replay'
@@ -203,8 +203,7 @@ async function announce(taskId: string, agentId: string, source: 'human' | 'appr
 /** Abonne le store aux événements `forge:event` du backend (appelé une fois au démarrage). */
 export function startLiveListener(): Promise<() => void> {
   void hydrateLive().catch(() => undefined)
-  return listen<BusEvent>('forge:event', (ev) => {
-    const e = ev.payload
+  return subscribe((e) => {
     useLiveStore.getState().handle(e)
     const openMonitor = { label: 'Ouvrir le suivi', run: () => useAppStore.getState().setView('monitor') }
     if (e.type === 'task_finished') {

@@ -1,10 +1,9 @@
 use forge_core::models::{EdgeKind, Pipeline, PipelineEdge, Task};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
 
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 /// Pipeline avec ses nœuds (agents) et ses arêtes, pour le canevas.
 #[derive(Debug, Serialize)]
@@ -14,13 +13,11 @@ pub struct PipelineDetail {
     pub edges: Vec<PipelineEdge>,
 }
 
-#[tauri::command]
-pub async fn pipeline_list(state: State<'_, AppState>) -> CommandResult<Vec<Pipeline>> {
+pub async fn pipeline_list(state: &Runtime) -> CommandResult<Vec<Pipeline>> {
     Ok(state.db.list_pipelines().await?)
 }
 
-#[tauri::command]
-pub async fn pipeline_detail(state: State<'_, AppState>, id: String) -> CommandResult<PipelineDetail> {
+pub async fn pipeline_detail(state: &Runtime, id: String) -> CommandResult<PipelineDetail> {
     Ok(PipelineDetail {
         pipeline: state.db.get_pipeline(&id).await?,
         agent_ids: state.db.list_pipeline_agents(&id).await?,
@@ -28,9 +25,8 @@ pub async fn pipeline_detail(state: State<'_, AppState>, id: String) -> CommandR
     })
 }
 
-#[tauri::command]
 pub async fn pipeline_create(
-    state: State<'_, AppState>,
+    state: &Runtime,
     name: String,
     description: String,
     trigger: Value,
@@ -39,33 +35,28 @@ pub async fn pipeline_create(
     Ok(state.db.create_pipeline(&p).await?)
 }
 
-#[tauri::command]
-pub async fn pipeline_update(state: State<'_, AppState>, pipeline: Pipeline) -> CommandResult<Pipeline> {
+pub async fn pipeline_update(state: &Runtime, pipeline: Pipeline) -> CommandResult<Pipeline> {
     Ok(state.db.update_pipeline(&pipeline).await?)
 }
 
-#[tauri::command]
-pub async fn pipeline_delete(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+pub async fn pipeline_delete(state: &Runtime, id: String) -> CommandResult<()> {
     Ok(state.db.delete_pipeline(&id).await?)
 }
 
-#[tauri::command]
-pub async fn pipeline_agent_add(state: State<'_, AppState>, pipeline_id: String, agent_id: String) -> CommandResult<()> {
+pub async fn pipeline_agent_add(state: &Runtime, pipeline_id: String, agent_id: String) -> CommandResult<()> {
     Ok(state.db.add_pipeline_agent(&pipeline_id, &agent_id).await?)
 }
 
-#[tauri::command]
 pub async fn pipeline_agent_remove(
-    state: State<'_, AppState>,
+    state: &Runtime,
     pipeline_id: String,
     agent_id: String,
 ) -> CommandResult<()> {
     Ok(state.db.remove_pipeline_agent(&pipeline_id, &agent_id).await?)
 }
 
-#[tauri::command]
 pub async fn edge_add(
-    state: State<'_, AppState>,
+    state: &Runtime,
     pipeline_id: String,
     from_agent_id: String,
     to_agent_id: String,
@@ -80,23 +71,21 @@ pub async fn edge_add(
     Ok(state.db.add_edge(&edge).await?)
 }
 
-#[tauri::command]
-pub async fn edge_delete(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+pub async fn edge_delete(state: &Runtime, id: String) -> CommandResult<()> {
     Ok(state.db.delete_edge(&id).await?)
 }
 
 /// Crée la tâche (renvoyée immédiatement) puis exécute le pipeline en arrière-plan ;
 /// la progression arrive via les événements `forge:event`.
-#[tauri::command]
 pub async fn pipeline_run(
-    state: State<'_, AppState>,
+    state: &Runtime,
     pipeline_id: String,
     title: String,
     input: String,
 ) -> CommandResult<Task> {
     let task = state.orchestrator.create_task(&pipeline_id, &title, None, &input).await?;
     let (orch, to_run) = (state.orchestrator.clone(), task.clone());
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         if let Err(e) = orch.execute_task(&to_run).await {
             tracing::error!(task = %to_run.id, error = %e, "task execution error");
         }
@@ -105,7 +94,7 @@ pub async fn pipeline_run(
 }
 
 /// Rassemble pipelines, agents, skills approuvés et arêtes pour l'export.
-async fn export_bundles(state: &AppState, pipeline_ids: &[String]) -> CommandResult<Vec<forge_skills::ExportPipeline>> {
+async fn export_bundles(state: &Runtime, pipeline_ids: &[String]) -> CommandResult<Vec<forge_skills::ExportPipeline>> {
     use forge_core::models::SkillStatus;
     let mut out = Vec::new();
     for pid in pipeline_ids {
@@ -128,19 +117,17 @@ async fn export_bundles(state: &AppState, pipeline_ids: &[String]) -> CommandRes
 }
 
 /// Aperçu des fichiers générés pour un outil cible (rien n'est écrit sur le disque).
-#[tauri::command]
 pub async fn pipeline_export_preview(
-    state: State<'_, AppState>,
+    state: &Runtime,
     pipeline_ids: Vec<String>,
     target: forge_skills::ExportTarget,
 ) -> CommandResult<Vec<forge_skills::ExportFile>> {
-    Ok(forge_skills::build_export(target, &export_bundles(&state, &pipeline_ids).await?))
+    Ok(forge_skills::build_export(target, &export_bundles(state, &pipeline_ids).await?))
 }
 
 /// Écrit les fichiers dans `dest` (racine du projet cible) ; renvoie les chemins créés.
-#[tauri::command]
 pub async fn pipeline_export(
-    state: State<'_, AppState>,
+    state: &Runtime,
     pipeline_ids: Vec<String>,
     target: forge_skills::ExportTarget,
     dest: String,
@@ -149,7 +136,7 @@ pub async fn pipeline_export(
     if dest.trim().is_empty() || !root.is_dir() {
         return Err(CommandError::Invalid(format!("le dossier de destination n'existe pas : {}", dest.trim())));
     }
-    let files = forge_skills::build_export(target, &export_bundles(&state, &pipeline_ids).await?);
+    let files = forge_skills::build_export(target, &export_bundles(state, &pipeline_ids).await?);
     let mut written = Vec::new();
     for f in files {
         // Chemins produits par `slug` : jamais de `..` ni de chemin absolu, mais on le vérifie.
@@ -181,8 +168,7 @@ pub struct ImportReport {
 /// Importe un dossier contenant déjà une organisation `.claude/`, `.github/` ou `.opencode/` :
 /// agents, skills et pipelines (déduits des commandes / prompts) sont créés dans AgentForge.
 /// Un agent ou un skill de même nom existant est réutilisé, jamais écrasé.
-#[tauri::command]
-pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> CommandResult<ImportReport> {
+pub async fn pipeline_import(state: &Runtime, dir: String) -> CommandResult<ImportReport> {
     use forge_core::models::{Agent, Skill, SkillOrigin, SkillStatus};
     use std::collections::HashMap;
 
@@ -203,7 +189,7 @@ pub async fn pipeline_import(state: State<'_, AppState>, dir: String) -> Command
             warnings: vec![],
         };
         for p in &packages {
-            crate::commands::package::import_package(&state, p, &mut report).await?;
+            crate::commands::package::import_package(state, p, &mut report).await?;
         }
         return Ok(report);
     }

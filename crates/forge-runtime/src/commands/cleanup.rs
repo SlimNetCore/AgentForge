@@ -7,15 +7,14 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::State;
 
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 // ---------------------------------------------------------------- pipelines et agents
 
 /// Agents qui n'appartiennent qu'à ce pipeline (candidats à la suppression avec lui).
-async fn exclusive_agents(state: &AppState, pipeline_id: &str) -> CommandResult<Vec<forge_core::models::Agent>> {
+async fn exclusive_agents(state: &Runtime, pipeline_id: &str) -> CommandResult<Vec<forge_core::models::Agent>> {
     let mine = state.db.list_pipeline_agents(pipeline_id).await?;
     let mut elsewhere = std::collections::HashSet::new();
     for p in state.db.list_pipelines().await?.into_iter().filter(|p| p.id != pipeline_id) {
@@ -31,19 +30,17 @@ async fn exclusive_agents(state: &AppState, pipeline_id: &str) -> CommandResult<
 }
 
 /// Noms des agents utilisés uniquement par ce pipeline.
-#[tauri::command]
-pub async fn pipeline_exclusive_agents(state: State<'_, AppState>, id: String) -> CommandResult<Vec<String>> {
-    Ok(exclusive_agents(&state, &id).await?.into_iter().map(|a| a.name).collect())
+pub async fn pipeline_exclusive_agents(state: &Runtime, id: String) -> CommandResult<Vec<String>> {
+    Ok(exclusive_agents(state, &id).await?.into_iter().map(|a| a.name).collect())
 }
 
 /// Supprime un pipeline ; avec `with_agents`, supprime aussi les agents qu'il était seul à utiliser.
 /// Renvoie les noms des agents supprimés.
-#[tauri::command]
-pub async fn pipeline_delete_full(state: State<'_, AppState>, id: String, with_agents: bool) -> CommandResult<Vec<String>> {
+pub async fn pipeline_delete_full(state: &Runtime, id: String, with_agents: bool) -> CommandResult<Vec<String>> {
     if state.db.list_tasks(500).await?.iter().any(|t| t.pipeline_id.as_deref() == Some(&id) && state.orchestrator.is_running(&t.id)) {
         return Err(CommandError::Invalid("une exécution de ce pipeline est en cours : arrêtez-la d'abord".into()));
     }
-    let agents = if with_agents { exclusive_agents(&state, &id).await? } else { Vec::new() };
+    let agents = if with_agents { exclusive_agents(state, &id).await? } else { Vec::new() };
     state.db.delete_pipeline(&id).await?;
     let mut removed = Vec::new();
     for a in agents {
@@ -74,8 +71,8 @@ fn dir_stats(dir: &Path) -> (u64, u64) {
 }
 
 /// Dossier `runs` du dossier de travail (là où chaque exécution écrit ses fichiers).
-async fn runs_dir(state: &AppState) -> PathBuf {
-    crate::state::workspace_dir(&state.db, &state.default_workspace, None).await.join("runs")
+async fn runs_dir(state: &Runtime) -> PathBuf {
+    crate::workspace_dir(&state.db, &state.default_workspace, None).await.join("runs")
 }
 
 /// Fichiers temporaires créés par l'application (images intermédiaires de la compilation PDF).
@@ -113,9 +110,8 @@ pub struct WorkspaceUsage {
 }
 
 /// Inventaire des fichiers laissés par les agents, par exécution.
-#[tauri::command]
-pub async fn workspace_usage(state: State<'_, AppState>) -> CommandResult<WorkspaceUsage> {
-    let dir = runs_dir(&state).await;
+pub async fn workspace_usage(state: &Runtime) -> CommandResult<WorkspaceUsage> {
+    let dir = runs_dir(state).await;
     let tasks = state.db.list_tasks(2000).await?;
     let scan = dir.clone();
     let folders: Vec<(String, u64, u64, Option<String>)> = tokio::task::spawn_blocking(move || {
@@ -159,7 +155,7 @@ pub async fn workspace_usage(state: State<'_, AppState>) -> CommandResult<Worksp
 
 /// Supprime le dossier d'une exécution. Le nom doit être un simple identifiant (pas de chemin), et le
 /// dossier résolu doit rester dans `runs` : rien d'autre ne peut être effacé par cette voie.
-async fn remove_run_dir(state: &AppState, task_id: &str) -> CommandResult<u64> {
+async fn remove_run_dir(state: &Runtime, task_id: &str) -> CommandResult<u64> {
     if task_id.is_empty() || !task_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(CommandError::Invalid(format!("identifiant d'exécution invalide : {task_id}")));
     }
@@ -191,15 +187,14 @@ pub struct CleanRequest {
 }
 
 /// Supprime les fichiers des exécutions choisies (et les temporaires). Renvoie le nombre d'octets libérés.
-#[tauri::command]
-pub async fn workspace_clean(state: State<'_, AppState>, request: CleanRequest) -> CommandResult<u64> {
+pub async fn workspace_clean(state: &Runtime, request: CleanRequest) -> CommandResult<u64> {
     let mut freed = 0_u64;
     for id in &request.task_ids {
         // Une exécution en cours est ignorée plutôt que de faire échouer tout le nettoyage.
         if state.orchestrator.is_running(id) {
             continue;
         }
-        freed += remove_run_dir(&state, id).await?;
+        freed += remove_run_dir(state, id).await?;
     }
     if request.temp {
         for p in temp_files() {
@@ -213,11 +208,10 @@ pub async fn workspace_clean(state: State<'_, AppState>, request: CleanRequest) 
 }
 
 /// Supprime une exécution : sa trace (étapes, échanges) et ses fichiers.
-#[tauri::command]
-pub async fn task_delete(state: State<'_, AppState>, task_id: String) -> CommandResult<()> {
+pub async fn task_delete(state: &Runtime, task_id: String) -> CommandResult<()> {
     if state.orchestrator.is_running(&task_id) {
         return Err(CommandError::Invalid("cette exécution est en cours : arrêtez-la d'abord".into()));
     }
-    remove_run_dir(&state, &task_id).await?;
+    remove_run_dir(state, &task_id).await?;
     Ok(state.db.delete_task(&task_id).await?)
 }

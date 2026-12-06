@@ -1,27 +1,22 @@
 use forge_core::models::{AgentMessage, DashboardStats, Task};
-use tauri::State;
 
-use crate::error::CommandResult;
-use crate::state::AppState;
+use crate::commands::error::CommandResult;
+use crate::Runtime;
 
-#[tauri::command]
-pub async fn task_list(state: State<'_, AppState>, limit: Option<i64>) -> CommandResult<Vec<Task>> {
+pub async fn task_list(state: &Runtime, limit: Option<i64>) -> CommandResult<Vec<Task>> {
     Ok(state.db.list_tasks(limit.unwrap_or(100).clamp(1, 500)).await?)
 }
 
 /// Historique complet des échanges d'une tâche (inspecteur de conversation).
-#[tauri::command]
-pub async fn task_messages(state: State<'_, AppState>, task_id: String) -> CommandResult<Vec<AgentMessage>> {
+pub async fn task_messages(state: &Runtime, task_id: String) -> CommandResult<Vec<AgentMessage>> {
     Ok(state.db.list_messages(&task_id).await?)
 }
 
-#[tauri::command]
-pub async fn dashboard_stats(state: State<'_, AppState>) -> CommandResult<DashboardStats> {
+pub async fn dashboard_stats(state: &Runtime) -> CommandResult<DashboardStats> {
     Ok(state.db.dashboard_stats().await?)
 }
 
-#[tauri::command]
-pub async fn task_steps(state: State<'_, AppState>, task_id: String) -> CommandResult<Vec<forge_core::models::AgentStep>> {
+pub async fn task_steps(state: &Runtime, task_id: String) -> CommandResult<Vec<forge_core::models::AgentStep>> {
     Ok(state.db.list_steps(&task_id).await?)
 }
 
@@ -35,19 +30,18 @@ pub struct WorkspaceFile {
 }
 
 /// Lit un fichier du dossier de travail des agents (confiné : pas de `..`, pas de chemin absolu).
-#[tauri::command]
-pub async fn workspace_file(state: State<'_, AppState>, path: String, task_id: Option<String>) -> CommandResult<WorkspaceFile> {
+pub async fn workspace_file(state: &Runtime, path: String, task_id: Option<String>) -> CommandResult<WorkspaceFile> {
     use base64::Engine;
     const MAX_BYTES: usize = 60 * 1024 * 1024;
     // Dossier de l'exécution d'abord (isolation), sinon racine du dossier de travail.
-    let mut root = crate::state::workspace_dir(&state.db, &state.default_workspace, task_id.as_deref()).await;
+    let mut root = crate::workspace_dir(&state.db, &state.default_workspace, task_id.as_deref()).await;
     if !root.join(path.trim()).is_file() {
-        root = crate::state::workspace_dir(&state.db, &state.default_workspace, None).await;
+        root = crate::workspace_dir(&state.db, &state.default_workspace, None).await;
     }
     let ws = forge_connectors::workspace::Workspace::create(&root).await?;
     let bytes = ws.read_bytes(path.trim()).await?;
     if bytes.len() > MAX_BYTES {
-        return Err(crate::error::CommandError::Invalid(format!("fichier trop volumineux pour l'aperçu ({} Mo)", bytes.len() / 1_048_576)));
+        return Err(crate::commands::error::CommandError::Invalid(format!("fichier trop volumineux pour l'aperçu ({} Mo)", bytes.len() / 1_048_576)));
     }
     let ext = std::path::Path::new(path.trim()).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let mime = match ext.as_str() {
@@ -62,26 +56,23 @@ pub async fn workspace_file(state: State<'_, AppState>, path: String, task_id: O
     Ok(WorkspaceFile { mime: mime.into(), size: bytes.len() as u64, data: base64::engine::general_purpose::STANDARD.encode(&bytes) })
 }
 
-#[tauri::command]
-pub async fn decisions_recent(state: State<'_, AppState>, limit: Option<i64>) -> CommandResult<Vec<forge_core::models::AgentStep>> {
+pub async fn decisions_recent(state: &Runtime, limit: Option<i64>) -> CommandResult<Vec<forge_core::models::AgentStep>> {
     Ok(state.db.recent_decisions(limit.unwrap_or(30).clamp(1, 200)).await?)
 }
 
 /// Arrête une exécution en cours.
-#[tauri::command]
-pub async fn task_cancel(state: State<'_, AppState>, task_id: String) -> CommandResult<bool> {
+pub async fn task_cancel(state: &Runtime, task_id: String) -> CommandResult<bool> {
     Ok(state.orchestrator.cancel(&task_id))
 }
 
 /// Reprend une tâche échouée ou annulée (en arrière-plan). Avec `from_agent_id`, cet agent
 /// et ceux qui en dépendent sont rejoués ; sinon seuls les agents non terminés tournent.
-#[tauri::command]
-pub async fn task_resume(state: State<'_, AppState>, task_id: String, from_agent_id: Option<String>) -> CommandResult<()> {
+pub async fn task_resume(state: &Runtime, task_id: String, from_agent_id: Option<String>) -> CommandResult<()> {
     if state.orchestrator.is_running(&task_id) {
-        return Err(crate::error::CommandError::Invalid("cette exécution est déjà en cours".into()));
+        return Err(crate::commands::error::CommandError::Invalid("cette exécution est déjà en cours".into()));
     }
     let orch = state.orchestrator.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         if let Err(e) = orch.resume_task(&task_id, from_agent_id.as_deref()).await {
             tracing::error!(task = %task_id, error = %e, "task resume error");
         }
@@ -89,15 +80,13 @@ pub async fn task_resume(state: State<'_, AppState>, task_id: String, from_agent
     Ok(())
 }
 
-#[tauri::command]
-pub async fn approvals_pending(state: State<'_, AppState>) -> CommandResult<Vec<forge_orchestrator::PendingApproval>> {
+pub async fn approvals_pending(state: &Runtime) -> CommandResult<Vec<forge_orchestrator::PendingApproval>> {
     Ok(state.orchestrator.pending_approvals())
 }
 
 /// Décision humaine sur un lien « validation » : approuver (éventuellement avec un texte corrigé) ou rejeter avec des retours.
-#[tauri::command]
 pub async fn approval_decide(
-    state: State<'_, AppState>,
+    state: &Runtime,
     task_id: String,
     from_agent_id: String,
     approve: bool,

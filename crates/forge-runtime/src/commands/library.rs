@@ -7,12 +7,11 @@ use forge_connectors::git::LocalGit;
 use forge_core::secrets::connector_token;
 use serde::Serialize;
 use serde_json::json;
-use tauri::State;
 
 use crate::commands::package::{self, PackageInfo};
 use crate::commands::pipelines::ImportReport;
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 /// Réglage : `{ url, synced_at }`.
 const SETTING: &str = "library";
@@ -70,13 +69,13 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-async fn saved(state: &AppState) -> CommandResult<(String, Option<String>)> {
+async fn saved(state: &Runtime) -> CommandResult<(String, Option<String>)> {
     let v = state.db.get_setting(SETTING).await?.unwrap_or_default();
     let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
     Ok((text("url").unwrap_or_default(), text("synced_at")))
 }
 
-async fn token(state: &AppState, url: &str) -> Option<String> {
+async fn token(state: &Runtime, url: &str) -> Option<String> {
     if let Ok(t) = state.secrets.get(TOKEN_KEY).await {
         return Some(t);
     }
@@ -84,7 +83,7 @@ async fn token(state: &AppState, url: &str) -> Option<String> {
     state.secrets.get(&connector_token(connector)).await.ok()
 }
 
-async fn items(state: &AppState, root: &Path) -> CommandResult<Vec<LibraryItem>> {
+async fn items(state: &Runtime, root: &Path) -> CommandResult<Vec<LibraryItem>> {
     let mut files = Vec::new();
     walk(root, 0, &mut files);
     files.sort();
@@ -105,7 +104,7 @@ async fn items(state: &AppState, root: &Path) -> CommandResult<Vec<LibraryItem>>
         .collect())
 }
 
-async fn current(state: &AppState) -> CommandResult<LibraryState> {
+async fn current(state: &Runtime) -> CommandResult<LibraryState> {
     let (url, synced_at) = saved(state).await?;
     let root = clone_dir(&state.data_dir, &url);
     let items = if url.is_empty() || !root.is_dir() { Vec::new() } else { items(state, &root).await? };
@@ -113,7 +112,7 @@ async fn current(state: &AppState) -> CommandResult<LibraryState> {
 }
 
 /// Clone le dépôt s'il ne l'est pas encore, sinon le remet au niveau du serveur.
-async fn refresh(state: &AppState, url: &str) -> CommandResult<LocalGit> {
+async fn refresh(state: &Runtime, url: &str) -> CommandResult<LocalGit> {
     let root = clone_dir(&state.data_dir, url);
     let token = token(state, url).await;
     if root.join(".git").is_dir() {
@@ -132,46 +131,42 @@ async fn refresh(state: &AppState, url: &str) -> CommandResult<LocalGit> {
 }
 
 /// État connu de la bibliothèque, sans accès réseau.
-#[tauri::command]
-pub async fn library_get(state: State<'_, AppState>) -> CommandResult<LibraryState> {
-    current(&state).await
+pub async fn library_get(state: &Runtime) -> CommandResult<LibraryState> {
+    current(state).await
 }
 
 /// Enregistre l'adresse du dépôt et le synchronise.
-#[tauri::command]
-pub async fn library_sync(state: State<'_, AppState>, url: String) -> CommandResult<LibraryState> {
+pub async fn library_sync(state: &Runtime, url: String) -> CommandResult<LibraryState> {
     let url = url.trim().to_owned();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(invalid("l'adresse du dépôt doit commencer par https:// (ex. https://github.com/equipe/pipelines.git)"));
     }
-    refresh(&state, &url).await?;
+    refresh(state, &url).await?;
     state.db.set_setting(SETTING, &json!({ "url": url, "synced_at": chrono::Utc::now().to_rfc3339() })).await?;
-    current(&state).await
+    current(state).await
 }
 
 /// Installe un paquet de la bibliothèque : rien n'est écrasé, les homonymes reçoivent « (import) ».
-#[tauri::command]
-pub async fn library_install(state: State<'_, AppState>, file: String) -> CommandResult<ImportReport> {
-    let (url, _) = saved(&state).await?;
+pub async fn library_install(state: &Runtime, file: String) -> CommandResult<ImportReport> {
+    let (url, _) = saved(state).await?;
     let root = clone_dir(&state.data_dir, &url).canonicalize().map_err(|_| invalid("la bibliothèque n'est pas synchronisée"))?;
     let path = PathBuf::from(&file).canonicalize().map_err(|_| invalid(format!("paquet introuvable : {file}")))?;
     if !path.starts_with(&root) {
         return Err(invalid("ce fichier ne fait pas partie de la bibliothèque"));
     }
     let mut report = ImportReport { formats: vec![], agents_created: vec![], agents_reused: vec![], skills_created: vec![], skills_reused: vec![], pipelines_created: vec![], warnings: vec![] };
-    package::import_package(&state, &path, &mut report).await?;
+    package::import_package(state, &path, &mut report).await?;
     Ok(report)
 }
 
 /// Publie un pipeline dans la bibliothèque (commit + push). Mémoires, connexions et réglages de la machine n'y vont pas.
-#[tauri::command]
-pub async fn library_publish(state: State<'_, AppState>, pipeline_id: String, message: String) -> CommandResult<String> {
-    let (url, _) = saved(&state).await?;
+pub async fn library_publish(state: &Runtime, pipeline_id: String, message: String) -> CommandResult<String> {
+    let (url, _) = saved(state).await?;
     if url.is_empty() {
         return Err(invalid("renseignez d'abord l'adresse de la bibliothèque"));
     }
-    let repo = refresh(&state, &url).await?;
-    let (name, json) = package::shareable(&state, &pipeline_id).await?;
+    let repo = refresh(state, &url).await?;
+    let (name, json) = package::shareable(state, &pipeline_id).await?;
     let file = format!("{name}{}", package::EXTENSION);
     tokio::fs::write(repo.path().join(&file), json).await.map_err(invalid)?;
     let message = if message.trim().is_empty() { format!("Publie {name}") } else { message.trim().to_owned() };
@@ -179,7 +174,7 @@ pub async fn library_publish(state: State<'_, AppState>, pipeline_id: String, me
         if e.to_string().contains("nothing to commit") { invalid("ce pipeline est déjà publié à l'identique") } else { invalid(e) }
     })?;
     let branch = repo.current_branch().await?;
-    let token = token(&state, &url).await;
+    let token = token(state, &url).await;
     repo.push(&branch, token.as_deref())
         .await
         .map_err(|e| invalid(format!("envoi refusé par le dépôt : {e}. Vérifiez que le jeton a le droit d'écrire.")))?;

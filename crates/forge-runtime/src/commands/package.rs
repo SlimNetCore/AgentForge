@@ -8,11 +8,10 @@ use std::collections::{HashMap, HashSet};
 use forge_core::models::{Agent, AgentOptions, Pipeline, PipelineEdge, Skill, SkillStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tauri::State;
 
 use crate::commands::pipelines::ImportReport;
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 pub const FORMAT: &str = "agentforge-pipeline";
 pub const EXTENSION: &str = ".agentforge.json";
@@ -77,7 +76,7 @@ fn name_of(v: &Value) -> &str {
     v.get("name").and_then(Value::as_str).unwrap_or_default()
 }
 
-async fn build_package(state: &AppState, pipeline_ids: &[String], include_env: bool) -> CommandResult<Package> {
+async fn build_package(state: &Runtime, pipeline_ids: &[String], include_env: bool) -> CommandResult<Package> {
     let mut agents: Vec<PkgAgent> = Vec::new();
     let mut skills: Vec<Skill> = Vec::new();
     let mut pipelines = Vec::new();
@@ -169,16 +168,15 @@ fn slug(s: &str) -> String {
 }
 
 /// Contenu du paquet (aperçu), sans rien écrire.
-#[tauri::command]
-pub async fn package_preview(state: State<'_, AppState>, pipeline_ids: Vec<String>, include_env: bool) -> CommandResult<String> {
-    let pkg = build_package(&state, &pipeline_ids, include_env).await?;
+pub async fn package_preview(state: &Runtime, pipeline_ids: Vec<String>, include_env: bool) -> CommandResult<String> {
+    let pkg = build_package(state, &pipeline_ids, include_env).await?;
     serde_json::to_string_pretty(&pkg).map_err(|e| CommandError::Invalid(e.to_string()))
 }
 
 /// Paquet d'un pipeline destiné à être partagé avec d'autres personnes : sans réglages de la machine, et sans les
 /// mémoires (des agents comme du pipeline), qui peuvent contenir des informations propres à leur auteur.
 /// Renvoie le nom de fichier (sans extension) et le JSON.
-pub(crate) async fn shareable(state: &AppState, pipeline_id: &str) -> CommandResult<(String, String)> {
+pub(crate) async fn shareable(state: &Runtime, pipeline_id: &str) -> CommandResult<(String, String)> {
     let mut pkg = build_package(state, &[pipeline_id.to_owned()], false).await?;
     for a in &mut pkg.agents {
         a.memories.clear();
@@ -191,8 +189,7 @@ pub(crate) async fn shareable(state: &AppState, pipeline_id: &str) -> CommandRes
 }
 
 /// Écrit `<dest>/<pipeline>.agentforge.json` ; renvoie le chemin créé.
-#[tauri::command]
-pub async fn package_export(state: State<'_, AppState>, pipeline_ids: Vec<String>, include_env: bool, dest: String) -> CommandResult<Vec<String>> {
+pub async fn package_export(state: &Runtime, pipeline_ids: Vec<String>, include_env: bool, dest: String) -> CommandResult<Vec<String>> {
     let root = std::path::PathBuf::from(dest.trim());
     if dest.trim().is_empty() || !root.is_dir() {
         return Err(CommandError::Invalid(format!("le dossier de destination n'existe pas : {}", dest.trim())));
@@ -200,7 +197,7 @@ pub async fn package_export(state: State<'_, AppState>, pipeline_ids: Vec<String
     if pipeline_ids.is_empty() {
         return Err(CommandError::Invalid("choisissez au moins un pipeline".into()));
     }
-    let pkg = build_package(&state, &pipeline_ids, include_env).await?;
+    let pkg = build_package(state, &pipeline_ids, include_env).await?;
     let base = if pkg.pipelines.len() == 1 { slug(&pkg.pipelines[0].pipeline.name) } else { "agentforge-export".to_owned() };
     let file = root.join(format!("{base}{EXTENSION}"));
     let json = serde_json::to_string_pretty(&pkg).map_err(|e| CommandError::Invalid(e.to_string()))?;
@@ -247,7 +244,7 @@ fn merge_by(existing: &mut Vec<Value>, incoming: Vec<Value>, key: &str) -> Vec<S
 }
 
 /// Importe un paquet : tout est créé en double sécurité (jamais d'écrasement) ; les agents de même nom reçoivent « (import) ».
-pub async fn import_package(state: &AppState, path: &std::path::Path, report: &mut ImportReport) -> CommandResult<()> {
+pub async fn import_package(state: &Runtime, path: &std::path::Path, report: &mut ImportReport) -> CommandResult<()> {
     use forge_core::models::Skill as SkillModel;
     let text = tokio::fs::read_to_string(path).await.map_err(|e| CommandError::Invalid(format!("{} : {e}", path.display())))?;
     let pkg: Package = serde_json::from_str(&text).map_err(|e| CommandError::Invalid(format!("paquet illisible ({}) : {e}", path.display())))?;
@@ -391,7 +388,6 @@ pub struct PackageInfo {
 }
 
 /// Liste les paquets `.agentforge.json` d'un dossier, sans rien importer.
-#[tauri::command]
 pub async fn package_list(dir: String) -> CommandResult<Vec<PackageInfo>> {
     let root = std::path::PathBuf::from(dir.trim());
     if !root.is_dir() {

@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 
 use forge_core::models::LlmProvider;
 use serde::Serialize;
-use tauri::State;
 
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
 const SERVER: &str = if cfg!(windows) { "agentforge-serve.exe" } else { "agentforge-serve" };
 const CONFIG_FILE: &str = "agentforge-app.json";
@@ -47,9 +46,8 @@ fn write(path: &Path, content: &str) -> CommandResult<()> {
     std::fs::write(path, content).map_err(|e| invalid(format!("écriture de {} impossible : {e}", path.display())))
 }
 
-#[tauri::command]
 pub async fn app_export(
-    state: State<'_, AppState>,
+    state: &Runtime,
     name: String,
     description: String,
     agent_ids: Vec<String>,
@@ -169,7 +167,6 @@ pub async fn app_export(
 }
 
 /// Démarre l'application exportée sur ce poste (fenêtre de console à part).
-#[tauri::command]
 pub async fn app_export_start(dir: String) -> CommandResult<()> {
     let dir = PathBuf::from(dir);
     if !dir.join(CONFIG_FILE).is_file() {

@@ -534,5 +534,14 @@ Tâche : $ARGUMENTS
 }
 
 export function installMock() {
-  mockIPC((cmd, payload) => handle(cmd, payload as Args | undefined), { shouldMockEvents: true })
+  mockIPC(
+    (cmd, payload) => {
+      // L'interface passe par le répartiteur commun : `rpc` (et `rpc_stream` pour les commandes en flux).
+      const p = payload as { cmd?: string; args?: Args; onEvent?: unknown } | undefined
+      if (cmd === 'rpc' && p?.cmd) return handle(p.cmd, p.args)
+      if (cmd === 'rpc_stream' && p?.cmd) return handle(p.cmd, { ...p.args, onEvent: p.onEvent, onProgress: p.onEvent })
+      return handle(cmd, payload as Args | undefined)
+    },
+    { shouldMockEvents: true },
+  )
 }

@@ -5,18 +5,15 @@ use forge_connectors::gitlab::GitLabClient;
 use forge_connectors::jira::JiraClient;
 use forge_core::secrets::{connector_token, SecretStore};
 use serde_json::Value;
-use tauri::State;
 
-use crate::error::{CommandError, CommandResult};
-use crate::state::AppState;
+use crate::commands::error::{CommandError, CommandResult};
+use crate::Runtime;
 
-#[tauri::command]
-pub async fn settings_get(state: State<'_, AppState>, key: String) -> CommandResult<Option<Value>> {
+pub async fn settings_get(state: &Runtime, key: String) -> CommandResult<Option<Value>> {
     Ok(state.db.get_setting(&key).await?)
 }
 
-#[tauri::command]
-pub async fn settings_set(state: State<'_, AppState>, key: String, value: Value) -> CommandResult<()> {
+pub async fn settings_set(state: &Runtime, key: String, value: Value) -> CommandResult<()> {
     Ok(state.db.set_setting(&key, &value).await?)
 }
 
@@ -34,8 +31,7 @@ async fn token(secrets: &SecretStore, connector: &str) -> CommandResult<String> 
 
 /// Teste une connexion avec la configuration et le token enregistrés ;
 /// renvoie un message lisible (utilisateur Jira, nom du projet GitLab).
-#[tauri::command]
-pub async fn connector_test(state: State<'_, AppState>, kind: String) -> CommandResult<String> {
+pub async fn connector_test(state: &Runtime, kind: String) -> CommandResult<String> {
     let cfg = state
         .db
         .get_setting(&kind)
@@ -56,8 +52,7 @@ pub async fn connector_test(state: State<'_, AppState>, kind: String) -> Command
 }
 
 /// Teste l'accès à un fournisseur LLM (clé valide, serveur joignable) et renvoie ses modèles.
-#[tauri::command]
-pub async fn llm_models(state: State<'_, AppState>, provider: forge_core::models::LlmProvider) -> CommandResult<Vec<String>> {
+pub async fn llm_models(state: &Runtime, provider: forge_core::models::LlmProvider) -> CommandResult<Vec<String>> {
     let client = forge_core::llm::client_for(provider, &state.secrets).await?;
     Ok(client.list_models().await?)
 }
