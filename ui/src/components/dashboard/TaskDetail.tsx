@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { ApprovalPanel, RunControls } from './RunControls'
 import { HumanPanel } from './HumanPanel'
 import { RunTimeline } from './RunTimeline'
+import { RunWaterfall } from './RunWaterfall'
 import { TaskReport } from './TaskReport'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Badge } from '@/components/ui/badge'
@@ -533,6 +534,7 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
         <TabsList className="h-auto max-w-full flex-wrap justify-start">
           <TabsTrigger value="agents">Suivi des agents</TabsTrigger>
           <TabsTrigger value="timeline">Frise</TabsTrigger>
+          <TabsTrigger value="waterfall">Cascade</TabsTrigger>
           <TabsTrigger value="journal">Journal ({allSteps.length})</TabsTrigger>
           <TabsTrigger value="errors" className={cn(errors > 0 && 'text-red-300')}>Erreurs ({errors})</TabsTrigger>
           <TabsTrigger value="exchanges">Échanges ({allMessages.length})</TabsTrigger>
@@ -602,6 +604,18 @@ export function TaskDetail({ task, agents, status }: { task: Task; agents: Agent
 
         <TabsContent value="timeline" className="min-h-0 overflow-y-auto">
           <RunTimeline
+            turns={turns}
+            agents={agents}
+            selected={current?.key}
+            onSelect={(key) => {
+              setSelected(key)
+              setTab('agents')
+            }}
+          />
+        </TabsContent>
+
+        <TabsContent value="waterfall" className="min-h-0 overflow-y-auto">
+          <RunWaterfall
             turns={turns}
             agents={agents}
             selected={current?.key}

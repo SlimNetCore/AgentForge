@@ -32,3 +32,12 @@ Paramètres → *Observabilité* : AgentForge peut envoyer chaque exécution ter
 - Le bouton « Envoyer une trace d'essai » vérifie l'adresse et les en-têtes ; le résultat du dernier envoi est affiché.
 
 En mode serveur, sans réglage enregistré, les variables standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` et `OTEL_SERVICE_NAME` sont utilisées.
+
+## Vue en cascade
+
+Dans le détail d'une exécution, l'onglet **Cascade** la présente comme une trace distribuée :
+
+- **Une ligne par passage d'agent**, dans l'ordre de démarrage. Chaque barre est découpée entre le **modèle**, les **outils** et l'**attente d'une personne**.
+- **Qui a attendu qui** : un trait pointillé relie un passage à celui dont il attendait la fin ; deux barres qui se chevauchent ont tourné en parallèle.
+- **Où part le temps** et **où part l'argent** : deux barres de synthèse, par nature de travail et par agent (en jetons si aucun tarif n'est configuré).
+- Dépliez une ligne pour voir chaque appel d'outil et sa durée ; cliquez le nom pour ouvrir le détail du passage.
