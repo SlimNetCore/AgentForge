@@ -239,7 +239,7 @@ function ErrorsList({ steps, nameOf, colorOf }: { steps: AgentStep[]; nameOf: (i
 
 /** Sortie d'un agent encore au travail : ce qu'il écrit en ce moment, sinon son dernier message et sa dernière action. */
 function LiveOutput({ turn, stream }: { turn: Turn; stream?: string }) {
-  const textual = [...turn.steps].reverse().find((s) => !['tool_call', 'observation', 'input', 'usage', 'retry', 'fallback', 'schema', 'guard'].includes(s.kind) && s.content.trim())
+  const textual = [...turn.steps].reverse().find((s) => !['tool_call', 'observation', 'input', 'usage', 'retry', 'fallback', 'schema', 'guard', 'subpipeline'].includes(s.kind) && s.content.trim())
   const lastCall = [...turn.steps].reverse().find((s) => s.kind === 'tool_call')
   return (
     <div className="grid gap-2">

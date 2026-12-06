@@ -5,23 +5,31 @@ import {
   Controls,
   MarkerType,
   MiniMap,
+  Panel,
   ReactFlow,
   useNodesState,
+  useReactFlow,
   type Connection,
   type NodeMouseHandler,
+  type OnNodeDrag,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { useEffect, useMemo, useState } from 'react'
+import { ClipboardPaste, Copy, Group, Redo2, StickyNote, Undo2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { AGENT_SIZE, GROUP_HEADER, inGroup, newId, type CanvasDeco, type CanvasGroup, type CanvasNote } from '@/lib/canvasDeco'
 import type { Agent, PipelineEdge } from '@/lib/types'
 import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
 import { edgeColor } from '@/lib/ui'
 import { pairKey, useLiveStore } from '@/stores/live'
 
 import { AgentNode, type AgentFlowNode } from './AgentNode'
+import { DECO_HANDLE, GroupNode, NoteNode, type GroupFlowNode, type NoteFlowNode } from './DecoNodes'
 import { LiveEdge, type LiveFlowEdge } from './LiveEdge'
 
 export type Selection = { type: 'agent' | 'edge'; id: string } | null
+export type NodeMove = { id: string; x: number; y: number }
+type FlowNode = AgentFlowNode | NoteFlowNode | GroupFlowNode
 
 interface Props {
   agents: Agent[]
@@ -34,14 +42,66 @@ interface Props {
   live: boolean
   /** Une exécution en harnais de CE pipeline est en cours : l'orchestrateur y travaille. */
   orchestratorActive?: boolean
+  /** Notes et groupes du canevas. */
+  deco: CanvasDeco
+  onDecoChange: (next: CanvasDeco) => void
+  /** Déplacement d'un groupe : ses agents et l'habillage bougent en une seule opération annulable. */
+  onMoveMany: (moves: NodeMove[], deco: CanvasDeco) => void
+  history: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void }
+  clipboard: { canCopy: boolean; canPaste: boolean; copy: () => void; paste: () => void }
 }
 
-const nodeTypes = { agent: AgentNode }
+const nodeTypes = { agent: AgentNode, note: NoteNode, group: GroupNode }
 const edgeTypes = { live: LiveEdge }
 /** Durée pendant laquelle un lien reste « actif » après un échange. */
 const RECENT_MS = 6000
+const noteId = (id: string) => `note:${id}`
+const groupId = (id: string) => `group:${id}`
+const center = (x: number, y: number, w: number, h: number) => [x + w / 2, y + h / 2] as const
 
-export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live, orchestratorActive = false }: Props) {
+const toolButton = 'flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
+
+/** Barre d'outils du canevas : habillage, historique, presse-papiers. */
+function CanvasTools({ deco, onDecoChange, history, clipboard }: Pick<Props, 'deco' | 'onDecoChange' | 'history' | 'clipboard'>) {
+  const flow = useReactFlow()
+  // Les nouveaux éléments apparaissent au centre de la vue.
+  const at = (w: number, h: number) => {
+    const pane = document.querySelector('.react-flow')?.getBoundingClientRect()
+    const p = flow.screenToFlowPosition({ x: (pane?.left ?? 0) + (pane?.width ?? 800) / 2, y: (pane?.top ?? 0) + (pane?.height ?? 600) / 2 })
+    return { x: Math.round(p.x - w / 2), y: Math.round(p.y - h / 2), w, h }
+  }
+  return (
+    <Panel position="top-left" className="flex items-center gap-0.5 rounded-md border bg-card/95 p-0.5 shadow-sm" data-testid="canvas-tools">
+      <button type="button" className={toolButton} title="Ajouter une note adhésive" onClick={() => onDecoChange({ ...deco, notes: [...deco.notes, { id: newId(), ...at(200, 120), text: '', color: 'amber' }] })}>
+        <StickyNote className="size-3.5" /> Note
+      </button>
+      <button
+        type="button"
+        className={toolButton}
+        title="Ajouter un groupe : un cadre titré (équipe, étape…) qui emmène les agents qu’il contient et peut se replier"
+        onClick={() => onDecoChange({ ...deco, groups: [...deco.groups, { id: newId(), ...at(520, 300), title: `Groupe ${deco.groups.length + 1}`, color: 'sky' }] })}
+      >
+        <Group className="size-3.5" /> Groupe
+      </button>
+      <span className="mx-0.5 h-4 w-px bg-border" />
+      <button type="button" className={toolButton} title="Annuler (Ctrl+Z)" aria-label="Annuler" disabled={!history.canUndo} onClick={history.undo}>
+        <Undo2 className="size-3.5" />
+      </button>
+      <button type="button" className={toolButton} title="Rétablir (Ctrl+Y)" aria-label="Rétablir" disabled={!history.canRedo} onClick={history.redo}>
+        <Redo2 className="size-3.5" />
+      </button>
+      <span className="mx-0.5 h-4 w-px bg-border" />
+      <button type="button" className={toolButton} title="Copier le nœud sélectionné (Ctrl+C)" aria-label="Copier" disabled={!clipboard.canCopy} onClick={clipboard.copy}>
+        <Copy className="size-3.5" />
+      </button>
+      <button type="button" className={toolButton} title="Coller le nœud copié dans ce pipeline (Ctrl+V)" aria-label="Coller" disabled={!clipboard.canPaste} onClick={clipboard.paste}>
+        <ClipboardPaste className="size-3.5" />
+      </button>
+    </Panel>
+  )
+}
+
+export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, onMove, live, orchestratorActive = false, deco, onDecoChange, onMoveMany, history, clipboard }: Props) {
   const nodeStatus = useLiveStore((s) => s.nodeStatus)
   const pairs = useLiveStore((s) => s.pairs)
   const liveSteps = useLiveStore((s) => s.steps)
@@ -68,6 +128,8 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
             ? `Vous pose une question : ${first}`
           : s.kind === 'delegation'
             ? `Délègue à ${s.name ?? 'un agent'}…`
+          : s.kind === 'subpipeline'
+            ? 'Sous-pipeline en cours…'
           : s.kind === 'retry'
             ? 'Nouvelle tentative…'
           : s.kind === 'fallback'
@@ -100,22 +162,90 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
   // En mode harnais, l'orchestrateur travaille entre deux délégations : son nœud rend ce travail visible.
   const showOrchestrator = live && orchestratorActive && nodeStatus[ORCHESTRATOR_ID] !== undefined
   const shown = useMemo(() => (showOrchestrator ? [...agents, orchestratorAgent(agents[0])] : agents), [agents, showOrchestrator])
-  const [nodes, setNodes, onNodesChange] = useNodesState<AgentFlowNode>([])
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([])
+  // L'habillage courant, lu par les nœuds au moment d'une modification.
+  const decoRef = useRef(deco)
+  decoRef.current = deco
+  const changeRef = useRef(onDecoChange)
+  changeRef.current = onDecoChange
+  // Dernière position enregistrée de chaque agent : si elle change (annulation, disposition), le nœud la suit.
+  const savedPos = useRef(new Map<string, string>())
+  // Déplacement d'un groupe en cours : positions de départ de ce qu'il emmène.
+  const groupDrag = useRef<{ id: string; x: number; y: number; members: Map<string, { x: number; y: number }> } | null>(null)
+
+  // Ce que chaque groupe contient (par le centre des éléments), et ce que les groupes repliés masquent.
+  const { hidden, counts } = useMemo(() => {
+    const hidden = new Set<string>()
+    const counts: Record<string, number> = {}
+    for (const g of deco.groups) {
+      const inside = [
+        ...agents.filter((a) => inGroup(g, ...center(a.pos_x, a.pos_y, AGENT_SIZE.w, AGENT_SIZE.h))).map((a) => a.id),
+        ...deco.notes.filter((n) => inGroup(g, ...center(n.x, n.y, n.w, n.h))).map((n) => noteId(n.id)),
+      ]
+      counts[g.id] = inside.length
+      if (g.collapsed) for (const id of inside) hidden.add(id)
+    }
+    return { hidden, counts }
+  }, [deco, agents])
+
   useEffect(() => {
-    setNodes((prev) =>
-      shown.map((a) => {
-        const existing = prev.find((n) => n.id === a.id)
+    const patchNote = (id: string, patch: Partial<CanvasNote>) => changeRef.current({ ...decoRef.current, notes: decoRef.current.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)) })
+    const patchGroup = (id: string, patch: Partial<CanvasGroup>) => changeRef.current({ ...decoRef.current, groups: decoRef.current.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) })
+    setNodes((prev) => {
+      const old = new Map(prev.map((n) => [n.id, n]))
+      // Pendant un glissement, les positions affichées font foi.
+      const keep = (id: string) => (groupDrag.current || old.get(id)?.dragging ? old.get(id)?.position : undefined)
+      const groups: GroupFlowNode[] = deco.groups.map((g) => ({
+        id: groupId(g.id),
+        type: 'group' as const,
+        position: keep(groupId(g.id)) ?? { x: g.x, y: g.y },
+        width: g.w,
+        height: g.collapsed ? GROUP_HEADER : g.h,
+        zIndex: -1,
+        dragHandle: `.${DECO_HANDLE}`,
+        // Le cadre laisse passer les clics vers le canevas : seuls son bandeau et ses poignées réagissent.
+        style: { pointerEvents: 'none' as const },
+        selected: old.get(groupId(g.id))?.selected,
+        data: {
+          group: g,
+          count: counts[g.id] ?? 0,
+          onChange: (patch: Partial<CanvasGroup>) => patchGroup(g.id, patch),
+          onDelete: () => changeRef.current({ ...decoRef.current, groups: decoRef.current.groups.filter((x) => x.id !== g.id) }),
+        },
+      }))
+      const agentNodes: AgentFlowNode[] = shown.map((a) => {
+        const existing = old.get(a.id)
         const home = a.id === ORCHESTRATOR_ID ? { x: Math.min(...agents.map((x) => x.pos_x)) - 280, y: Math.min(...agents.map((x) => x.pos_y)) } : { x: a.pos_x, y: a.pos_y }
+        const saved = `${a.pos_x}:${a.pos_y}`
+        const moved = a.id !== ORCHESTRATOR_ID && savedPos.current.has(a.id) && savedPos.current.get(a.id) !== saved
+        savedPos.current.set(a.id, saved)
         return {
           id: a.id,
           type: 'agent' as const,
-          position: existing?.position ?? home,
+          position: (moved && !groupDrag.current && !existing?.dragging ? undefined : existing?.position) ?? home,
+          hidden: hidden.has(a.id),
           selected: selection?.type === 'agent' && selection.id === a.id,
           data: { agent: a, status: live ? nodeStatus[a.id] : undefined, activity: live ? activity[a.id] : undefined, badges: badges[a.id] },
         }
-      }),
-    )
-  }, [shown, agents, nodeStatus, activity, live, selection, setNodes, badges])
+      })
+      const notes: NoteFlowNode[] = deco.notes.map((n) => ({
+        id: noteId(n.id),
+        type: 'note' as const,
+        position: keep(noteId(n.id)) ?? { x: n.x, y: n.y },
+        width: n.w,
+        height: n.h,
+        hidden: hidden.has(noteId(n.id)),
+        dragHandle: `.${DECO_HANDLE}`,
+        selected: old.get(noteId(n.id))?.selected,
+        data: {
+          note: n,
+          onChange: (patch: Partial<CanvasNote>) => patchNote(n.id, patch),
+          onDelete: () => changeRef.current({ ...decoRef.current, notes: decoRef.current.notes.filter((x) => x.id !== n.id) }),
+        },
+      }))
+      return [...groups, ...agentNodes, ...notes]
+    })
+  }, [shown, agents, nodeStatus, activity, live, selection, setNodes, badges, deco, hidden, counts])
 
   const flowEdges = useMemo<LiveFlowEdge[]>(
     () => [
@@ -143,21 +273,75 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
           source: e.from_agent_id,
           target: e.to_agent_id,
           animated: recent,
+          // Un lien vers un agent masqué par un groupe replié disparaît avec lui.
+          hidden: hidden.has(e.from_agent_id) || hidden.has(e.to_agent_id),
           selected: selection?.type === 'edge' && selection.id === e.id,
           markerEnd: { type: MarkerType.ArrowClosed, color: edgeColor(e.kind) },
           data: { kind: e.kind, condition: e.condition ?? undefined, activity, recent, onSelect: (id: string) => onSelect({ type: 'edge', id }) },
         }
       }),
     ],
-    [edges, agents, nodeStatus, showOrchestrator, pairs, live, now, selection, onSelect],
+    [edges, agents, nodeStatus, showOrchestrator, pairs, live, now, selection, onSelect, hidden],
   )
 
   const handleConnect = (c: Connection) => {
     if (c.source && c.target && c.source !== c.target) onConnect(c.source, c.target)
   }
-  const handleNodeClick: NodeMouseHandler = (_, node) => {
+  const handleNodeClick: NodeMouseHandler<FlowNode> = (_, node) => {
+    if (node.type !== 'agent') return
     if (node.id === ORCHESTRATOR_ID) return toggleConsole(ORCHESTRATOR_ID)
     onSelect({ type: 'agent', id: node.id })
+  }
+
+  // Un groupe emmène les agents et les notes dont le centre est dans son cadre.
+  const handleDragStart: OnNodeDrag<FlowNode> = (_, node) => {
+    if (node.type !== 'group') return
+    const g = node.data.group
+    const members = new Map<string, { x: number; y: number }>()
+    for (const n of nodes) {
+      if (n.id === ORCHESTRATOR_ID || n.type === 'group') continue
+      const [w, h] = n.type === 'note' ? [n.data.note.w, n.data.note.h] : [AGENT_SIZE.w, AGENT_SIZE.h]
+      if (inGroup(g, ...center(n.position.x, n.position.y, w, h))) members.set(n.id, { ...n.position })
+    }
+    groupDrag.current = { id: node.id, x: node.position.x, y: node.position.y, members }
+  }
+  const handleDrag: OnNodeDrag<FlowNode> = (_, node) => {
+    const drag = groupDrag.current
+    if (!drag || drag.id !== node.id) return
+    const [dx, dy] = [node.position.x - drag.x, node.position.y - drag.y]
+    setNodes((ns) =>
+      ns.map((n) => {
+        const from = drag.members.get(n.id)
+        return from ? { ...n, position: { x: from.x + dx, y: from.y + dy } } : n
+      }),
+    )
+  }
+  const handleDragStop: OnNodeDrag<FlowNode> = (_, node) => {
+    const [x, y] = [Math.round(node.position.x), Math.round(node.position.y)]
+    if (node.type === 'agent') {
+      if (node.id !== ORCHESTRATOR_ID) onMove(node.id, x, y)
+      return
+    }
+    if (node.type === 'note') {
+      const n = node.data.note
+      if (n.x !== x || n.y !== y) onDecoChange({ ...deco, notes: deco.notes.map((o) => (o.id === n.id ? { ...o, x, y } : o)) })
+      return
+    }
+    const drag = groupDrag.current
+    groupDrag.current = null
+    const g = node.data.group
+    const [dx, dy] = [x - g.x, y - g.y]
+    if (dx === 0 && dy === 0) return
+    const members = drag?.members ?? new Map<string, { x: number; y: number }>()
+    const moves: NodeMove[] = []
+    for (const [id, from] of members) if (!id.startsWith('note:')) moves.push({ id, x: Math.round(from.x + dx), y: Math.round(from.y + dy) })
+    onMoveMany(moves, {
+      groups: deco.groups.map((o) => (o.id === g.id ? { ...o, x, y } : o)),
+      notes: deco.notes.map((o) => {
+        const from = members.get(noteId(o.id))
+        return from ? { ...o, x: Math.round(from.x + dx), y: Math.round(from.y + dy) } : o
+      }),
+    })
   }
 
   return (
@@ -171,7 +355,9 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       onNodeClick={handleNodeClick}
       onEdgeClick={(_, edge) => onSelect({ type: 'edge', id: edge.id })}
       onPaneClick={() => onSelect(null)}
-      onNodeDragStop={(_, node) => node.id !== ORCHESTRATOR_ID && onMove(node.id, node.position.x, node.position.y)}
+      onNodeDragStart={handleDragStart}
+      onNodeDrag={handleDrag}
+      onNodeDragStop={handleDragStop}
       fitView
       fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
       deleteKeyCode={null}
@@ -180,6 +366,7 @@ export function PipelineCanvas({ agents, edges, selection, onSelect, onConnect, 
       <Background gap={20} />
       <Controls showInteractive={false} />
       <MiniMap pannable zoomable className="!bg-card" />
+      <CanvasTools deco={deco} onDecoChange={onDecoChange} history={history} clipboard={clipboard} />
     </ReactFlow>
   )
 }

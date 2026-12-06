@@ -1,11 +1,12 @@
 import { preflight, type PreflightIssue } from '@/lib/preflight'
 import { Download, FolderInput, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Play, Plus, Rewind } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { MessageList } from '@/components/canvas/ConversationInspector'
 import { AgentConsole } from '@/components/canvas/AgentConsole'
 import { ORCHESTRATOR_ID, orchestratorAgent } from '@/lib/orchestrator'
-import { PipelineCanvas, type Selection } from '@/components/canvas/PipelineCanvas'
+import { PipelineCanvas, type NodeMove, type Selection } from '@/components/canvas/PipelineCanvas'
+import { copiedNode, copyNode, EMPTY_DECO, loadDeco, pasteNode, saveDeco, type CanvasDeco } from '@/lib/canvasDeco'
 import { SimpleSelect } from '@/components/SimpleSelect'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -251,14 +252,119 @@ export function PipelineStudio() {
       await reload()
     })
 
+  // ---- Habillage du canevas (notes, groupes) et historique annuler / rétablir.
+  // L'historique couvre la mise en page : déplacements, disposition automatique, notes et groupes.
+  type Snapshot = { deco?: CanvasDeco; positions?: NodeMove[] }
+  const [deco, setDeco] = useState<CanvasDeco>(EMPTY_DECO)
+  const history = useRef<{ undo: { before: Snapshot; after: Snapshot }[]; redo: { before: Snapshot; after: Snapshot }[] }>({ undo: [], redo: [] })
+  const [historyTick, setHistoryTick] = useState(0)
+  void historyTick
+  useEffect(() => {
+    history.current = { undo: [], redo: [] }
+    setHistoryTick((n) => n + 1)
+    setDeco(EMPTY_DECO)
+    if (!pipelineId) return
+    let cancelled = false
+    void loadDeco(pipelineId).then((d) => !cancelled && setDeco(d))
+    return () => {
+      cancelled = true
+    }
+  }, [pipelineId])
+
+  const applySnapshot = async (snap: Snapshot) => {
+    if (!pipelineId) return
+    if (snap.deco) {
+      setDeco(snap.deco)
+      await saveDeco(pipelineId, snap.deco)
+    }
+    if (snap.positions?.length) {
+      const current = useAppStore.getState().agents
+      for (const m of snap.positions) {
+        const a = current.find((ag) => ag.id === m.id)
+        if (a && (a.pos_x !== m.x || a.pos_y !== m.y)) await api.agentUpdate({ ...a, pos_x: m.x, pos_y: m.y })
+      }
+      await refreshAgents()
+    }
+  }
+  /** Applique un changement de mise en page et le rend annulable. */
+  const commit = (before: Snapshot, after: Snapshot) =>
+    guard(async () => {
+      history.current.undo = [...history.current.undo.slice(-49), { before, after }]
+      history.current.redo = []
+      setHistoryTick((n) => n + 1)
+      await applySnapshot(after)
+    })
+  const undo = () => {
+    const entry = history.current.undo.pop()
+    if (!entry) return
+    history.current.redo.push(entry)
+    setHistoryTick((n) => n + 1)
+    void guard(() => applySnapshot(entry.before))
+  }
+  const redo = () => {
+    const entry = history.current.redo.pop()
+    if (!entry) return
+    history.current.undo.push(entry)
+    setHistoryTick((n) => n + 1)
+    void guard(() => applySnapshot(entry.after))
+  }
+  const positionsOf = (ids: string[]): NodeMove[] => agents.filter((a) => ids.includes(a.id)).map((a) => ({ id: a.id, x: a.pos_x, y: a.pos_y }))
+
   const move = (id: string, x: number, y: number) => {
     const a = agents.find((ag) => ag.id === id)
     if (!a || (a.pos_x === x && a.pos_y === y)) return
+    void commit({ positions: [{ id, x: a.pos_x, y: a.pos_y }] }, { positions: [{ id, x, y }] })
+  }
+  const moveMany = (moves: NodeMove[], next: CanvasDeco) => void commit({ deco, positions: positionsOf(moves.map((m) => m.id)) }, { deco: next, positions: moves })
+  const changeDeco = (next: CanvasDeco) => void commit({ deco }, { deco: next })
+
+  // ---- Copier / coller un nœud, y compris d'un pipeline à l'autre.
+  const [canPaste, setCanPaste] = useState(() => copiedNode() !== null)
+  const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => {
+    if (!notice) return
+    const t = window.setTimeout(() => setNotice(null), 4000)
+    return () => window.clearTimeout(t)
+  }, [notice])
+  const copySelected = () => {
+    const a = selection?.type === 'agent' ? agents.find((ag) => ag.id === selection.id) : undefined
+    if (!a) return
     void guard(async () => {
-      await api.agentUpdate({ ...a, pos_x: x, pos_y: y })
-      await refreshAgents()
+      await copyNode(a)
+      setCanPaste(true)
+      setNotice(`« ${a.name} » copié : collez-le ici ou dans un autre pipeline (Ctrl+V).`)
     })
   }
+  const pasteCopied = () => {
+    const copied = copiedNode()
+    if (!copied || !pipelineId) return
+    void guard(async () => {
+      const created = await pasteNode(copied, agents.map((ag) => ag.name))
+      await api.pipelineAgentAdd(pipelineId, created.id)
+      await refreshAgents()
+      await reload()
+      setSelection({ type: 'agent', id: created.id })
+      setNotice(`« ${created.name} » collé avec ses réglages.`)
+    })
+  }
+  // Raccourcis du canevas, hors des champs de saisie.
+  const shortcuts = useRef({ undo, redo, copySelected, pasteCopied })
+  shortcuts.current = { undo, redo, copySelected, pasteCopied }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const el = e.target as HTMLElement | null
+      if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.closest('[role=dialog]'))) return
+      if (window.getSelection()?.toString()) return
+      const key = e.key.toLowerCase()
+      const action = key === 'z' ? (e.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : key === 'c' ? 'copySelected' : key === 'v' ? 'pasteCopied' : null
+      if (!action) return
+      e.preventDefault()
+      shortcuts.current[action]()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const createPipeline = () =>
     guard(async () => {
@@ -294,14 +400,14 @@ export function PipelineStudio() {
         if (!flow.some((f) => f.to_agent_id === e.to_agent_id || f.from_agent_id === e.to_agent_id)) level.set(e.to_agent_id, level.get(e.from_agent_id) ?? 0)
       }
       const rows = new Map<number, number>()
+      const after: NodeMove[] = []
       for (const a of inPipeline) {
         const col = level.get(a.id) ?? 0
         const row = rows.get(col) ?? 0
         rows.set(col, row + 1)
-        const [x, y] = [80 + col * 300, 80 + row * 190]
-        if (a.pos_x !== x || a.pos_y !== y) await api.agentUpdate({ ...a, pos_x: x, pos_y: y })
+        after.push({ id: a.id, x: 80 + col * 300, y: 80 + row * 190 })
       }
-      await refreshAgents()
+      await commit({ positions: positionsOf(inPipeline.map((a) => a.id)) }, { positions: after })
       setLayoutVersion((v) => v + 1)
     })
 
@@ -514,7 +620,17 @@ export function PipelineStudio() {
               onMove={move}
               live={showLive}
               orchestratorActive={orchestratorActive || replayHasOrchestrator}
+              deco={deco}
+              onDecoChange={changeDeco}
+              onMoveMany={moveMany}
+              history={{ canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0, undo, redo }}
+              clipboard={{ canCopy: selection?.type === 'agent', canPaste, copy: copySelected, paste: pasteCopied }}
             />
+            {notice && (
+              <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-md border bg-card px-3 py-1.5 text-xs shadow" role="status" data-testid="canvas-notice">
+                {notice}
+              </div>
+            )}
             {replaying && pipelineId && <ReplayBar key={pipelineId} pipelineId={pipelineId} agents={inPipeline} />}
           </div>
 

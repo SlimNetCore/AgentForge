@@ -43,6 +43,17 @@ Un pipeline « Actif » peut partir tout seul. Le bouton **Déclencheur** propos
 
 Dans les deux cas, les messages déjà présents au moment de l'activation ne déclenchent rien, un même message n'est jamais traité deux fois, et le bouton de test vérifie l'accès avant d'enregistrer. Si un passage échoue (jeton refusé, serveur injoignable…), l'erreur s'affiche en haut de la fenêtre Déclencheur.
 
+## Organiser le canevas
+
+La petite barre en haut à gauche du canevas sert à le rendre lisible ; rien de ce qu'elle ajoute ne change l'exécution.
+
+- **Note** : une note adhésive (texte libre, couleur, taille réglable) pour expliquer un choix ou laisser une consigne à l'équipe.
+- **Groupe** : un cadre titré et coloré — une équipe, une étape, un couloir. Déplacer le groupe par son bandeau emmène les agents et les notes qu'il contient ; le chevron le **replie** et masque son contenu, avec ses liens, pour alléger un grand pipeline.
+- **Annuler / Rétablir** (`Ctrl+Z`, `Ctrl+Y`) : reviennent sur la mise en page — déplacements, disposition automatique, notes et groupes. La création ou la suppression d'agents et de liens n'en fait pas partie (utilisez l'**Historique** des versions).
+- **Copier / Coller** (`Ctrl+C`, `Ctrl+V`) : copie l'agent ou le nœud sélectionné avec ses réglages (modèle, prompt, options, outils autorisés, connexions) et le colle dans ce pipeline ou dans un autre, sous un nom distinct. Les liens ne sont pas copiés.
+
+La **mini-carte** (en bas à droite) et le bouton **Disposer** (rangement automatique en colonnes) complètent l'ensemble.
+
 ## Nœuds sans IA
 
 « Ajouter un nœud sans IA » pose dans le pipeline une étape déterministe, sans modèle ni coût : **Condition** (oriente la suite sur `[[VRAI]]` / `[[FAUX]]`), **Transformation** (gabarit), **Requête HTTP**, **Script**, **Attente** et **Sous-pipeline**.
