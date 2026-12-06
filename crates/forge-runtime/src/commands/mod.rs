@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod backup;
 pub mod cleanup;
 pub mod deploy;
+pub mod kb_chat;
 pub mod knowledge;
 pub mod lab;
 pub mod library;

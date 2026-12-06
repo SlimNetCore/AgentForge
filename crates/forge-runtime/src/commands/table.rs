@@ -73,6 +73,15 @@ commands! {
     Edit state knowledge::kb_agents_set(kb_id: String, agent_ids: Vec<String>);
     Edit state knowledge::kb_delete(kb_id: String);
     Read state knowledge::chat_files(agent_id: String);
+    Read state kb_chat::kb_conv_list(agent_id: String, owner: Option<String>);
+    Read state kb_chat::kb_conv_get(id: String, owner: Option<String>);
+    Edit state kb_chat::kb_conv_save(agent_id: String, id: Option<String>, title: String, data: Value, owner: Option<String>);
+    Edit state kb_chat::kb_conv_delete(id: String, owner: Option<String>);
+    Edit state kb_chat::kb_conv_share(id: String, shared: bool, owner: Option<String>);
+    Read state kb_chat::kb_conv_shared_list(agent_id: String, owner: Option<String>);
+    Read state kb_chat::kb_conv_shared_get(id: String, owner: Option<String>);
+    Edit state kb_chat::kb_conv_fork(id: String, owner: Option<String>);
+    Edit state kb_chat::kb_conv_import_legacy(agent_id: String, owner: Option<String>);
     Run state lab::agent_test(agent: Agent, input: String, label: Option<String>);
     Read state lab::prompt_preview(agent: Agent, pipeline_id: Option<String>, input: Option<String>);
     Read state lab::tool_catalog(agent_id: Option<String>);
