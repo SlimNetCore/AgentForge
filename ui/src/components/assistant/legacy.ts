@@ -30,7 +30,17 @@ export function savePrefs(p: Prefs): void {
  * Reprend l'ancienne conversation du navigateur comme première session. La clé n'est effacée qu'une fois la session
  * créée : un échec en cours de route laisse l'ancienne conversation intacte pour la prochaine tentative.
  */
-export async function importLegacyConversation(): Promise<AssistantSession | null> {
+let importing: Promise<AssistantSession | null> | null = null
+
+/** Un seul import à la fois : le double montage de React en développement ne doit pas créer deux sessions. */
+export function importLegacyConversation(): Promise<AssistantSession | null> {
+  importing ??= doImport().finally(() => {
+    importing = null
+  })
+  return importing
+}
+
+async function doImport(): Promise<AssistantSession | null> {
   let old: { provider?: LlmProvider; model?: string; turns?: { role: 'user' | 'assistant'; content: string; error?: boolean }[]; autoOpen?: boolean }
   try {
     old = JSON.parse(localStorage.getItem(LEGACY_KEY) ?? 'null') ?? {}

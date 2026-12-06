@@ -13,7 +13,8 @@ import type { AgentStep, LlmProvider } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useLiveStore } from '@/stores/live'
 
-import { ActionCard, cardsFromSteps, READ_ONLY_TOOLS, BUILD_TOOLS } from './ActionCard'
+import { ActionCard } from './ActionCard'
+import { BUILD_TOOLS, cardsFromSteps, READ_ONLY_TOOLS } from './cards'
 import { importLegacyConversation, loadPrefs, savePrefs, type Prefs } from './legacy'
 import { SessionList } from './SessionList'
 
